@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.cli.batch_outcome import (
+from smart_autosorter.cli.batch_outcome import (
     EXIT_FAILURE,
     EXIT_PARTIAL_SUCCESS,
     EXIT_SUCCESS,
@@ -23,12 +23,16 @@ from app.cli.batch_outcome import (
     build_ledger_retry_hint,
     resolve_batch_outcome,
 )
-from app.cli.quarantine_cli import handle_quarantine_command
-from app.cli.undo_cli import execute_undo_command
-from app.config import AppSettings
-from app.core.pipeline import DropBatchCoordinator, DropBatchResult, SortResult
-from app.core.services import acquire_services
-from app.core.store import open_store
+from smart_autosorter.cli.quarantine_cli import handle_quarantine_command
+from smart_autosorter.cli.undo_cli import execute_undo_command
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.pipeline import (
+    DropBatchCoordinator,
+    DropBatchResult,
+    SortResult,
+)
+from smart_autosorter.core.services import acquire_services
+from smart_autosorter.core.store import open_store
 from tests.cli_harness import invoke_cli as _invoke_cli
 
 
@@ -104,7 +108,7 @@ def test_drop_batch_coordinator_populates_plan_lines_and_structured_failures(
     }
 
     with patch(
-        "app.core.mover.execute_moves",
+        "smart_autosorter.core.mover.execute_moves",
         return_value={"audit_report": fake_audit_report, "cancelled": False},
     ):
         result = coord.execute_batch(batch_plan, dry_run=False)
@@ -320,9 +324,12 @@ def test_quarantine_batch_commands_exit_3_on_partial_and_1_on_total_failure(
     settings = AppSettings()
 
     with (
-        patch("app.cli.quarantine_cli.acquire_services", return_value=mock_lease),
         patch(
-            "app.cli.quarantine_cli.QuarantineInterceptorService",
+            "smart_autosorter.cli.quarantine_cli.acquire_services",
+            return_value=mock_lease,
+        ),
+        patch(
+            "smart_autosorter.cli.quarantine_cli.QuarantineInterceptorService",
             return_value=mock_svc,
         ),
     ):
@@ -380,9 +387,9 @@ def test_demo_partial_and_total_failure_exit_codes_and_json_envelope(
     )
 
     with (
-        patch("app.core.pipeline.SortPipeline.plan", return_value={}),
+        patch("smart_autosorter.core.pipeline.SortPipeline.plan", return_value={}),
         patch(
-            "app.core.pipeline.SortPipeline.execute",
+            "smart_autosorter.core.pipeline.SortPipeline.execute",
             return_value=partial_outcome,
         ),
     ):
@@ -440,9 +447,9 @@ def test_demo_partial_and_total_failure_exit_codes_and_json_envelope(
     )
 
     with (
-        patch("app.core.pipeline.SortPipeline.plan", return_value={}),
+        patch("smart_autosorter.core.pipeline.SortPipeline.plan", return_value={}),
         patch(
-            "app.core.pipeline.SortPipeline.execute",
+            "smart_autosorter.core.pipeline.SortPipeline.execute",
             return_value=total_fail_outcome,
         ),
     ):
@@ -482,9 +489,9 @@ def test_sort_quiet_mode_keeps_failure_lines_visible(
     )
 
     with (
-        patch("app.core.pipeline.SortPipeline.plan", return_value={}),
+        patch("smart_autosorter.core.pipeline.SortPipeline.plan", return_value={}),
         patch(
-            "app.core.pipeline.SortPipeline.execute",
+            "smart_autosorter.core.pipeline.SortPipeline.execute",
             return_value=partial_outcome,
         ),
     ):
@@ -586,7 +593,9 @@ def test_undo_command_complete_partial_total_and_trash_only_unit_contract(
                 "step_count": 11,
             }
         ]
-        with patch("app.core.pipeline.SortPipeline.undo", return_value=outcome):
+        with patch(
+            "smart_autosorter.core.pipeline.SortPipeline.undo", return_value=outcome
+        ):
             with pytest.raises(SystemExit) as exc:
                 execute_undo_command(args, settings, list_sessions_fn=lambda: sessions)
         captured = capsys.readouterr()
@@ -839,8 +848,8 @@ def test_daemon_run_all_partial_full_failure_empty_and_recovery_hints(
     isolated_app_dir: Path,
 ) -> None:
     """run_all_watch_directories enforces canonical statuses and attaches per-folder and top-level recovery_hint."""
-    from app.core.daemon import run_all_watch_directories
-    from app.core.pipeline import SortPipeline
+    from smart_autosorter.core.daemon import run_all_watch_directories
+    from smart_autosorter.core.pipeline import SortPipeline
 
     _ = isolated_app_dir
     d1 = tmp_path / "watch_one"
@@ -959,7 +968,10 @@ def test_daemon_batch_cli_exit_codes_and_stderr_recovery_hint(
         "failed": 0,
         "results": [],
     }
-    with patch("app.core.daemon.run_all_watch_directories", return_value=empty_payload):
+    with patch(
+        "smart_autosorter.core.daemon.run_all_watch_directories",
+        return_value=empty_payload,
+    ):
         code, out, _err = _invoke_cli(
             ["daemon", "run-all", "--json"],
             cwd=tmp_path,
@@ -996,7 +1008,8 @@ def test_daemon_batch_cli_exit_codes_and_stderr_recovery_hint(
         ],
     }
     with patch(
-        "app.core.daemon.run_all_watch_directories", return_value=single_partial_payload
+        "smart_autosorter.core.daemon.run_all_watch_directories",
+        return_value=single_partial_payload,
     ):
         code_j, out_j, _err_j = _invoke_cli(
             ["daemon", "run-all", "--json"],
@@ -1045,7 +1058,8 @@ def test_daemon_batch_cli_exit_codes_and_stderr_recovery_hint(
         ],
     }
     with patch(
-        "app.core.daemon.run_all_watch_directories", return_value=full_fail_payload
+        "smart_autosorter.core.daemon.run_all_watch_directories",
+        return_value=full_fail_payload,
     ):
         code_f, out_f, _err_f = _invoke_cli(
             ["daemon", "run-all", "--json"],
@@ -1070,7 +1084,9 @@ def test_daemon_batch_cli_exit_codes_and_stderr_recovery_hint(
             {"base_dir": str(d2), "status": "failed", "error": "Invalid directory"},
         ],
     }
-    with patch("app.core.daemon.start_all_daemons", return_value=start_partial):
+    with patch(
+        "smart_autosorter.core.daemon.start_all_daemons", return_value=start_partial
+    ):
         code_sp, out_sp, _ = _invoke_cli(
             ["daemon", "start", "--all", "--json"],
             cwd=tmp_path,
@@ -1092,7 +1108,9 @@ def test_daemon_batch_cli_exit_codes_and_stderr_recovery_hint(
             {"base_dir": str(d2), "status": "failed", "error": "Invalid directory"},
         ],
     }
-    with patch("app.core.daemon.start_all_daemons", return_value=start_failed):
+    with patch(
+        "smart_autosorter.core.daemon.start_all_daemons", return_value=start_failed
+    ):
         code_sf, out_sf, _ = _invoke_cli(
             ["daemon", "start", "--all", "--json"],
             cwd=tmp_path,
@@ -1117,7 +1135,10 @@ def test_daemon_batch_cli_exit_codes_and_stderr_recovery_hint(
                 {"base_dir": str(d2), "status": "failed", "error": "timeout"},
             ],
         }
-        with patch("app.core.daemon.control_all_daemons", return_value=ctrl_partial):
+        with patch(
+            "smart_autosorter.core.daemon.control_all_daemons",
+            return_value=ctrl_partial,
+        ):
             code_cp, out_cp, _ = _invoke_cli(
                 ["daemon", action, "--all", "--json"],
                 cwd=tmp_path,
@@ -1139,7 +1160,9 @@ def test_daemon_batch_cli_exit_codes_and_stderr_recovery_hint(
                 {"base_dir": str(d2), "status": "failed", "error": "timeout"},
             ],
         }
-        with patch("app.core.daemon.control_all_daemons", return_value=ctrl_failed):
+        with patch(
+            "smart_autosorter.core.daemon.control_all_daemons", return_value=ctrl_failed
+        ):
             code_cf, out_cf, _ = _invoke_cli(
                 ["daemon", action, "--all", "--json"],
                 cwd=tmp_path,

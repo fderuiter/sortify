@@ -13,10 +13,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.core.analyzer import IncrementalAnalyzer
-from app.core.db import Database
-from app.core.db_worker import DBWorker
-from app.core.semantic_embeddings import ModelProperties
+from smart_autosorter.core.analyzer import IncrementalAnalyzer
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.semantic_embeddings import ModelProperties
 
 pytestmark = [pytest.mark.slow, pytest.mark.ml]
 
@@ -41,7 +41,7 @@ def temp_env():
         yield str(tmp_path), db, str(model_dir), db_worker
     finally:
         db_worker.stop()
-        from app.core.db_conn import clear_connection_cache
+        from smart_autosorter.core.db_conn import clear_connection_cache
 
         clear_connection_cache()
         shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -135,11 +135,11 @@ def test_in_place_vector_caching_during_similarity(temp_env):
     with (
         patch.dict(sys.modules, {"transformers": mock_transformers}),
         patch(
-            "app.core.shared_registry.SharedModelRegistry.get_onnx_session",
+            "smart_autosorter.core.shared_registry.SharedModelRegistry.get_onnx_session",
             return_value=mock_session,
         ),
         patch(
-            "app.core.semantic_embeddings.get_active_model_properties",
+            "smart_autosorter.core.semantic_embeddings.get_active_model_properties",
             return_value=ModelProperties("valid_sig", 384, "1.0.0", is_valid=True),
         ),
     ):

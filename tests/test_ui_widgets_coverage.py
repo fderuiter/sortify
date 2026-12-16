@@ -4,8 +4,8 @@ import pytest
 from textual import events
 from textual.app import App, ComposeResult
 
-from app.ui.widgets.density_slider import DensitySlider
-from app.ui.widgets.vim_tree import VimTree
+from smart_autosorter.ui.widgets.density_slider import DensitySlider
+from smart_autosorter.ui.widgets.vim_tree import VimTree
 
 
 class DensitySliderTestApp(App[None]):

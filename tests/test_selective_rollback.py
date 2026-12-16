@@ -3,12 +3,12 @@ import shutil
 import pytest
 from textual.widgets import Button, Checkbox, DataTable, Input, Label
 
-from app.config import AppSettings
-from app.core.db_worker import DBWorker
-from app.core.pipeline import SortPipeline
-from app.core.store import open_store
-from app.ui.modals.session import RollbackConfirmModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.pipeline import SortPipeline
+from smart_autosorter.core.store import open_store
+from smart_autosorter.ui.modals.session import RollbackConfirmModal
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 pytestmark = pytest.mark.xdist_group(name="tui_recovery_quarantine")
 
@@ -428,7 +428,7 @@ async def test_rollback_search_skips_preview_session_rollback(
     selective_env, monkeypatch
 ):
     """Typing in #rollback-search-input filters table rows without invoking preview_session_rollback."""
-    from app.core import session_catalog
+    from smart_autosorter.core import session_catalog
 
     session_id = selective_env["session_id"]
     history_mgr = selective_env["history_mgr"]
@@ -671,7 +671,7 @@ async def test_rollback_preflight_worker_unmount_and_pruning_race_safe(
     """Completing pre-flight while RollbackConfirmModal is pruning or unmounted must not raise NoMatches."""
     import threading
 
-    import app.core.session_catalog as sc
+    import smart_autosorter.core.session_catalog as sc
 
     session_id = selective_env["session_id"]
     history_mgr = selective_env["history_mgr"]

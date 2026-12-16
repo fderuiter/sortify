@@ -2,8 +2,8 @@ import json
 
 import pytest
 
-from app.config import AppSettings, Settings
-from app.core.analyzer_strategies import GenerativeNamingStrategy
+from smart_autosorter.config import AppSettings, Settings
+from smart_autosorter.core.analyzer_strategies import GenerativeNamingStrategy
 
 
 def test_coherence_threshold_default_and_bounds(tmp_path):

@@ -1,7 +1,10 @@
 import queue
 from unittest.mock import MagicMock, patch
 
-from app.core.analyzer_strategies import GenerativeNamingStrategy, gguf_worker_main
+from smart_autosorter.core.analyzer_strategies import (
+    GenerativeNamingStrategy,
+    gguf_worker_main,
+)
 
 
 def test_gguf_worker_main_grammar_compilation():
@@ -118,7 +121,7 @@ def test_generative_naming_strategy_escalates_worker_error():
 
     # Simulate worker returning error payload over IPC
     with patch(
-        "app.core.analyzer_strategies.cooperative_queue_get",
+        "smart_autosorter.core.analyzer_strategies.cooperative_queue_get",
         return_value={"error": "Grammar compilation failed: Invalid GBNF"},
     ):
         with patch.object(
@@ -180,7 +183,7 @@ def test_generative_naming_strategy_passes_correct_grammars():
 
     # We patch super().generate_plan to return a plan structure
     with patch(
-        "app.core.analyzer_strategies.RecursiveKMeansStrategy.generate_plan",
+        "smart_autosorter.core.analyzer_strategies.RecursiveKMeansStrategy.generate_plan",
         return_value=({"Folder": {"file1.txt": None, "file2.txt": None}}, 0.0),
     ):
         new_plan, error = strategy.generate_plan(

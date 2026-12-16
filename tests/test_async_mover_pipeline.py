@@ -3,7 +3,7 @@ import threading
 
 import pytest
 
-from app.core.mover import (
+from smart_autosorter.core.mover import (
     _VALID_MOVE_ENGINE_TRANSITIONS,
     AsyncMoveEngine,
     DirectoryCleanupStatus,
@@ -175,7 +175,7 @@ def test_async_mover_off_thread_hashing(tmp_path, monkeypatch):
 
     hashed_threads = []
 
-    from app.core import extractor
+    from smart_autosorter.core import extractor
 
     orig_get_file_hash = extractor.get_file_hash
 
@@ -183,7 +183,9 @@ def test_async_mover_off_thread_hashing(tmp_path, monkeypatch):
         hashed_threads.append(threading.current_thread().name)
         return orig_get_file_hash(path)
 
-    monkeypatch.setattr("app.core.extractor.get_file_hash", mock_get_file_hash)
+    monkeypatch.setattr(
+        "smart_autosorter.core.extractor.get_file_hash", mock_get_file_hash
+    )
 
     main_thread_name = threading.current_thread().name
     execute_moves(base_dir, plan, db, hm, chunk_size=1)
@@ -195,7 +197,7 @@ def test_async_mover_off_thread_hashing(tmp_path, monkeypatch):
 
 def test_async_mover_progress_callback_propagation(tmp_path):
     """Test that AsyncMoveEngine emits progress updates per completed chunk."""
-    from app.core.progress import ProgressUpdate
+    from smart_autosorter.core.progress import ProgressUpdate
 
     base_dir = str(tmp_path)
     plan = {}
@@ -386,7 +388,8 @@ def test_move_engine_exception_rollback_transitions(tmp_path):
     from unittest.mock import patch
 
     with patch(
-        "app.core.mover._process_move_item", side_effect=RuntimeError("Disk failure")
+        "smart_autosorter.core.mover._process_move_item",
+        side_effect=RuntimeError("Disk failure"),
     ):
         with pytest.raises(RuntimeError, match="Disk failure"):
             engine.execute(base_dir, plan, db, hm)
@@ -460,7 +463,7 @@ def test_move_result_dictionary_compatibility_and_boolean_evaluation():
 
 def test_move_result_pipeline_compatibility():
     """Verify MoveResult works seamlessly with SortResult.from_summary."""
-    from app.core.pipeline import SortResult
+    from smart_autosorter.core.pipeline import SortResult
 
     res = MoveResult(
         session_id="session-789",
@@ -634,8 +637,8 @@ def test_process_move_item_legacy_caller_fallback(tmp_path):
 
 def test_database_get_document_hashes_sqlite(tmp_path, monkeypatch):
     """Verify Database.get_document_hashes queries filepath and file_hash without text decryption."""
-    from app.core.db import Database
-    from app.core.db_worker import DBWorker
+    from smart_autosorter.core.db import Database
+    from smart_autosorter.core.db_worker import DBWorker
 
     db_worker = DBWorker()
     try:

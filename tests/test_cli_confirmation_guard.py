@@ -10,20 +10,20 @@ from unittest import mock
 
 import pytest
 
-from app.cli.confirmation import (
+from smart_autosorter.cli.confirmation import (
     CONFIRMATION_REQUIRED_CODE,
     add_confirmation_args,
     is_non_interactive,
     require_confirmation,
 )
-from app.cli.ledger_cli import handle_ledger_command
-from app.cli.model_cli import handle_model_command
-from app.cli.quarantine_cli import handle_quarantine_command
-from app.cli.rules_cli import handle_rules_command
-from app.cli.undo_cli import execute_undo_command
-from app.config import AppSettings
-from app.core.moves import MoveLedger
-from app.main import apply_global_cli_flags, build_parser
+from smart_autosorter.cli.ledger_cli import handle_ledger_command
+from smart_autosorter.cli.model_cli import handle_model_command
+from smart_autosorter.cli.quarantine_cli import handle_quarantine_command
+from smart_autosorter.cli.rules_cli import handle_rules_command
+from smart_autosorter.cli.undo_cli import execute_undo_command
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.moves import MoveLedger
+from smart_autosorter.main import apply_global_cli_flags, build_parser
 
 
 def _forbid_input(*_args, **_kwargs):
@@ -31,7 +31,7 @@ def _forbid_input(*_args, **_kwargs):
 
 
 # ---------------------------------------------------------------------------
-# 1. Unit tests for app.cli.confirmation
+# 1. Unit tests for smart_autosorter.cli.confirmation
 # ---------------------------------------------------------------------------
 
 
@@ -312,11 +312,11 @@ def test_quarantine_dismiss_trash_non_interactive_blocks(
 
     with (
         mock.patch(
-            "app.cli.quarantine_cli._resolve_acquire_services",
+            "smart_autosorter.cli.quarantine_cli._resolve_acquire_services",
             return_value=lambda **_: mock_lease,
         ),
         mock.patch(
-            "app.cli.quarantine_cli._resolve_quarantine_service_cls",
+            "smart_autosorter.cli.quarantine_cli._resolve_quarantine_service_cls",
             return_value=lambda **_: mock_svc,
         ),
     ):
@@ -342,11 +342,11 @@ def test_quarantine_dismiss_dry_run_cancel_and_restore_no_prompt(monkeypatch, ca
 
     with (
         mock.patch(
-            "app.cli.quarantine_cli._resolve_acquire_services",
+            "smart_autosorter.cli.quarantine_cli._resolve_acquire_services",
             return_value=lambda **_: mock_lease,
         ),
         mock.patch(
-            "app.cli.quarantine_cli._resolve_quarantine_service_cls",
+            "smart_autosorter.cli.quarantine_cli._resolve_quarantine_service_cls",
             return_value=lambda **_: mock_svc,
         ),
     ):
@@ -432,11 +432,14 @@ def test_undo_confirmation_and_force_isolation(monkeypatch, capsys):
     parser = build_parser()
 
     with (
-        mock.patch("app.core.session_catalog.can_undo_session", return_value=True),
         mock.patch(
-            "app.core.session_catalog.has_remaining_undo_moves", return_value=True
+            "smart_autosorter.core.session_catalog.can_undo_session", return_value=True
         ),
-        mock.patch("app.core.pipeline.SortPipeline") as mock_pipeline_cls,
+        mock.patch(
+            "smart_autosorter.core.session_catalog.has_remaining_undo_moves",
+            return_value=True,
+        ),
+        mock.patch("smart_autosorter.core.pipeline.SortPipeline") as mock_pipeline_cls,
     ):
         # --non-interactive without --yes (even with --force!) exits 2 without calling input()
         monkeypatch.setattr("builtins.input", _forbid_input)
@@ -531,7 +534,8 @@ def test_model_remove_guards_and_dry_run(tmp_path, monkeypatch, capsys):
         raise AssertionError(f"Unexpected downloader attr: {name}")
 
     with mock.patch(
-        "app.cli.model_cli._resolve_downloader_attr", side_effect=_fake_resolver
+        "smart_autosorter.cli.model_cli._resolve_downloader_attr",
+        side_effect=_fake_resolver,
     ):
         # --dry-run JSON
         args_dry = parser.parse_args(["model", "remove", "--dry-run", "--json"])

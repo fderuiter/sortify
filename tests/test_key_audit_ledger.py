@@ -5,10 +5,10 @@ from unittest.mock import patch
 
 import pytest
 
-from app.core.crypto import CryptoManager, SessionCrypto
-from app.core.db_conn import get_db_connection
-from app.core.ledger import KeyAuditLedger, sanitize_audit_metadata
-from app.core.text_utils import contains_secrets
+from smart_autosorter.core.crypto import CryptoManager, SessionCrypto
+from smart_autosorter.core.db_conn import get_db_connection
+from smart_autosorter.core.ledger import KeyAuditLedger, sanitize_audit_metadata
+from smart_autosorter.core.text_utils import contains_secrets
 from tests.synthetic_secrets import make_symbol_password
 
 
@@ -62,7 +62,9 @@ def test_rotate_database_key_audit_recording(tmp_path):
     session_crypto = SessionCrypto(key_path, db_path)
     session_crypto.get_cipher()
 
-    with patch("app.core.ledger.get_default_ledger_path", return_value=ledger_path):
+    with patch(
+        "smart_autosorter.core.ledger.get_default_ledger_path", return_value=ledger_path
+    ):
         new_key = CryptoManager.rotate_database_key(
             db_path,
             key_path,
@@ -94,7 +96,9 @@ def test_key_rotation_failure_audit_recording(tmp_path):
     crypto = SessionCrypto(key_path, db_path)
     crypto.get_cipher()
 
-    with patch("app.core.ledger.get_default_ledger_path", return_value=ledger_path):
+    with patch(
+        "smart_autosorter.core.ledger.get_default_ledger_path", return_value=ledger_path
+    ):
         with patch(
             "cryptography.fernet.Fernet.generate_key",
             side_effect=ValueError("Crypto entropy exhaustion"),
@@ -125,7 +129,9 @@ def test_get_raw_key_export_audit_recording(tmp_path):
     crypto = SessionCrypto(key_path, db_path)
     crypto.get_cipher()
 
-    with patch("app.core.ledger.get_default_ledger_path", return_value=ledger_path):
+    with patch(
+        "smart_autosorter.core.ledger.get_default_ledger_path", return_value=ledger_path
+    ):
         raw_key = crypto.get_raw_key(
             session_id="export_session_202",
             actor="backup_service",
@@ -162,7 +168,9 @@ def test_audit_records_contain_no_plain_text_keys_or_secrets(tmp_path):
         "safe_note": "Regular non-sensitive operational note",
     }
 
-    with patch("app.core.ledger.get_default_ledger_path", return_value=ledger_path):
+    with patch(
+        "smart_autosorter.core.ledger.get_default_ledger_path", return_value=ledger_path
+    ):
         crypto.rotate_key(
             session_id="sanitization_session",
             actor="admin",
@@ -274,7 +282,7 @@ def test_audit_logging_failure_graceful_handling(tmp_path):
     crypto = SessionCrypto(key_path, db_path)
 
     with patch(
-        "app.core.ledger.KeyAuditLedger.log_key_audit",
+        "smart_autosorter.core.ledger.KeyAuditLedger.log_key_audit",
         side_effect=RuntimeError("Sidecar DB disk full"),
     ):
         raw_key = crypto.get_raw_key()
@@ -290,12 +298,12 @@ def test_default_ledger_unifies_into_sortify_db_without_sidecar_or_retired_table
     """open_store() creates only sortify.db, buffers self KEY_EXPORT without recursion, and omits sidecar probes."""
     from pathlib import Path
 
-    from app.core import db_conn
-    from app.core import store as store_mod
-    from app.core.db_conn import clear_connection_cache
-    from app.core.ledger import get_default_ledger_path
-    from app.core.path_utils import resolve_db_crypto
-    from app.core.store import open_store
+    from smart_autosorter.core import db_conn
+    from smart_autosorter.core import store as store_mod
+    from smart_autosorter.core.db_conn import clear_connection_cache
+    from smart_autosorter.core.ledger import get_default_ledger_path
+    from smart_autosorter.core.path_utils import resolve_db_crypto
+    from smart_autosorter.core.store import open_store
 
     app_dir = tmp_path / "app_unified"
     keys_dir = tmp_path / "keys_unified"
@@ -391,10 +399,10 @@ def test_migration_6_imports_sidecar_key_audit_rows(tmp_path, monkeypatch):
     """Migration 6 creates key_audit_ledger in sortify.db and imports sidecar transaction_ledger.db audit rows."""
     import contextlib
 
-    from app.core import db_conn
-    from app.core.db_conn import clear_connection_cache, escape_pragma_key
-    from app.core.path_utils import resolve_db_crypto
-    from app.core.store import STORE_MIGRATIONS, open_store
+    from smart_autosorter.core import db_conn
+    from smart_autosorter.core.db_conn import clear_connection_cache, escape_pragma_key
+    from smart_autosorter.core.path_utils import resolve_db_crypto
+    from smart_autosorter.core.store import STORE_MIGRATIONS, open_store
 
     app_dir = tmp_path / "app_mig6"
     app_dir.mkdir()
@@ -479,10 +487,10 @@ def test_sequential_acquire_services_reuses_session_crypto_without_duplicate_key
     tmp_path, monkeypatch
 ):
     """Sequential acquire_services() leases retain cached SessionCrypto after DBWorker.stop()."""
-    from app.core.db_conn import clear_connection_cache
-    from app.core.path_utils import resolve_db_crypto
-    from app.core.services import acquire_services
-    from app.core.store import open_store
+    from smart_autosorter.core.db_conn import clear_connection_cache
+    from smart_autosorter.core.path_utils import resolve_db_crypto
+    from smart_autosorter.core.services import acquire_services
+    from smart_autosorter.core.store import open_store
 
     app_dir = tmp_path / "app_leases"
     keys_dir = tmp_path / "keys_leases"

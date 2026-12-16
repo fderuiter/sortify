@@ -12,23 +12,23 @@ from typing import Any
 import pytest
 from textual.widgets import Button, Input, Select
 
-from app.config import AppSettings
-from app.core.audit_reporter import generate_audit_report
-from app.core.diagnostics import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.audit_reporter import generate_audit_report
+from smart_autosorter.core.diagnostics import (
     build_scrubbed_diagnostics_payload,
     collect_doctor_report,
     export_scrubbed_diagnostics,
     write_secure_diagnostic_file,
 )
-from app.ui.command_registry import COMMAND_REGISTRY
-from app.ui.modals.help import (
+from smart_autosorter.ui.command_registry import COMMAND_REGISTRY
+from smart_autosorter.ui.modals.help import (
     TroubleshootingHelpModal,
     list_troubleshooting_topics,
 )
-from app.ui.modals.reports import AuditReportModal
-from app.ui.modals.session import RollbackErrorModal
-from app.ui.notifications import TROUBLESHOOTING_URL
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.ui.modals.reports import AuditReportModal
+from smart_autosorter.ui.modals.session import RollbackErrorModal
+from smart_autosorter.ui.notifications import TROUBLESHOOTING_URL
+from smart_autosorter.ui.tui import AutoSorterTUI
 from tests.cli_harness import run_cli
 from tests.synthetic_secrets import make_github_pat, make_stripe_key
 
@@ -362,8 +362,8 @@ def test_command_registry_and_tui_handlers_for_help_and_diagnostics(
 def test_rollback_error_modal_uses_shared_diagnostics_service(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
-    """RollbackErrorModal delegates to app.core.diagnostics and preserves payload/permissions."""
-    import app.core.diagnostics as diag_mod
+    """RollbackErrorModal delegates to smart_autosorter.core.diagnostics and preserves payload/permissions."""
+    import smart_autosorter.core.diagnostics as diag_mod
 
     called: dict[str, Any] = {}
     orig_build = diag_mod.build_scrubbed_diagnostics_payload
@@ -487,7 +487,7 @@ def _extract_log_excerpt(payload: str) -> str:
 
 def test_tail_reader_byte_identical_to_full_file_slicing(tmp_path: Path) -> None:
     """Reverse-chunk tail reader matches full-file slicing on small, UTF-8, CRLF, and large logs."""
-    from app.core.diagnostics import _read_tail_lines
+    from smart_autosorter.core.diagnostics import _read_tail_lines
 
     # 1. Empty file
     empty_log = tmp_path / "empty.log"
@@ -564,7 +564,7 @@ def test_tail_reader_preserves_full_file_when_max_log_lines_non_positive(
 
 def test_tail_reader_caps_newline_free_corrupted_log_at_4mib(tmp_path: Path) -> None:
     """Newline-free corrupted logs stop at the 4 MiB cap and decode safely with replacement chars."""
-    from app.core.diagnostics import _TAIL_READ_MAX_BYTES, _read_tail_lines
+    from smart_autosorter.core.diagnostics import _TAIL_READ_MAX_BYTES, _read_tail_lines
 
     corrupted_log = tmp_path / "newline_free.log"
     # 5 MiB without any newlines, plus invalid UTF-8 bytes inside the tail window
@@ -652,7 +652,7 @@ def test_rotating_file_handler_configuration_rollover_guard_and_cleanup(
     import logging.handlers
     from types import SimpleNamespace
 
-    from app.main import (
+    from smart_autosorter.main import (
         _LOG_BACKUP_COUNT,
         _LOG_MAX_BYTES,
         _close_tracked_log_handlers,
@@ -767,7 +767,7 @@ def test_rotating_file_handler_configuration_rollover_guard_and_cleanup(
 
 def test_daemon_ignores_rotated_autosorter_log_backups(tmp_path: Path) -> None:
     """Daemon ignore rules continue to ignore autosorter.log and rotated backups .1 through .3."""
-    from app.core.daemon import ContinuousWatchdogDaemon
+    from smart_autosorter.core.daemon import ContinuousWatchdogDaemon
 
     daemon = ContinuousWatchdogDaemon.__new__(ContinuousWatchdogDaemon)
     daemon.settings = AppSettings()

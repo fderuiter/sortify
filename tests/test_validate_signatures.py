@@ -158,12 +158,14 @@ def test_dynamic_cli_file_discovery(tmp_path):
     (cli_dir / "beta_cli.py").write_text("parser.add_argument('--beta')")
 
     cli_defs = collect_cli_definitions(str(cli_dir))
-    assert "app/main.py" in cli_defs
+    assert "smart_autosorter/main.py" in cli_defs
     assert "sandbox_cli.py" in cli_defs
 
     # Check that public files and __init__.py in cli_dir were discovered, while _*.py was ignored
     discovered = [
-        k for k in cli_defs.keys() if k not in ("app/main.py", "sandbox_cli.py")
+        k
+        for k in cli_defs.keys()
+        if k not in ("smart_autosorter/main.py", "sandbox_cli.py")
     ]
     assert len(discovered) == 3
     assert any("__init__.py" in k for k in discovered)
@@ -177,7 +179,9 @@ def test_dynamic_cli_file_discovery(tmp_path):
     (cli_dir / "gamma_cli.py").write_text("parser.add_argument('--gamma')")
     cli_defs_updated = collect_cli_definitions(str(cli_dir))
     discovered_updated = [
-        k for k in cli_defs_updated.keys() if k not in ("app/main.py", "sandbox_cli.py")
+        k
+        for k in cli_defs_updated.keys()
+        if k not in ("smart_autosorter/main.py", "sandbox_cli.py")
     ]
     assert len(discovered_updated) == 4
 
@@ -190,20 +194,20 @@ def test_collect_current_definitions():
     assert "config" in defs
 
     # Check core module paths
-    assert "app/core/analyzer.py" in defs["core"]
-    assert "app/core/extractor.py" in defs["core"]
+    assert "smart_autosorter/core/analyzer.py" in defs["core"]
+    assert "smart_autosorter/core/extractor.py" in defs["core"]
 
     # Check CLI keys
-    assert "app/main.py" in defs["cli"]
+    assert "smart_autosorter/main.py" in defs["cli"]
     assert "sandbox_cli.py" in defs["cli"]
-    assert "app/cli/ledger_cli.py" in defs["cli"]
-    assert "app/cli/quarantine_cli.py" in defs["cli"]
+    assert "smart_autosorter/cli/ledger_cli.py" in defs["cli"]
+    assert "smart_autosorter/cli/quarantine_cli.py" in defs["cli"]
 
     # Check config and plugin keys
-    assert "app/config.py" in defs["config"]
-    assert "app/plugins/clinical_compliance/plugin.py" in defs["plugins"]
+    assert "smart_autosorter/config.py" in defs["config"]
+    assert "smart_autosorter/plugins/clinical_compliance/plugin.py" in defs["plugins"]
 
-    main_cli = defs["cli"]["app/main.py"]
+    main_cli = defs["cli"]["smart_autosorter/main.py"]
     assert len(main_cli) > 0
     demo_arg = [arg for arg in main_cli if arg["args"] == ["--demo"]]
     assert len(demo_arg) == 1
@@ -431,7 +435,7 @@ def test_validation_runner_detects_mismatch(tmp_path, monkeypatch):
 
     changed_defs = {
         "cli": {},
-        "core": {"app/core/analyzer_strategies.py": changed_payload},
+        "core": {"smart_autosorter/core/analyzer_strategies.py": changed_payload},
     }
 
     monkeypatch.setattr(validate_signatures, "SNAPSHOT_DIR", str(fake_snap_dir))
@@ -496,7 +500,7 @@ def test_validation_local_fails_by_default_on_mismatch(tmp_path, monkeypatch):
 
     changed_defs = {
         "cli": {},
-        "core": {"app/core/analyzer_strategies.py": changed_payload},
+        "core": {"smart_autosorter/core/analyzer_strategies.py": changed_payload},
     }
 
     monkeypatch.setattr(validate_signatures, "SNAPSHOT_DIR", str(fake_snap_dir))
@@ -566,7 +570,7 @@ def test_validation_local_success_on_regenerate(tmp_path, monkeypatch):
 
     changed_defs = {
         "cli": {},
-        "core": {"app/core/analyzer_strategies.py": changed_payload},
+        "core": {"smart_autosorter/core/analyzer_strategies.py": changed_payload},
     }
 
     monkeypatch.setattr(validate_signatures, "SNAPSHOT_DIR", str(fake_snap_dir))
@@ -647,8 +651,8 @@ def test_validation_partial_update_preserves_other_snapshots(tmp_path, monkeypat
     changed_defs = {
         "cli": {},
         "core": {
-            "app/core/analyzer_strategies.py": payload1_new,
-            "app/core/extractor_strategies.py": payload2_new,
+            "smart_autosorter/core/analyzer_strategies.py": payload1_new,
+            "smart_autosorter/core/extractor_strategies.py": payload2_new,
         },
     }
 
@@ -669,7 +673,11 @@ def test_validation_partial_update_preserves_other_snapshots(tmp_path, monkeypat
     monkeypatch.setattr(
         sys,
         "argv",
-        ["validate_signatures.py", "--update", "app/core/analyzer_strategies.py"],
+        [
+            "validate_signatures.py",
+            "--update",
+            "smart_autosorter/core/analyzer_strategies.py",
+        ],
     )
 
     with pytest.raises(SystemExit) as exc_info:
@@ -722,7 +730,12 @@ def test_validation_fails_on_missing_snapshot(tmp_path, monkeypatch):
 
     current_defs = {
         "cli": {},
-        "core": {"app/core/analyzer_strategies.py": {"classes": [], "functions": []}},
+        "core": {
+            "smart_autosorter/core/analyzer_strategies.py": {
+                "classes": [],
+                "functions": [],
+            }
+        },
     }
 
     monkeypatch.setattr(validate_signatures, "SNAPSHOT_DIR", str(fake_snap_dir))
@@ -774,7 +787,7 @@ def test_snapshot_integrity_checksum_mismatch(tmp_path, monkeypatch, capsys):
 
     current_defs = {
         "cli": {},
-        "core": {"app/core/analyzer_strategies.py": codebase_payload},
+        "core": {"smart_autosorter/core/analyzer_strategies.py": codebase_payload},
     }
 
     monkeypatch.setattr(validate_signatures, "SNAPSHOT_DIR", str(fake_snap_dir))
@@ -804,7 +817,10 @@ def test_snapshot_integrity_checksum_mismatch(tmp_path, monkeypatch, capsys):
         in captured.err
     )
     assert "python scripts/validate_signatures.py --regenerate" in captured.err
-    assert "Signature diff for 'app/core/analyzer_strategies.py'" in captured.err
+    assert (
+        "Signature diff for 'smart_autosorter/core/analyzer_strategies.py'"
+        in captured.err
+    )
     assert "NewClass" in captured.err
 
 
@@ -820,7 +836,7 @@ def test_snapshot_integrity_missing_metadata(tmp_path, monkeypatch):
 
     current_defs = {
         "cli": {},
-        "core": {"app/core/analyzer_strategies.py": data_without_meta},
+        "core": {"smart_autosorter/core/analyzer_strategies.py": data_without_meta},
     }
 
     monkeypatch.setattr(validate_signatures, "SNAPSHOT_DIR", str(fake_snap_dir))
@@ -859,7 +875,10 @@ def test_validation_runner_detects_orphaned_snapshot(tmp_path, monkeypatch):
     valid_snap.write_text(json.dumps(data, indent=2))
     orphaned_snap.write_text(json.dumps(data, indent=2))
 
-    current_defs = {"cli": {}, "core": {"app/core/analyzer_strategies.py": payload}}
+    current_defs = {
+        "cli": {},
+        "core": {"smart_autosorter/core/analyzer_strategies.py": payload},
+    }
 
     monkeypatch.setattr(validate_signatures, "SNAPSHOT_DIR", str(fake_snap_dir))
     monkeypatch.setattr(
@@ -916,7 +935,10 @@ def test_validation_runner_detects_orphaned_snapshot_across_subdirectories(
     actual_diff = tui_dir / "test_view.svg.actual"
     actual_diff.write_text("<svg>diff</svg>")
 
-    current_defs = {"cli": {}, "core": {"app/core/analyzer_strategies.py": payload}}
+    current_defs = {
+        "cli": {},
+        "core": {"smart_autosorter/core/analyzer_strategies.py": payload},
+    }
 
     monkeypatch.setattr(validate_signatures, "SNAPSHOT_DIR", str(api_dir))
     monkeypatch.setattr(
@@ -1003,7 +1025,9 @@ def test_dynamic_config_contract_extraction(tmp_path):
 
 
 def test_validate_signatures_target_config(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["validate_signatures.py", "app/config.py"])
+    monkeypatch.setattr(
+        sys, "argv", ["validate_signatures.py", "smart_autosorter/config.py"]
+    )
     with pytest.raises(SystemExit) as exc_info:
         validate_signatures.main()
     assert exc_info.value.code == 0
@@ -1013,7 +1037,10 @@ def test_validate_signatures_target_plugin(monkeypatch):
     monkeypatch.setattr(
         sys,
         "argv",
-        ["validate_signatures.py", "app/plugins/clinical_compliance/plugin.py"],
+        [
+            "validate_signatures.py",
+            "smart_autosorter/plugins/clinical_compliance/plugin.py",
+        ],
     )
     with pytest.raises(SystemExit) as exc_info:
         validate_signatures.main()
@@ -1032,7 +1059,7 @@ def test_validate_signatures_detects_structured_conflict_payload(
         "_metadata": {
             "conflict": True,
             "conflict_status": "unresolved",
-            "pathname": "app/core/analyzer_strategies.py",
+            "pathname": "smart_autosorter/core/analyzer_strategies.py",
         },
         "conflict": True,
         "local": {"classes": [], "functions": []},
@@ -1042,7 +1069,12 @@ def test_validate_signatures_detects_structured_conflict_payload(
 
     current_defs = {
         "cli": {},
-        "core": {"app/core/analyzer_strategies.py": {"classes": [], "functions": []}},
+        "core": {
+            "smart_autosorter/core/analyzer_strategies.py": {
+                "classes": [],
+                "functions": [],
+            }
+        },
     }
 
     monkeypatch.setattr(validate_signatures, "SNAPSHOT_DIR", str(api_dir))
@@ -1066,10 +1098,10 @@ def test_validate_signatures_detects_structured_conflict_payload(
 def test_cli_module_snapshots_track_classes_functions_and_cli():
     defs = collect_current_definitions()
     expected_cli_modules = {
-        "app/cli/__init__.py",
-        "app/cli/error_emitter.py",
-        "app/cli/ledger_cli.py",
-        "app/cli/quarantine_cli.py",
+        "smart_autosorter/cli/__init__.py",
+        "smart_autosorter/cli/error_emitter.py",
+        "smart_autosorter/cli/ledger_cli.py",
+        "smart_autosorter/cli/quarantine_cli.py",
     }
     for mod_path in expected_cli_modules:
         assert mod_path in defs["cli"]
@@ -1077,7 +1109,8 @@ def test_cli_module_snapshots_track_classes_functions_and_cli():
         assert set(payload.keys()) == {"classes", "functions", "cli"}
 
     init_fn_names = [
-        fn["name"] for fn in defs["cli"]["app/cli/__init__.py"]["functions"]
+        fn["name"]
+        for fn in defs["cli"]["smart_autosorter/cli/__init__.py"]["functions"]
     ]
     assert init_fn_names == [
         "handle_cli_command",
@@ -1086,7 +1119,8 @@ def test_cli_module_snapshots_track_classes_functions_and_cli():
     ]
 
     emitter_fn_names = [
-        fn["name"] for fn in defs["cli"]["app/cli/error_emitter.py"]["functions"]
+        fn["name"]
+        for fn in defs["cli"]["smart_autosorter/cli/error_emitter.py"]["functions"]
     ]
     assert emitter_fn_names == ["emit_cli_error"]
 
@@ -1099,15 +1133,15 @@ def test_cli_module_snapshots_track_classes_functions_and_cli():
 def test_cli_function_signature_drift_detected(monkeypatch, capsys):
     defs = collect_current_definitions()
     mutated = json.loads(json.dumps(defs))
-    mutated["cli"]["app/cli/error_emitter.py"]["functions"][0]["parameters"].append(
-        {"name": "new_param", "annotation": "bool", "default": "False"}
-    )
+    mutated["cli"]["smart_autosorter/cli/error_emitter.py"]["functions"][0][
+        "parameters"
+    ].append({"name": "new_param", "annotation": "bool", "default": "False"})
 
     monkeypatch.setattr(
         validate_signatures, "collect_current_definitions", lambda: mutated
     )
     monkeypatch.setattr(
-        sys, "argv", ["validate_signatures.py", "app/cli/error_emitter.py"]
+        sys, "argv", ["validate_signatures.py", "smart_autosorter/cli/error_emitter.py"]
     )
 
     with pytest.raises(SystemExit) as exc_info:
@@ -1115,7 +1149,10 @@ def test_cli_function_signature_drift_detected(monkeypatch, capsys):
 
     assert exc_info.value.code == 1
     captured = capsys.readouterr()
-    assert "Signature drift detected in 'app/cli/error_emitter.py'" in captured.err
+    assert (
+        "Signature drift detected in 'smart_autosorter/cli/error_emitter.py'"
+        in captured.err
+    )
 
 
 def test_orphan_detection_runs_with_explicit_module_paths(
@@ -1144,7 +1181,9 @@ def test_orphan_detection_runs_with_explicit_module_paths(
     )
 
     # Case 1: explicit monitored module path passed
-    monkeypatch.setattr(sys, "argv", ["validate_signatures.py", "app/config.py"])
+    monkeypatch.setattr(
+        sys, "argv", ["validate_signatures.py", "smart_autosorter/config.py"]
+    )
     with pytest.raises(SystemExit) as exc1:
         validate_signatures.main()
     assert exc1.value.code == 1
@@ -1197,7 +1236,7 @@ def test_collect_tui_svg_snapshots_skips_unrelated_test_ast_parses(
 
 
 def test_collect_cli_definitions_parses_each_cli_module_once(monkeypatch):
-    """Verify collect_cli_definitions parses each app/cli/*.py file once."""
+    """Verify collect_cli_definitions parses each smart_autosorter/cli/*.py file once."""
     import ast
 
     real_parse = ast.parse
@@ -1205,7 +1244,7 @@ def test_collect_cli_definitions_parses_each_cli_module_once(monkeypatch):
 
     def tracking_parse(source, filename="<unknown>", *args, **kwargs):
         norm = str(filename).replace(os.sep, "/")
-        if norm.startswith("app/cli/"):
+        if norm.startswith("smart_autosorter/cli/"):
             parsed_cli_files.append(norm)
         return real_parse(source, filename, *args, **kwargs)
 
@@ -1216,7 +1255,7 @@ def test_collect_cli_definitions_parses_each_cli_module_once(monkeypatch):
 
 
 def test_validate_signatures_scoped_cli_parses_only_matched_module(monkeypatch):
-    """Scoped validate_signatures runs parse only matched monitored modules rather than all app/ files."""
+    """Scoped validate_signatures runs parse only matched monitored modules rather than all smart_autosorter/ files."""
     import ast
 
     real_parse = ast.parse
@@ -1226,14 +1265,16 @@ def test_validate_signatures_scoped_cli_parses_only_matched_module(monkeypatch):
         rel = validate_signatures.safe_relpath(
             str(filename), validate_signatures.BASE_DIR
         ).replace("\\", "/")
-        if rel.startswith("app/") or rel == "sandbox_cli.py":
+        if rel.startswith("smart_autosorter/") or rel == "sandbox_cli.py":
             parsed_app_files.append(rel)
         return real_parse(source, filename, *args, **kwargs)
 
     monkeypatch.setattr(ast, "parse", tracking_parse)
-    monkeypatch.setattr(sys, "argv", ["validate_signatures.py", "app/config.py"])
+    monkeypatch.setattr(
+        sys, "argv", ["validate_signatures.py", "smart_autosorter/config.py"]
+    )
 
     with pytest.raises(SystemExit) as exc_info:
         validate_signatures.main()
     assert exc_info.value.code == 0
-    assert parsed_app_files == ["app/config.py"]
+    assert parsed_app_files == ["smart_autosorter/config.py"]

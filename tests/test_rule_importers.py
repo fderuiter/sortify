@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from app.config import AppSettings
-from app.core.rule_importers import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.rule_importers import (
     BaseRuleImporter,
     DropItRuleImporter,
     HazelRuleImporter,
@@ -542,7 +542,7 @@ def test_merge_into_settings_propagates_save_exception():
     """Verify ImportResult.merge_into_settings propagates save exceptions from settings._save()."""
     import pytest
 
-    from app.core.rule_importers import ImportResult
+    from smart_autosorter.core.rule_importers import ImportResult
 
     class FailingSettings:
         KEYWORD_RULES = {}
@@ -1161,7 +1161,7 @@ def test_rule_importers_coverage_gaps(tmp_path):
 
 def test_normalize_imported_target_path_conversions_and_rejections():
     """Verify exported absolute paths normalize safely and unsafe paths are rejected with clear reasons."""
-    from app.core.rule_importers import normalize_imported_target_path
+    from smart_autosorter.core.rule_importers import normalize_imported_target_path
 
     # Valid relative paths remain unchanged with was_converted=False
     assert normalize_imported_target_path("Financial/Invoices") == (
@@ -1786,7 +1786,7 @@ def test_merge_extension_categories_per_extension_resolutions_and_dual_shapes(tm
 
 def test_conflict_resolution_key_normalization():
     """Verify conflict_resolution_key builds normalized composite keys."""
-    from app.core.rule_importers import conflict_resolution_key
+    from smart_autosorter.core.rule_importers import conflict_resolution_key
 
     assert (
         conflict_resolution_key("Keyword", " Tax_Statement ") == "keyword:tax_statement"
@@ -1802,7 +1802,7 @@ def test_conflict_resolution_key_normalization():
 
 def test_cross_type_keyword_collision_with_learned_rules_honors_resolutions(tmp_path):
     """Keyword rules colliding with LEARNED_RULES or DISABLED_LEARNED_RULES honor keep_existing, skip_conflicting, and overwrite."""
-    from app.core.rule_importers import conflict_resolution_key
+    from smart_autosorter.core.rule_importers import conflict_resolution_key
 
     # 1. keep_existing and skip_conflicting prevent silent insertion even when default_strategy='overwrite'
     settings = AppSettings(filepath=str(tmp_path / "kw_vs_learned.json"))
@@ -1850,7 +1850,7 @@ def test_cross_type_policy_collision_with_extension_categories_honors_resolution
     tmp_path,
 ):
     """*.ext pattern policies colliding with EXTENSION_CATEGORIES or DISABLED_EXTENSION_CATEGORIES honor resolutions."""
-    from app.core.rule_importers import conflict_resolution_key
+    from smart_autosorter.core.rule_importers import conflict_resolution_key
 
     settings = AppSettings(filepath=str(tmp_path / "pol_vs_ext.json"))
     settings.EXTENSION_CATEGORIES = {"Documents/PDFs": [".xps"]}
@@ -1912,7 +1912,7 @@ def test_cross_type_policy_collision_with_extension_categories_honors_resolution
 
 def test_composite_key_independent_resolutions_and_bare_key_fallback(tmp_path):
     """Same-identifier keyword and learned conflicts resolve independently via composite keys, with bare-key fallback."""
-    from app.core.rule_importers import conflict_resolution_key
+    from smart_autosorter.core.rule_importers import conflict_resolution_key
 
     settings = AppSettings(filepath=str(tmp_path / "composite_keys.json"))
     settings.LEARNED_RULES = {"tax_statement": "Finance/Taxes"}
@@ -1952,7 +1952,10 @@ def test_composite_key_independent_resolutions_and_bare_key_fallback(tmp_path):
 
 def test_organize_rule_importer_supported_filters_and_actions(tmp_path):
     """Verify OrganizeRuleImporter parses .yaml and .yml rules into keywords and policies."""
-    from app.core.rule_importers import OrganizeRuleImporter, get_rule_importer
+    from smart_autosorter.core.rule_importers import (
+        OrganizeRuleImporter,
+        get_rule_importer,
+    )
 
     yaml_cfg = tmp_path / "config.yaml"
     yaml_cfg.write_text(
@@ -1999,7 +2002,7 @@ rules:
 
     res = importer.parse_file(yaml_cfg)
     assert res.source_format == "Organize YAML"
-    from app.core.rule_scopes import normalize_folder_scope_key
+    from smart_autosorter.core.rule_scopes import normalize_folder_scope_key
 
     downloads_scope = normalize_folder_scope_key("~/Downloads")
     assert "invoice" not in res.keyword_rules
@@ -2058,7 +2061,10 @@ rules:
 
 def test_organize_rule_importer_unsupported_features_and_safety(tmp_path):
     """Verify OrganizeRuleImporter uses yaml.safe_load, rejects unsafe paths, and warns on unsupported features."""
-    from app.core.rule_importers import OrganizeRuleImporter, get_rule_importer
+    from smart_autosorter.core.rule_importers import (
+        OrganizeRuleImporter,
+        get_rule_importer,
+    )
 
     # 1. Unsupported actions (shell, python), Jinja template, unsafe traversal path, unsupported filter
     cfg = tmp_path / "mixed.yaml"
@@ -2121,9 +2127,9 @@ def test_organize_rule_importer_location_scoping_and_unrepresentable_locations(
     tmp_path,
 ):
     """Verify location-scoped Organize rules are isolated to their source folder and unrepresentable scopes fail closed."""
-    from app.core.policy_engine import PolicyEngine
-    from app.core.rule_importers import OrganizeRuleImporter
-    from app.core.rule_scopes import (
+    from smart_autosorter.core.policy_engine import PolicyEngine
+    from smart_autosorter.core.rule_importers import OrganizeRuleImporter
+    from smart_autosorter.core.rule_scopes import (
         normalize_folder_scope_key,
         resolve_scoped_settings,
     )
@@ -2255,8 +2261,8 @@ rules:
 
 def test_organize_rule_importer_filter_mode_none_for_size_and_duplicate(tmp_path):
     """Verify filter_mode: none negates standalone size policies and skips unsupported negated duplicate filters."""
-    from app.core.policy_engine import PolicyEngine
-    from app.core.rule_importers import OrganizeRuleImporter
+    from smart_autosorter.core.policy_engine import PolicyEngine
+    from smart_autosorter.core.rule_importers import OrganizeRuleImporter
 
     cfg = tmp_path / "meta_none.yaml"
     cfg.write_text(
@@ -2357,8 +2363,8 @@ rules:
 
 def test_organize_rule_importer_case_sensitive_extension_preserves_casing(tmp_path):
     """Verify case-sensitive extension filters preserve token casing and match .PDF while excluding .pdf."""
-    from app.core.policy_engine import PolicyEngine
-    from app.core.rule_importers import OrganizeRuleImporter
+    from smart_autosorter.core.policy_engine import PolicyEngine
+    from smart_autosorter.core.rule_importers import OrganizeRuleImporter
 
     cfg = tmp_path / "case_ext.yaml"
     cfg.write_text(
@@ -2414,7 +2420,7 @@ rules:
 
 def test_organize_rule_importer_edge_cases_and_validation(tmp_path):
     """Cover OrganizeRuleImporter validation branches, disabled rules, name/regex/extension dicts, and malformed inputs."""
-    from app.core.rule_importers import OrganizeRuleImporter
+    from smart_autosorter.core.rule_importers import OrganizeRuleImporter
 
     imp = OrganizeRuleImporter()
 
@@ -2614,7 +2620,7 @@ rules:
     )
 
     res = imp.parse_file(edge_cfg)
-    from app.core.rule_scopes import normalize_folder_scope_key
+    from smart_autosorter.core.rule_scopes import normalize_folder_scope_key
 
     watch_key = normalize_folder_scope_key(scoped_dir)
     assert res.disabled_keyword_rules == {"draft": "Archive/Drafts"}
@@ -2634,7 +2640,7 @@ def test_hazel_and_dropit_import_combined_text_and_metadata_rules(tmp_path):
     import os
     from datetime import datetime
 
-    from app.core.policy_engine import PolicyEngine
+    from smart_autosorter.core.policy_engine import PolicyEngine
 
     # 1. Hazel multi-condition + nested group with text and metadata clauses
     hazel_path = tmp_path / "combined_meta.hazelrules"

@@ -2,7 +2,7 @@ import hashlib
 import queue
 from unittest.mock import MagicMock, patch
 
-from app.core.analyzer_strategies import gguf_worker_main
+from smart_autosorter.core.analyzer_strategies import gguf_worker_main
 
 
 def test_grammar_cache_hit_prevents_recompilation():

@@ -2,7 +2,7 @@
 
 from unittest.mock import patch
 
-from app.core.db_conn import (
+from smart_autosorter.core.db_conn import (
     clear_connection_cache,
     escape_pragma_key,
     get_db_connection,
@@ -27,11 +27,13 @@ def test_db_conn_with_single_quote_key(tmp_path):
     key_with_quotes = "secret'key'with'single'quotes"
     key_file.write_text(key_with_quotes, encoding="utf-8")
 
-    from app.core.crypto import SessionCrypto
+    from smart_autosorter.core.crypto import SessionCrypto
 
     crypto = SessionCrypto(key_file, db_file)
 
-    with patch("app.core.path_utils.resolve_db_crypto", return_value=crypto):
+    with patch(
+        "smart_autosorter.core.path_utils.resolve_db_crypto", return_value=crypto
+    ):
         clear_connection_cache(only_current_and_inactive=False)
         conn = get_db_connection(str(db_file))
         assert conn is not None
@@ -57,11 +59,13 @@ def test_concurrent_db_conn_access(tmp_path):
     key_file = tmp_path / "test_concurrent.key"
     key_file.write_text("concurrent_secret_key_123", encoding="utf-8")
 
-    from app.core.crypto import SessionCrypto
+    from smart_autosorter.core.crypto import SessionCrypto
 
     crypto = SessionCrypto(key_file, db_file)
 
-    with patch("app.core.path_utils.resolve_db_crypto", return_value=crypto):
+    with patch(
+        "smart_autosorter.core.path_utils.resolve_db_crypto", return_value=crypto
+    ):
         clear_connection_cache(only_current_and_inactive=False)
 
         def worker():
@@ -89,8 +93,8 @@ def test_concurrent_first_open_of_one_path_is_serialized(tmp_path):
     import threading
     import time
 
-    from app.core import db_conn
-    from app.core.crypto import SessionCrypto
+    from smart_autosorter.core import db_conn
+    from smart_autosorter.core.crypto import SessionCrypto
 
     db_file = tmp_path / "serialized.db"
     key_file = tmp_path / "serialized.key"
@@ -115,7 +119,9 @@ def test_concurrent_first_open_of_one_path_is_serialized(tmp_path):
                 active -= 1
 
     with (
-        patch("app.core.path_utils.resolve_db_crypto", return_value=crypto),
+        patch(
+            "smart_autosorter.core.path_utils.resolve_db_crypto", return_value=crypto
+        ),
         patch.object(db_conn.sqlite3, "connect", side_effect=tracking_connect),
     ):
         clear_connection_cache(only_current_and_inactive=False)
@@ -139,7 +145,7 @@ def test_import_leaves_stdlib_sqlite3_alone():
     import sys
 
     code = (
-        "import sqlite3, sys, app.core.db_conn as d; "
+        "import sqlite3, sys, smart_autosorter.core.db_conn as d; "
         "assert sys.modules['sqlite3'] is sqlite3; "
         "assert sqlite3.__name__ == 'sqlite3'; "
         "assert sqlite3.Error in d.DB_ERRORS"
@@ -154,7 +160,7 @@ def test_import_works_without_stdlib_sqlite3():
 
     code = (
         "import sys; sys.modules['sqlite3'] = None; "
-        "import app.core.db_conn as d; "
+        "import smart_autosorter.core.db_conn as d; "
         "assert d.HAS_SQLCIPHER == (d.sqlite3 is not None); "
         "assert all(isinstance(e, type) for e in d.DB_ERRORS)"
     )
@@ -167,7 +173,7 @@ def test_fernet_key_to_raw_hex_and_format_pragma_key():
 
     from cryptography.fernet import Fernet
 
-    from app.core.db_conn import _fernet_key_to_raw_hex, _format_pragma_key
+    from smart_autosorter.core.db_conn import _fernet_key_to_raw_hex, _format_pragma_key
 
     fernet_val = Fernet.generate_key().decode("ascii")
     expected_hex = base64.urlsafe_b64decode(fernet_val.encode("ascii")).hex()
@@ -193,8 +199,8 @@ def test_raw_hex_open_latency_and_zero_c_stderr(tmp_path):
     import sys
     import time
 
-    from app.core import db_conn
-    from app.core.path_utils import resolve_db_crypto
+    from smart_autosorter.core import db_conn
+    from smart_autosorter.core.path_utils import resolve_db_crypto
 
     if not db_conn.HAS_SQLCIPHER:
         return
@@ -269,9 +275,9 @@ def test_legacy_passphrase_databases_upgrade_to_raw_hex_and_preserve_rows(tmp_pa
     """Legacy passphrase-encrypted databases open, rekey to raw hex, restore WAL, and retain rows."""
     import contextlib
 
-    from app.core import db_conn
-    from app.core.db_conn import _fernet_key_to_raw_hex
-    from app.core.path_utils import resolve_db_crypto
+    from smart_autosorter.core import db_conn
+    from smart_autosorter.core.db_conn import _fernet_key_to_raw_hex
+    from smart_autosorter.core.path_utils import resolve_db_crypto
 
     if not db_conn.HAS_SQLCIPHER:
         return
@@ -326,8 +332,8 @@ def test_readonly_legacy_and_raw_hex_databases_stay_readable(tmp_path):
     """Read-only legacy passphrase and raw-hex databases remain readable without rekey/WAL errors."""
     import contextlib
 
-    from app.core import db_conn
-    from app.core.path_utils import resolve_db_crypto
+    from smart_autosorter.core import db_conn
+    from smart_autosorter.core.path_utils import resolve_db_crypto
 
     if not db_conn.HAS_SQLCIPHER:
         return
@@ -371,9 +377,9 @@ def test_rotate_key_supports_legacy_passphrase_db_and_custom_passphrase(tmp_path
     """SessionCrypto.rotate_key upgrades legacy passphrase DBs and preserves custom non-Fernet passphrases."""
     import contextlib
 
-    from app.core import db_conn
-    from app.core.db_conn import _fernet_key_to_raw_hex
-    from app.core.path_utils import resolve_db_crypto
+    from smart_autosorter.core import db_conn
+    from smart_autosorter.core.db_conn import _fernet_key_to_raw_hex
+    from smart_autosorter.core.path_utils import resolve_db_crypto
 
     if not db_conn.HAS_SQLCIPHER:
         return
@@ -424,8 +430,8 @@ def test_windows_disk_io_temp_copy_probe_handles_raw_hex_and_bad_key(
     """Windows disk i/o error probe opens temp copies with raw hex (not raising decryption error) and flags bad keys."""
     import pytest
 
-    from app.core import db_conn
-    from app.core.path_utils import resolve_db_crypto
+    from smart_autosorter.core import db_conn
+    from smart_autosorter.core.path_utils import resolve_db_crypto
 
     if not db_conn.HAS_SQLCIPHER:
         return
@@ -458,7 +464,7 @@ def test_windows_disk_io_temp_copy_probe_handles_raw_hex_and_bad_key(
     wrong_crypto = resolve_db_crypto(tmp_path / "other.db")
     wrong_crypto._key = Fernet.generate_key()
     monkeypatch.setattr(
-        "app.core.path_utils.resolve_db_crypto", lambda _p: wrong_crypto
+        "smart_autosorter.core.path_utils.resolve_db_crypto", lambda _p: wrong_crypto
     )
     with pytest.raises(
         db_conn.sqlite3.DatabaseError, match="Failed to decrypt database"

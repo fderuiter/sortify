@@ -13,9 +13,9 @@ from unittest.mock import patch
 import pytest
 from textual.widgets import Input, Select
 
-from app.cli.model_cli import handle_model_command
-from app.config import AppSettings, get_app_dir
-from app.core.downloader import (
+from smart_autosorter.cli.model_cli import handle_model_command
+from smart_autosorter.config import AppSettings, get_app_dir
+from smart_autosorter.core.downloader import (
     _VERIFICATION_CACHE,
     DownloadError,
     DownloadManager,
@@ -26,13 +26,13 @@ from app.core.downloader import (
     resolve_active_model_dir,
     resolve_default_model_dir,
 )
-from app.core.offline_loader import OfflineModelLoader
-from app.core.security_advisory import SecurityAdvisoryClient
-from app.core.session import AppSession
-from app.core.shared_registry import SharedModelRegistry
-from app.main import build_parser
-from app.ui.modals.settings import _get_model_cache_footprint_mb
-from app.ui.tui import AutoSorterTUI, ModelManagerModal
+from smart_autosorter.core.offline_loader import OfflineModelLoader
+from smart_autosorter.core.security_advisory import SecurityAdvisoryClient
+from smart_autosorter.core.session import AppSession
+from smart_autosorter.core.shared_registry import SharedModelRegistry
+from smart_autosorter.main import build_parser
+from smart_autosorter.ui.modals.settings import _get_model_cache_footprint_mb
+from smart_autosorter.ui.tui import AutoSorterTUI, ModelManagerModal
 
 pytestmark = pytest.mark.xdist_group(name="tui_onboarding_models")
 
@@ -144,7 +144,7 @@ def test_delete_model_async_preserves_untracked_and_refuses_readonly_bundle(
     ro_model_dir = fake_meipass / "offline_bundle" / "model"
     _write_verified_bundle(ro_model_dir)
     monkeypatch.setattr(
-        "app.core.path_utils.get_meipass_dir", lambda: str(fake_meipass)
+        "smart_autosorter.core.path_utils.get_meipass_dir", lambda: str(fake_meipass)
     )
 
     assert is_readonly_bundle_dir(str(ro_model_dir)) is True
@@ -210,7 +210,9 @@ def test_prepare_offline_and_hydrate_yields_verified_and_ai_active_in_session(
 
     settings = AppSettings(filepath=str(tmp_path / "settings.json"))
     settings.AI_CONSENT_GRANTED = True
-    with patch("app.core.downloader.is_onnxruntime_available", return_value=True):
+    with patch(
+        "smart_autosorter.core.downloader.is_onnxruntime_available", return_value=True
+    ):
         runtime = get_ai_runtime_state(settings=settings)
         assert runtime["verified"] is True
         assert runtime["badge"] == "[AI: Active]"
@@ -294,7 +296,9 @@ def test_cli_download_custom_mirror_succeeds_when_huggingface_unreachable(
     loaded_settings = AppSettings(filepath=str(settings_file))
 
     with (
-        patch("app.cli.model_cli.is_onnxruntime_available", return_value=True),
+        patch(
+            "smart_autosorter.cli.model_cli.is_onnxruntime_available", return_value=True
+        ),
         patch.object(DownloadManager, "get_opener", return_value=_FakeOpener()),
         patch.object(
             SecurityAdvisoryClient,
@@ -362,7 +366,8 @@ def test_tui_model_manager_mirror_controls_and_offline_zip_hydration(tmp_path):
 
             with (
                 patch(
-                    "app.core.downloader.is_onnxruntime_available", return_value=True
+                    "smart_autosorter.core.downloader.is_onnxruntime_available",
+                    return_value=True,
                 ),
                 patch.object(DownloadManager, "start_download") as mock_start,
             ):

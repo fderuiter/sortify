@@ -4,9 +4,13 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from app.core.analyzer import IncrementalAnalyzer, SortingPlan, SortingPlanNode
-from app.core.db import Database
-from app.core.extractor import build_corpus_generator
+from smart_autosorter.core.analyzer import (
+    IncrementalAnalyzer,
+    SortingPlan,
+    SortingPlanNode,
+)
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.extractor import build_corpus_generator
 from tests.generate_corpus import CORPUS_DIR, create_corpus
 
 pytestmark = [pytest.mark.slow, pytest.mark.integration]

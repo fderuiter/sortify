@@ -2,8 +2,8 @@
 
 import time
 
-from app.ui.a11y import A11yMixin
-from app.ui.widgets.density_slider import DensitySlider
+from smart_autosorter.ui.a11y import A11yMixin
+from smart_autosorter.ui.widgets.density_slider import DensitySlider
 
 
 def test_density_slider_inherits_a11y_mixin():
@@ -126,7 +126,7 @@ def test_audit_a11y_compliance_inspects_density_slider():
 
 def test_extraction_preview_modal_slider_announcement():
     """Verify ExtractionPreviewModal formats contextual announcements with page status totals."""
-    from app.ui.modals.reports import ExtractionPreviewModal
+    from smart_autosorter.ui.modals.reports import ExtractionPreviewModal
 
     class MockSettings:
         PDF_TEXT_DENSITY_THRESHOLD = 50

@@ -11,16 +11,16 @@ from unittest.mock import patch
 
 import pytest
 
-from app.config import AppSettings
-from app.core.db_conn import clear_connection_cache
-from app.core.mover import execute_moves
-from app.core.pipeline import validate_drop_paths
-from app.core.scanner import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.db_conn import clear_connection_cache
+from smart_autosorter.core.mover import execute_moves
+from smart_autosorter.core.pipeline import validate_drop_paths
+from smart_autosorter.core.scanner import (
     ScanFilter,
     get_files_recursively,
     has_active_companion_file,
 )
-from app.core.session import AppSession
+from smart_autosorter.core.session import AppSession
 
 
 def test_recursive_scan_500_files_single_scandir_and_single_process_walk(
@@ -225,7 +225,7 @@ def test_scan_filter_snapshot_thread_safety(tmp_path: Path) -> None:
     with (
         patch("os.scandir", side_effect=counting_scandir),
         patch(
-            "app.core.resilient_file_ops.snapshot_open_write_handles",
+            "smart_autosorter.core.resilient_file_ops.snapshot_open_write_handles",
             side_effect=fake_snapshot,
         ),
     ):
@@ -312,11 +312,11 @@ def test_scan_filter_bypasses_snapshot_when_patched_and_on_windows(
     sf = ScanFilter(base_dir=str(ws))
     with (
         patch(
-            "app.core.resilient_file_ops.snapshot_open_write_handles",
+            "smart_autosorter.core.resilient_file_ops.snapshot_open_write_handles",
             side_effect=AssertionError("snapshot must not be called when patched"),
         ),
         patch(
-            "app.core.resilient_file_ops.has_open_write_handle",
+            "smart_autosorter.core.resilient_file_ops.has_open_write_handle",
             return_value=True,
         ) as mock_probe,
     ):
@@ -325,9 +325,9 @@ def test_scan_filter_bypasses_snapshot_when_patched_and_on_windows(
 
     sf.refresh_active_write_snapshots()
     with (
-        patch("app.core.resilient_file_ops.sys.platform", "win32"),
+        patch("smart_autosorter.core.resilient_file_ops.sys.platform", "win32"),
         patch(
-            "app.core.resilient_file_ops._has_open_write_handle_windows",
+            "smart_autosorter.core.resilient_file_ops._has_open_write_handle_windows",
             return_value=True,
         ) as mock_win,
     ):

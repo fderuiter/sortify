@@ -38,7 +38,7 @@ def test_gitattributes_registration(base_dir):
         "docs/api_reference.md linguist-generated=true",
         "docs/keyboard_shortcuts.md linguist-generated=true",
         "docs/ui.md linguist-generated=true",
-        "app/config_schema.json linguist-generated=true",
+        "smart_autosorter/config_schema.json linguist-generated=true",
         "uv.lock linguist-generated=true",
     ):
         assert generated_path in content

@@ -5,11 +5,16 @@ from unittest.mock import patch
 
 import pytest
 
-from app.core.file_renamer import ContextExtractor, FileRenamerEngine
-from app.core.forensic_scanner import DiscoveredDocument
-from app.core.path_utils import _sanitize_folder_key_with_base, sanitize_name
-from app.plugins.clinical_compliance.clinical_renamer import ClinicalRenamer
-from app.plugins.clinical_compliance.cro_multi_study_pipeline import (
+from smart_autosorter.core.file_renamer import ContextExtractor, FileRenamerEngine
+from smart_autosorter.core.forensic_scanner import DiscoveredDocument
+from smart_autosorter.core.path_utils import (
+    _sanitize_folder_key_with_base,
+    sanitize_name,
+)
+from smart_autosorter.plugins.clinical_compliance.clinical_renamer import (
+    ClinicalRenamer,
+)
+from smart_autosorter.plugins.clinical_compliance.cro_multi_study_pipeline import (
     CROMultiStudyPipeline,
 )
 

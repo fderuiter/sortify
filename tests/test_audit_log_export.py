@@ -7,11 +7,11 @@ import uuid
 
 import pytest
 
-from app.cli.ledger_cli import handle_ledger_command
-from app.config import AppSettings
-from app.core.db_worker import DBWorker
-from app.core.store import open_store
-from app.ui.tui import HistoryModal
+from smart_autosorter.cli.ledger_cli import handle_ledger_command
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.store import open_store
+from smart_autosorter.ui.tui import HistoryModal
 
 
 def _store_history(tmp_path, monkeypatch, db_worker):
@@ -306,7 +306,7 @@ def test_cli_ledger_export_without_session_id(tmp_path, monkeypatch):
 
 def test_export_audit_log_path_traversal(test_history_env):
     """Test that export_audit_log rejects path traversal attempts escaping base_dir."""
-    from app.core.exceptions import AuditExportError
+    from smart_autosorter.core.exceptions import AuditExportError
 
     env = test_history_env
     history_mgr = env["history_mgr"]
@@ -332,7 +332,7 @@ def test_export_audit_log_0o600_permissions_and_sorted_folder_blocking(
     """Test that export_audit_log creates external output files with 0o600 permissions and blocks writes inside base_dir."""
     import stat
 
-    from app.core.exceptions import AuditExportError
+    from smart_autosorter.core.exceptions import AuditExportError
 
     env = test_history_env
     history_mgr = env["history_mgr"]
@@ -364,7 +364,7 @@ def test_export_audit_log_0o600_permissions_and_sorted_folder_blocking(
 
 def test_export_audit_log_excludes_undo_snapshot_rows(test_history_env):
     """Legacy undo_snapshot rows are excluded from all-session exports and rejected by explicit session_id."""
-    from app.core.db_conn import get_db_connection
+    from smart_autosorter.core.db_conn import get_db_connection
 
     env = test_history_env
     history_mgr = env["history_mgr"]
@@ -402,8 +402,8 @@ def test_cli_ledger_export_and_undo_export_honor_custom_ledger_db(
     """Both `ledger export --ledger-db` and `undo --export --ledger-db` export from the custom DB path."""
     import argparse
 
-    from app.cli.undo_cli import execute_undo_command
-    from app.core.services import acquire_services
+    from smart_autosorter.cli.undo_cli import execute_undo_command
+    from smart_autosorter.core.services import acquire_services
 
     monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "empty_default_app"))
     custom_db = tmp_path / "custom_store" / "custom.db"
@@ -475,9 +475,9 @@ def test_history_modal_defaults_to_external_exports_and_blocks_sorted_folder(
 
     from textual.widgets import Button, Input, Select
 
-    from app.config import get_app_dir
-    from app.core.session_catalog import list_sessions
-    from app.ui.tui import AutoSorterTUI
+    from smart_autosorter.config import get_app_dir
+    from smart_autosorter.core.session_catalog import list_sessions
+    from smart_autosorter.ui.tui import AutoSorterTUI
 
     env = test_history_env
 

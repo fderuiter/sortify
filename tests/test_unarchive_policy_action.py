@@ -6,12 +6,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.core.daemon import ContinuousWatchdogDaemon, DaemonState
-from app.core.db import Database
-from app.core.db_conn import clear_connection_cache
-from app.core.db_worker import DBWorker
-from app.core.policy_engine import PolicyEngine
-from app.core.quarantine_interceptor import QuarantineInterceptorService
+from smart_autosorter.core.daemon import ContinuousWatchdogDaemon, DaemonState
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_conn import clear_connection_cache
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.policy_engine import PolicyEngine
+from smart_autosorter.core.quarantine_interceptor import QuarantineInterceptorService
 
 pytestmark = pytest.mark.cross_platform
 

@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from app.core.db import Database
-from app.core.db_worker import DBWorker
-from app.core.mover import execute_moves
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.mover import execute_moves
 
 
 @pytest.fixture
@@ -73,7 +73,7 @@ def test_multi_batch_move_failure_keeps_database_matching_disk(
     }
 
     # Make the mover's file move fail on file2.txt
-    from app.core import resilient_file_ops
+    from smart_autosorter.core import resilient_file_ops
 
     orig_resilient_move = resilient_file_ops.resilient_move
 
@@ -82,7 +82,9 @@ def test_multi_batch_move_failure_keeps_database_matching_disk(
             raise PermissionError("Simulated permission error on file2.txt")
         return orig_resilient_move(src, dst)
 
-    monkeypatch.setattr("app.core.resilient_file_ops.resilient_move", mock_failing_move)
+    monkeypatch.setattr(
+        "smart_autosorter.core.resilient_file_ops.resilient_move", mock_failing_move
+    )
 
     with pytest.raises(PermissionError, match="Simulated permission error"):
         execute_moves(

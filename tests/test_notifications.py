@@ -5,7 +5,7 @@ import logging
 from unittest import mock
 from unittest.mock import MagicMock
 
-from app.ui.notifications import (
+from smart_autosorter.ui.notifications import (
     NotificationManager,
     NotificationMode,
     notify,
@@ -82,7 +82,7 @@ def test_cli_notification_sensitive_data_scrubbing_with_help_url():
     help_url = "https://docs.smartautosorter.com/troubleshooting/#path-errors"
 
     with mock.patch(
-        "app.ui.notifications.scrub_user_home_paths",
+        "smart_autosorter.ui.notifications.scrub_user_home_paths",
         return_value=f"<USER_HOME>/documents/{secret_key}",
     ):
         notify(
@@ -247,7 +247,7 @@ def test_notification_manager_non_string_null_inputs():
 
 def test_a11y_mixin_announce_sanitization(tmp_path, monkeypatch):
     """Verify A11yMixin.announce sanitizes messages before logging, forwarding, speaking, or status updating."""
-    from app.ui.tui import A11yMixin
+    from smart_autosorter.ui.tui import A11yMixin
 
     class TestComponent(A11yMixin):
         def __init__(self):
@@ -306,7 +306,7 @@ def test_a11y_mixin_announce_sanitization(tmp_path, monkeypatch):
 
 def test_autosorter_tui_announce_tui_log_sanitization(tmp_path):
     """Verify AutoSorterTUI.announce writes pre-sanitized content to #tui-log."""
-    from app.ui.tui import AutoSorterTUI
+    from smart_autosorter.ui.tui import AutoSorterTUI
 
     app = AutoSorterTUI(settings=MagicMock())
     mock_log_widget = MagicMock()
@@ -390,8 +390,8 @@ def test_notification_tui_dispatch_fallbacks():
 
 def test_notification_and_announce_do_not_duplicate_help_url():
     """Verify notifications and announcements do not append a second [Help: ...] suffix when help_url is already present."""
-    from app.ui.a11y import A11yMixin
-    from app.ui.tui import AutoSorterTUI
+    from smart_autosorter.ui.a11y import A11yMixin
+    from smart_autosorter.ui.tui import AutoSorterTUI
 
     help_url = "https://docs.sortify.ai/troubleshooting.md#session-recovery"
     pre_suffixed = f"Rollback failed [Help: {help_url}]"
@@ -440,7 +440,7 @@ def test_tui_log_deduplicates_back_to_back_announce_and_notify():
     """Back-to-back announce() and notify() for the same event show toast and write one #tui-log line."""
     import threading
 
-    from app.ui.tui import AutoSorterTUI
+    from smart_autosorter.ui.tui import AutoSorterTUI
 
     mgr = NotificationManager.get_instance()
     mgr.set_mode(NotificationMode.TUI)
@@ -469,8 +469,8 @@ def test_tui_log_deduplicates_notify_then_announce_and_allows_post_window_repeat
     """Reverse notify()->announce() deduplicates severity prefix; repeats after window still log."""
     import threading
 
-    from app.ui import tui as tui_mod
-    from app.ui.tui import AutoSorterTUI
+    from smart_autosorter.ui import tui as tui_mod
+    from smart_autosorter.ui.tui import AutoSorterTUI
 
     mgr = NotificationManager.get_instance()
     mgr.set_mode(NotificationMode.TUI)
@@ -504,7 +504,7 @@ def test_tui_notify_only_still_shows_toast_and_writes_tui_log():
     """Calling notify() alone on AutoSorterTUI shows the toast and writes one line to #tui-log."""
     import threading
 
-    from app.ui.tui import AutoSorterTUI
+    from smart_autosorter.ui.tui import AutoSorterTUI
 
     mgr = NotificationManager.get_instance()
     mgr.set_mode(NotificationMode.TUI)

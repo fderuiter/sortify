@@ -11,8 +11,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-import app.core.analyzer_strategies as analyzer_strategies
-from app.core.analyzer_strategies import (
+import smart_autosorter.core.analyzer_strategies as analyzer_strategies
+from smart_autosorter.core.analyzer_strategies import (
     _NON_TEXT_MEDIA_EXTS,
     GenerativeNamingStrategy,
     RecursiveKMeansStrategy,
@@ -25,8 +25,8 @@ from app.core.analyzer_strategies import (
     encrypt_ipc_payload,
     recursive_kmeans_worker_main,
 )
-from app.core.crypto import EphemeralSessionCrypto, VectorBuffer
-from app.core.domain_contracts import CorpusPreFetchBatchModel
+from smart_autosorter.core.crypto import EphemeralSessionCrypto, VectorBuffer
+from smart_autosorter.core.domain_contracts import CorpusPreFetchBatchModel
 
 
 class TestWorkerIPCHelpers:
@@ -167,7 +167,7 @@ class TestWorkerIPCHelpers:
 
         priority_calls: list[bool] = []
         monkeypatch.setattr(
-            "app.core.semantic_embeddings.set_low_priority",
+            "smart_autosorter.core.semantic_embeddings.set_low_priority",
             lambda: priority_calls.append(True),
         )
 
@@ -189,12 +189,12 @@ class TestWorkerIPCHelpers:
         self, monkeypatch: pytest.MonkeyPatch
     ):
         monkeypatch.setattr(
-            "app.core.semantic_embeddings.set_low_priority", lambda: None
+            "smart_autosorter.core.semantic_embeddings.set_low_priority", lambda: None
         )
 
         fake_registry = SimpleNamespace(get_thread_limit=lambda: 4)
         monkeypatch.setattr(
-            "app.core.shared_registry.SharedModelRegistry.get_instance",
+            "smart_autosorter.core.shared_registry.SharedModelRegistry.get_instance",
             classmethod(lambda cls: fake_registry),
         )
         assert _configure_worker_runtime(None) == 4
@@ -204,7 +204,7 @@ class TestWorkerIPCHelpers:
             raise RuntimeError("registry unavailable")
 
         monkeypatch.setattr(
-            "app.core.shared_registry.SharedModelRegistry.get_instance",
+            "smart_autosorter.core.shared_registry.SharedModelRegistry.get_instance",
             classmethod(_raise_runtime),
         )
         assert _configure_worker_runtime(None) == 2
@@ -693,9 +693,13 @@ class TestGGUFLifecycleHelpers:
         exe_dir = tmp_path / "dist"
         exe_file = exe_dir / "sortify"
 
-        monkeypatch.setattr("app.config.get_app_dir", lambda: app_dir)
-        monkeypatch.setattr("app.core.path_utils.get_meipass_dir", lambda: str(mei_dir))
-        monkeypatch.setattr("app.core.path_utils.is_packaged", lambda: True)
+        monkeypatch.setattr("smart_autosorter.config.get_app_dir", lambda: app_dir)
+        monkeypatch.setattr(
+            "smart_autosorter.core.path_utils.get_meipass_dir", lambda: str(mei_dir)
+        )
+        monkeypatch.setattr(
+            "smart_autosorter.core.path_utils.is_packaged", lambda: True
+        )
         monkeypatch.setattr("sys.executable", str(exe_file))
 
         paths_with_bundles = GenerativeNamingStrategy._iter_generative_bundle_paths(
@@ -730,11 +734,11 @@ class TestGGUFLifecycleHelpers:
 
         with (
             patch(
-                "app.core.downloader.find_first_gguf_file",
+                "smart_autosorter.core.downloader.find_first_gguf_file",
                 return_value="/tmp/fake.gguf",
             ),
             patch(
-                "app.core.downloader.validate_gguf_file",
+                "smart_autosorter.core.downloader.validate_gguf_file",
                 return_value=(False, "corrupt header"),
             ),
         ):
@@ -756,11 +760,17 @@ class TestGGUFLifecycleHelpers:
         strategy._gguf_failed = False
         with (
             patch(
-                "app.core.downloader.find_first_gguf_file",
+                "smart_autosorter.core.downloader.find_first_gguf_file",
                 return_value="/tmp/fake.gguf",
             ),
-            patch("app.core.downloader.validate_gguf_file", return_value=(True, "ok")),
-            patch("app.core.downloader.is_llama_cpp_available", return_value=False),
+            patch(
+                "smart_autosorter.core.downloader.validate_gguf_file",
+                return_value=(True, "ok"),
+            ),
+            patch(
+                "smart_autosorter.core.downloader.is_llama_cpp_available",
+                return_value=False,
+            ),
         ):
             assert (
                 strategy._verify_gguf_weights_and_runtime(
@@ -870,7 +880,7 @@ class TestEmbeddingAndExemplarHelpers:
         mock_mgr.is_reconstruction_active.return_value = False
 
         with patch(
-            "app.core.semantic_embeddings.SemanticEmbeddingManager",
+            "smart_autosorter.core.semantic_embeddings.SemanticEmbeddingManager",
             return_value=mock_mgr,
         ) as mock_cls:
             res1 = strategy._create_ready_embedding_manager(object())
@@ -946,7 +956,7 @@ class TestSmallBatchClusteringHardening:
     def test_nine_doc_short_text_corpus_has_no_repeated_ancestors_or_glue_stop_words(
         self,
     ):
-        from app.config import Settings
+        from smart_autosorter.config import Settings
 
         default_stop_words = Settings.model_fields["STOP_WORDS"].default
         for required_stop in (

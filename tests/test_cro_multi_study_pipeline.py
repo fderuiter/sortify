@@ -7,12 +7,14 @@ import zipfile
 
 import pytest
 
-from app.core.exceptions import InvalidStateTransitionError
-from app.plugins.clinical_compliance.clinical_compliance import (
+from smart_autosorter.core.exceptions import InvalidStateTransitionError
+from smart_autosorter.plugins.clinical_compliance.clinical_compliance import (
     ClinicalComplianceEngine,
 )
-from app.plugins.clinical_compliance.clinical_strategy import ClinicalTMFStrategy
-from app.plugins.clinical_compliance.cro_multi_study_pipeline import (
+from smart_autosorter.plugins.clinical_compliance.clinical_strategy import (
+    ClinicalTMFStrategy,
+)
+from smart_autosorter.plugins.clinical_compliance.cro_multi_study_pipeline import (
     _VALID_CRO_TRANSITIONS,
     CROMultiStudyPipeline,
     CROPipelineState,
@@ -643,7 +645,9 @@ def test_clinical_strategy_partial_cache_on_cancel():
 
 def test_cro_pipeline_generates_standard_filename_once_per_unique_active_doc(mocker):
     """Verify run_pipeline reuses planned target_filename and calls generate_standard_filename once per unique active classified file."""
-    from app.plugins.clinical_compliance.clinical_renamer import ClinicalRenamer
+    from smart_autosorter.plugins.clinical_compliance.clinical_renamer import (
+        ClinicalRenamer,
+    )
 
     with (
         tempfile.TemporaryDirectory() as source_dir,
@@ -673,7 +677,9 @@ def test_cro_pipeline_generates_standard_filename_once_per_unique_active_doc(moc
 
 def test_cro_pipeline_fallback_for_colliding_filenames_and_archived_duplicates(mocker):
     """Verify colliding active filenames and archived duplicates fall back to per-document classification and renaming."""
-    from app.plugins.clinical_compliance.clinical_renamer import ClinicalRenamer
+    from smart_autosorter.plugins.clinical_compliance.clinical_renamer import (
+        ClinicalRenamer,
+    )
 
     with (
         tempfile.TemporaryDirectory() as source_dir,

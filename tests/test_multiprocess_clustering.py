@@ -13,11 +13,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from app.core.analyzer_strategies import (
+from smart_autosorter.core.analyzer_strategies import (
     RecursiveKMeansStrategy,
     recursive_kmeans_worker_main,
 )
-from app.core.shared_registry import SharedModelRegistry
+from smart_autosorter.core.shared_registry import SharedModelRegistry
 
 pytestmark = [pytest.mark.slow, pytest.mark.ml, pytest.mark.subprocess_clustering]
 
@@ -98,7 +98,7 @@ def test_multiprocess_clustering_execution(monkeypatch: pytest.MonkeyPatch):
         return _ContextProxy()
 
     monkeypatch.setattr(
-        "app.core.analyzer_strategies.multiprocessing.get_context",
+        "smart_autosorter.core.analyzer_strategies.multiprocessing.get_context",
         _tracking_get_context,
     )
 
@@ -112,7 +112,7 @@ def test_multiprocess_clustering_execution(monkeypatch: pytest.MonkeyPatch):
         pre_fetched_vectors=pre_fetched_vectors,
     )
 
-    from app.core.analyzer import SortingPlan
+    from smart_autosorter.core.analyzer import SortingPlan
 
     assert plan is not None
     assert isinstance(plan, (SortingPlan, dict))

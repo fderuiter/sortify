@@ -8,11 +8,14 @@ from unittest.mock import patch
 import pytest
 from textual.widgets import Input, Tree
 
-from app.config import AppSettings
-from app.core.os_launcher import LaunchResult
-from app.ui.modals.command_palette import DEFAULT_COMMAND_CATALOG, CommandPaletteModal
-from app.ui.modals.help import ShortcutCheatSheetModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.os_launcher import LaunchResult
+from smart_autosorter.ui.modals.command_palette import (
+    DEFAULT_COMMAND_CATALOG,
+    CommandPaletteModal,
+)
+from smart_autosorter.ui.modals.help import ShortcutCheatSheetModal
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 pytestmark = pytest.mark.xdist_group(name="tui_tree_filters")
 
@@ -47,7 +50,7 @@ async def test_vim_tree_o_opens_non_extractable_file_and_announces(
     app = _make_app(tmp_path)
 
     with patch(
-        "app.core.os_launcher.open_path_externally",
+        "smart_autosorter.core.os_launcher.open_path_externally",
         return_value=LaunchResult(
             ok=True,
             message="Opened 'diagram.png' in default application.",
@@ -93,7 +96,7 @@ async def test_vim_tree_shift_o_reveals_focused_folder_and_file(
     app = _make_app(tmp_path)
 
     with patch(
-        "app.core.os_launcher.reveal_path_in_file_manager",
+        "smart_autosorter.core.os_launcher.reveal_path_in_file_manager",
         return_value=LaunchResult(
             ok=True,
             message="Revealed in file manager.",
@@ -137,7 +140,7 @@ async def test_multi_selected_files_launch_only_single_target(tmp_path: Path) ->
     app = _make_app(tmp_path)
 
     with patch(
-        "app.core.os_launcher.open_path_externally",
+        "smart_autosorter.core.os_launcher.open_path_externally",
         return_value=LaunchResult(ok=True, message="Opened."),
     ) as mock_open:
         async with app.run_test(size=(110, 35)) as pilot:
@@ -183,8 +186,10 @@ async def test_shortcuts_gated_when_character_shortcuts_disabled_or_search_focus
     app = _make_app(tmp_path, char_shortcuts=False)
 
     with (
-        patch("app.core.os_launcher.open_path_externally") as mock_open,
-        patch("app.core.os_launcher.reveal_path_in_file_manager") as mock_reveal,
+        patch("smart_autosorter.core.os_launcher.open_path_externally") as mock_open,
+        patch(
+            "smart_autosorter.core.os_launcher.reveal_path_in_file_manager"
+        ) as mock_reveal,
     ):
         async with app.run_test(size=(110, 35)) as pilot:
             await pilot.pause()
@@ -239,11 +244,11 @@ async def test_command_palette_executes_open_and_reveal_with_char_shortcuts_disa
 
     with (
         patch(
-            "app.core.os_launcher.open_path_externally",
+            "smart_autosorter.core.os_launcher.open_path_externally",
             return_value=LaunchResult(ok=True, message="Opened 'clip.mp4'."),
         ) as mock_open,
         patch(
-            "app.core.os_launcher.reveal_path_in_file_manager",
+            "smart_autosorter.core.os_launcher.reveal_path_in_file_manager",
             return_value=LaunchResult(ok=True, message="Revealed 'clip.mp4'."),
         ) as mock_reveal,
     ):
@@ -295,7 +300,7 @@ async def test_headless_error_announces_without_crashing(tmp_path: Path) -> None
     app = _make_app(tmp_path)
 
     with patch(
-        "app.core.os_launcher.open_path_externally",
+        "smart_autosorter.core.os_launcher.open_path_externally",
         return_value=LaunchResult(
             ok=False,
             error_code="headless_session",
@@ -355,7 +360,7 @@ async def test_reveal_failure_announces_assertively(tmp_path: Path) -> None:
     app = _make_app(tmp_path)
 
     with patch(
-        "app.core.os_launcher.reveal_path_in_file_manager",
+        "smart_autosorter.core.os_launcher.reveal_path_in_file_manager",
         return_value=LaunchResult(
             ok=False,
             error_code="launch_failed",

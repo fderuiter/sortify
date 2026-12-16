@@ -10,12 +10,12 @@ The system uses a two-phase pipeline to convert documents into structured sortin
 
 ![Multi-Format Text Extraction Flow](assets/diagrams/core_text_extraction.svg)
 
-1. **Extraction (`app.core.extractor`)**:
+1. **Extraction (`smart_autosorter.core.extractor`)**:
     - The extractor reads raw files across supported office, markup, data, email, and media formats (`.txt`, `.md`, `.rst`, `.log`, `.csv`, `.tsv`, `.json`, `.yaml`, `.yml`, `.html`, `.htm`, `.xml`, `.pdf`, `.docx`, `.pptx`, `.odt`, `.rtf`, `.eml`, `.xlsx`, `.xls`, plus images `.png`, `.jpg`, `.jpeg`, `.bmp`, `.tiff`, `.webp` via OCR and audio `.mp3`, `.wav`, `.m4a` via Whisper when the `ml` extra is installed).
     - It maps each file to its raw text payload using robust exception-handling to ensure that a failure in one document does not crash the entire run, while computing unique SHA-256 digests (`resilient_file_hash`) even for unsupported binary files.
     - `build_corpus_generator` submits files to the shared worker pool and yields the extracted text in chunks of 50 to keep memory use low, feeding `SortPipeline` across the CLI, TUI, and daemon.
 
-2. **Analysis (`app.core.analyzer`)**:
+2. **Analysis (`smart_autosorter.core.analyzer`)**:
     - Extracted text chunks are fed incrementally into the `IncrementalAnalyzer`.
     - `TfidfVectorizer` transforms the text into sparse vectors; when the optional ONNX model is installed, sentence embeddings are used instead.
     - `MiniBatchKMeans` groups the vectors, and the strategy recurses into each group to build a hierarchical sorting plan with sub-folders where appropriate.
@@ -35,7 +35,7 @@ The system uses a two-phase pipeline to convert documents into structured sortin
 
 ## Verifier Logic
 
-Before any files are moved, `VerificationEngine.verify_integrity` (`app.core.verifier`) checks the sorting plan and reports problems by category:
+Before any files are moved, `VerificationEngine.verify_integrity` (`smart_autosorter.core.verifier`) checks the sorting plan and reports problems by category:
 
 - **Collisions**: two files planned for the same destination, or a destination whose parent path is blocked by a file.
 - **Circular renames**: moves that would swap or cycle file names.
@@ -50,7 +50,7 @@ It does not check free disk space or whether a source file is locked by another 
 
 ## Module Definitions
 
-### Fast-Path Triage Engine (`app.core.jev_classifier`)
+### Fast-Path Triage Engine (`smart_autosorter.core.jev_classifier`)
 
 The `JevClassifierEngine` provides ultra-fast, local, non-generative document triage and classification designed to enforce a sub-150ms per-file SLA.
 

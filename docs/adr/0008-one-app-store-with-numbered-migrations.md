@@ -12,7 +12,7 @@ We chose this because schema changes today are ad hoc in four modules (#712): `d
 
 ## Implementation
 
-Active: one encrypted app store (`sortify.db` under `~/.autosorter/` or `AUTOSORTER_APP_DIR`) with legacy session import in `app/core/store.py`, and ordered `PRAGMA user_version` migrations with `StoreTooNewError` in `app/core/migrations.py`. Still open: `app/core/db_conn.py` leaves foreign keys disabled (`PRAGMA foreign_keys=ON` and pre-enable orphan cleanup are not yet run), `app/core/db.py` defines `documents` with six columns without a separate extraction `status` column and omits `settings_audit`, and per-session temp directories (`app/core/path_utils.py`) remain alongside the unified store.
+Active: one encrypted app store (`sortify.db` under `~/.autosorter/` or `AUTOSORTER_APP_DIR`) with legacy session import in `smart_autosorter/core/store.py`, and ordered `PRAGMA user_version` migrations with `StoreTooNewError` in `smart_autosorter/core/migrations.py`. Still open: `smart_autosorter/core/db_conn.py` leaves foreign keys disabled (`PRAGMA foreign_keys=ON` and pre-enable orphan cleanup are not yet run), `smart_autosorter/core/db.py` defines `documents` with six columns without a separate extraction `status` column and omits `settings_audit`, and per-session temp directories (`smart_autosorter/core/path_utils.py`) remain alongside the unified store.
 
 ## Considered options
 

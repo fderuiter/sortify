@@ -7,8 +7,12 @@ from unittest import mock
 
 from watchdog.events import FileModifiedEvent
 
-from app.core.daemon import ContinuousWatchdogDaemon, DaemonFolderHandler, DaemonState
-from app.core.db_conn import clear_connection_cache
+from smart_autosorter.core.daemon import (
+    ContinuousWatchdogDaemon,
+    DaemonFolderHandler,
+    DaemonState,
+)
+from smart_autosorter.core.db_conn import clear_connection_cache
 
 
 class DummySettings:
@@ -181,11 +185,16 @@ def test_end_to_end_move_execution_suppresses_cancellation(tmp_path):
 
     try:
         with (
-            mock.patch("app.core.daemon.AppSession", mock_app_session_class),
             mock.patch(
-                "app.core.daemon.get_files_recursively", return_value=["doc.pdf"]
+                "smart_autosorter.core.daemon.AppSession", mock_app_session_class
             ),
-            mock.patch("app.core.metadata.MetadataPass.run", return_value=[]),
+            mock.patch(
+                "smart_autosorter.core.daemon.get_files_recursively",
+                return_value=["doc.pdf"],
+            ),
+            mock.patch(
+                "smart_autosorter.core.metadata.MetadataPass.run", return_value=[]
+            ),
         ):
             cancel_event = threading.Event()
             daemon._run_sorting_sync(cancel_event)
@@ -278,7 +287,7 @@ def test_directory_and_readonly_events_ignored_during_and_outside_move_phase(tmp
     )
 
     if TYPE_CHECKING:
-        from app.config import AppSettings
+        from smart_autosorter.config import AppSettings
 
     settings = cast("AppSettings", DummySettings())
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))

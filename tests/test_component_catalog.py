@@ -2,8 +2,8 @@
 
 import pytest
 
-from app.ui.a11y import A11yViolation
-from app.ui.catalog import get_catalog_registry, main
+from smart_autosorter.ui.a11y import A11yViolation
+from smart_autosorter.ui.catalog import get_catalog_registry, main
 
 
 def test_catalog_registry_structure():
@@ -84,7 +84,9 @@ def test_catalog_audit_detects_accessibility_violations(monkeypatch):
     def mock_inspect(component):
         return [fake_violation]
 
-    monkeypatch.setattr("app.ui.catalog.inspect_tui_component", mock_inspect)
+    monkeypatch.setattr(
+        "smart_autosorter.ui.catalog.inspect_tui_component", mock_inspect
+    )
 
     code = main(["--audit-only", "--component", "rename_modal"])
     assert code == 1
@@ -96,7 +98,7 @@ def test_unlabeled_input_triggers_missing_label_violation():
     from textual.screen import ModalScreen
     from textual.widgets import Input
 
-    from app.ui.a11y import A11yMixin
+    from smart_autosorter.ui.a11y import A11yMixin
 
     class UnlabeledInputModal(A11yMixin, ModalScreen[None]):
         def compose(self):
@@ -133,7 +135,7 @@ def test_select_prompt_satisfies_accessible_label():
     from textual.screen import ModalScreen
     from textual.widgets import Select
 
-    from app.ui.a11y import A11yMixin
+    from smart_autosorter.ui.a11y import A11yMixin
 
     class PromptSelectModal(A11yMixin, ModalScreen[None]):
         def compose(self):
@@ -167,8 +169,8 @@ def test_extraction_preview_input_threshold_accessible_attributes():
     from textual.app import App
     from textual.widgets import Input
 
-    from app.config import AppSettings
-    from app.ui.modals.reports import ExtractionPreviewModal
+    from smart_autosorter.config import AppSettings
+    from smart_autosorter.ui.modals.reports import ExtractionPreviewModal
 
     app = App()
 
@@ -210,7 +212,7 @@ def test_catalog_audit_only_defaults_headless_keyring_backend_and_restores_state
     import keyring.core
     from keyring.backends.fail import Keyring as FailKeyring
 
-    import app.ui.catalog as catalog_mod
+    import smart_autosorter.ui.catalog as catalog_mod
 
     class ExplodingKeyring(keyring.backend.KeyringBackend):
         priority = 1
@@ -257,7 +259,7 @@ def test_catalog_audit_only_preserves_explicit_keyring_backend(
     """Verify --audit-only preserves a non-empty caller-configured PYTHON_KEYRING_BACKEND."""
     import os
 
-    import app.ui.catalog as catalog_mod
+    import smart_autosorter.ui.catalog as catalog_mod
 
     monkeypatch.setenv("PYTHON_KEYRING_BACKEND", "custom.test.Keyring")
     observed_env: list[str | None] = []
@@ -279,7 +281,7 @@ def test_catalog_parallel_sharding_preserves_deterministic_order(
     """Verify parallel _audit_components_async shards across workers and reassembles violations in deterministic registry order."""
     import asyncio
 
-    import app.ui.catalog as catalog_mod
+    import smart_autosorter.ui.catalog as catalog_mod
 
     subset = catalog_mod.CATALOG_REGISTRY[:4]
 

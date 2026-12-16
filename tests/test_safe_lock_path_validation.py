@@ -5,8 +5,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.core.analyzer import IncrementalAnalyzer, SortingPlan
-from app.core.policy_engine import PolicyEngine
+from smart_autosorter.core.analyzer import IncrementalAnalyzer, SortingPlan
+from smart_autosorter.core.policy_engine import PolicyEngine
 
 pytestmark = pytest.mark.cross_platform
 
@@ -105,7 +105,7 @@ def test_incremental_analyzer_generate_sorting_plan_with_invalid_locks(tmp_path)
 
 def test_tui_scan_worker_announces_skipped_invalid_locks():
     """Verify AutoSorterTUI.run_scan_worker handles invalid locks cleanly and announces skipped count."""
-    from app.ui.tui import AutoSorterTUI
+    from smart_autosorter.ui.tui import AutoSorterTUI
 
     settings_mock = MagicMock()
     app = AutoSorterTUI(settings=settings_mock)
@@ -123,11 +123,20 @@ def test_tui_scan_worker_announces_skipped_invalid_locks():
         announcements.append(msg)
 
     with (
-        patch("app.core.session.AppSession", return_value=mock_session),
-        patch("app.core.scanner.get_files_from_sources", return_value=["bad_doc.txt"]),
-        patch("app.core.scanner.get_files_recursively", return_value=["bad_doc.txt"]),
-        patch("app.core.metadata.MetadataPass.run", return_value=[]),
-        patch("app.core.extractor.build_corpus_generator", return_value=iter([])),
+        patch("smart_autosorter.core.session.AppSession", return_value=mock_session),
+        patch(
+            "smart_autosorter.core.scanner.get_files_from_sources",
+            return_value=["bad_doc.txt"],
+        ),
+        patch(
+            "smart_autosorter.core.scanner.get_files_recursively",
+            return_value=["bad_doc.txt"],
+        ),
+        patch("smart_autosorter.core.metadata.MetadataPass.run", return_value=[]),
+        patch(
+            "smart_autosorter.core.extractor.build_corpus_generator",
+            return_value=iter([]),
+        ),
         patch.object(
             app,
             "call_from_thread",

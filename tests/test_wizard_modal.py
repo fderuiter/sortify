@@ -6,10 +6,13 @@ import pytest
 from textual.containers import Vertical
 from textual.widgets import Label, Log, Switch
 
-from app.config import AppSettings
-from app.ui.a11y import inspect_tui_component
-from app.ui.modals.wizard import PRIVACY_GUARANTEE_ANNOUNCEMENT, WizardModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.config import AppSettings
+from smart_autosorter.ui.a11y import inspect_tui_component
+from smart_autosorter.ui.modals.wizard import (
+    PRIVACY_GUARANTEE_ANNOUNCEMENT,
+    WizardModal,
+)
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 pytestmark = pytest.mark.xdist_group(name="tui_onboarding_models")
 
@@ -235,9 +238,13 @@ def test_wizard_modal_reflects_real_local_model_status(tmp_path):
     """AC 1: Clean profile displays missing status instead of verified; verified and downloading states reflect reality."""
     import hashlib
 
-    from app.config import get_app_dir
-    from app.core.downloader import _VERIFICATION_CACHE, DownloadManager, DownloadState
-    from app.core.shared_registry import SharedModelRegistry
+    from smart_autosorter.config import get_app_dir
+    from smart_autosorter.core.downloader import (
+        _VERIFICATION_CACHE,
+        DownloadManager,
+        DownloadState,
+    )
+    from smart_autosorter.core.shared_registry import SharedModelRegistry
 
     async def _test():
         settings = AppSettings(filepath=str(tmp_path / "settings.json"))
@@ -300,7 +307,8 @@ def test_wizard_modal_reflects_real_local_model_status(tmp_path):
             from unittest.mock import patch
 
             with patch(
-                "app.core.downloader.is_onnxruntime_available", return_value=False
+                "smart_autosorter.core.downloader.is_onnxruntime_available",
+                return_value=False,
             ):
                 modal_no_onnx = WizardModal(settings)
                 app.push_screen(modal_no_onnx)
@@ -317,7 +325,8 @@ def test_wizard_modal_reflects_real_local_model_status(tmp_path):
 
             # 3b. Verified local bundle WITH onnxruntime -> Verified status
             with patch(
-                "app.core.downloader.is_onnxruntime_available", return_value=True
+                "smart_autosorter.core.downloader.is_onnxruntime_available",
+                return_value=True,
             ):
                 modal_ok = WizardModal(settings)
                 app.push_screen(modal_ok)
@@ -340,9 +349,13 @@ def test_wizard_finish_with_consent_provisions_or_falls_back_cleanly(tmp_path):
 
     from textual.widgets import Button, Checkbox, Input, Static
 
-    from app.config import get_app_dir
-    from app.core.downloader import _VERIFICATION_CACHE, DownloadManager, DownloadState
-    from app.core.shared_registry import SharedModelRegistry
+    from smart_autosorter.config import get_app_dir
+    from smart_autosorter.core.downloader import (
+        _VERIFICATION_CACHE,
+        DownloadManager,
+        DownloadState,
+    )
+    from smart_autosorter.core.shared_registry import SharedModelRegistry
 
     async def _test():
         workspace = tmp_path / "onboarding_ws"
@@ -376,7 +389,7 @@ def test_wizard_finish_with_consent_provisions_or_falls_back_cleanly(tmp_path):
 
             with (
                 patch(
-                    "app.core.downloader.is_onnxruntime_available",
+                    "smart_autosorter.core.downloader.is_onnxruntime_available",
                     return_value=True,
                 ),
                 patch.object(
@@ -432,7 +445,8 @@ def test_wizard_finish_with_consent_provisions_or_falls_back_cleanly(tmp_path):
 
             # Without onnxruntime -> stays [AI: Fallback] even with verified weights
             with patch(
-                "app.core.downloader.is_onnxruntime_available", return_value=False
+                "smart_autosorter.core.downloader.is_onnxruntime_available",
+                return_value=False,
             ):
                 app._last_ai_poll_token = None
                 app._poll_ai_provisioning_status()
@@ -443,7 +457,8 @@ def test_wizard_finish_with_consent_provisions_or_falls_back_cleanly(tmp_path):
             dm.transition_to(DownloadState.DOWNLOADING)
             dm.transition_to(DownloadState.COMPLETED)
             with patch(
-                "app.core.downloader.is_onnxruntime_available", return_value=True
+                "smart_autosorter.core.downloader.is_onnxruntime_available",
+                return_value=True,
             ):
                 app._last_ai_poll_token = None
                 app._poll_ai_provisioning_status()
@@ -524,7 +539,7 @@ def test_wizard_80x24_unchecked_starter_packs_live_rule_counter_and_finish_toast
 
     from textual.widgets import Button, Checkbox, Label
 
-    from app.core.rule_templates import (
+    from smart_autosorter.core.rule_templates import (
         BUILTIN_STARTER_TEMPLATES,
         get_starter_template_by_id,
     )
@@ -596,7 +611,7 @@ def test_wizard_downloads_and_documents_presets_activate_recommended_packs(
 
     from textual.widgets import Button, Checkbox, Collapsible, Input, Label
 
-    from app.core.rule_templates import get_recommended_starter_pack_ids
+    from smart_autosorter.core.rule_templates import get_recommended_starter_pack_ids
 
     fake_home = tmp_path / "home"
     fake_downloads = fake_home / "Downloads"
@@ -778,7 +793,7 @@ def test_wizard_playground_sync_works_while_starter_packs_collapsed(tmp_path):
     """Bidirectional sync with SamplePlaygroundModal updates starter packs and summary while collapsed."""
     from textual.widgets import Button, Checkbox, Collapsible, Label
 
-    from app.ui.modals.sample_playground import SamplePlaygroundModal
+    from smart_autosorter.ui.modals.sample_playground import SamplePlaygroundModal
 
     async def _test():
         ws = tmp_path / "pg_sync_ws"
@@ -866,7 +881,7 @@ def test_wizard_open_playground_preserves_explicit_packs_and_staging_state(tmp_p
     """Explicit wizard pack choices and staging state are preserved when opening SamplePlaygroundModal."""
     from textual.widgets import Button, Checkbox
 
-    from app.ui.modals.sample_playground import SamplePlaygroundModal
+    from smart_autosorter.ui.modals.sample_playground import SamplePlaygroundModal
 
     async def _test():
         ws = tmp_path / "explicit_packs_ws"
@@ -905,7 +920,7 @@ def test_wizard_modal_import_external_rules_button_and_summary_refresh(tmp_path)
     """Verify WizardModal exposes Import External Rules button, opens RuleImportModal, and refreshes summary."""
     from textual.widgets import Button, Input
 
-    from app.ui.modals.rules import RuleImportModal
+    from smart_autosorter.ui.modals.rules import RuleImportModal
 
     yaml_path = tmp_path / "onboarding_organize.yaml"
     yaml_path.write_text(
@@ -1121,7 +1136,7 @@ def test_wizard_finish_verifies_download_opener_after_update_proxy(tmp_path):
 
     from textual.widgets import Button, Input, Switch
 
-    from app.core.downloader import NetworkError
+    from smart_autosorter.core.downloader import NetworkError
 
     async def _test():
         ws = tmp_path / "opener_check_ws"
@@ -1149,13 +1164,14 @@ def test_wizard_finish_verifies_download_opener_after_update_proxy(tmp_path):
 
             with (
                 patch(
-                    "app.core.downloader.is_onnxruntime_available", return_value=True
+                    "smart_autosorter.core.downloader.is_onnxruntime_available",
+                    return_value=True,
                 ),
                 patch(
-                    "app.core.downloader.DownloadManager.get_instance",
+                    "smart_autosorter.core.downloader.DownloadManager.get_instance",
                     return_value=fake_dm,
                 ),
-                patch("app.ui.notifications.notify") as mock_notify,
+                patch("smart_autosorter.ui.notifications.notify") as mock_notify,
                 patch.object(app, "action_scan_directory"),
             ):
                 modal.query_one("#btn-finish", Button).press()

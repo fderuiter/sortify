@@ -5,11 +5,11 @@ import os
 
 import pytest
 
-from app.core.cache import CacheManager
-from app.core.db import Database
-from app.core.db_worker import DBWorker
-from app.core.history import HistoryManager
-from app.core.mover import execute_moves
+from smart_autosorter.core.cache import CacheManager
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.history import HistoryManager
+from smart_autosorter.core.mover import execute_moves
 
 HistoryEnv = tuple[str, Database, CacheManager, HistoryManager, DBWorker]
 
@@ -51,7 +51,7 @@ def test_same_filesystem_move_skips_dest_hash_read(env, monkeypatch):
     with open(src_file, "wb") as f:
         f.write(b"%PDF-1.4 sample content for hash test")
 
-    import app.core.extractor as extractor
+    import smart_autosorter.core.extractor as extractor
 
     original_get_file_hash = extractor.get_file_hash
     calls = []
@@ -88,7 +88,7 @@ def test_zero_or_mismatched_inode_falls_back_to_dest_hash(env, monkeypatch):
     with open(src_file, "w", encoding="utf-8") as f:
         f.write("Test content for fallback")
 
-    import app.core.extractor as extractor
+    import smart_autosorter.core.extractor as extractor
 
     original_get_file_hash = extractor.get_file_hash
     calls = []
@@ -146,7 +146,7 @@ def test_different_inode_falls_back_to_dest_hash(env, monkeypatch):
     with open(src_file, "w", encoding="utf-8") as f:
         f.write("Test content for inode mismatch")
 
-    import app.core.extractor as extractor
+    import smart_autosorter.core.extractor as extractor
 
     original_get_file_hash = extractor.get_file_hash
     calls = []
@@ -202,7 +202,7 @@ def test_device_or_size_mismatch_falls_back_to_dest_hash(env, monkeypatch):
     with open(src_file, "w", encoding="utf-8") as f:
         f.write("Testing cross-device / size mismatch fallback")
 
-    import app.core.extractor as extractor
+    import smart_autosorter.core.extractor as extractor
 
     original_get_file_hash = extractor.get_file_hash
     calls = []

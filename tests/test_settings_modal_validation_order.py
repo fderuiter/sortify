@@ -12,15 +12,15 @@ import pytest
 from textual.app import App, ComposeResult
 from textual.widgets import Button, Input, Select, Static, Switch, TabbedContent
 
-from app.config import AppSettings
-from app.core.db import Database
-from app.core.db_worker import DBWorker
-from app.ui.modals.settings import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.ui.modals.settings import (
     ConsentRevocationModal,
     SettingsModal,
     UnsavedSettingsModal,
 )
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 pytestmark = [
     pytest.mark.xdist_group(name="tui_settings"),
@@ -77,7 +77,7 @@ def test_post_consent_validation_failure_blocks_purge_and_focuses_tab(
 
         app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
         with patch(
-            "app.ui.modals.consent_coordinator.execute_scrub_and_purge"
+            "smart_autosorter.ui.modals.consent_coordinator.execute_scrub_and_purge"
         ) as mock_purge:
             async with app.run_test(size=(100, 38)) as pilot:
                 app.action_open_settings()
@@ -135,7 +135,7 @@ def test_invalid_move_error_policy_and_vision_engine_block_purge_and_focus(
 
         app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
         with patch(
-            "app.ui.modals.consent_coordinator.execute_scrub_and_purge"
+            "smart_autosorter.ui.modals.consent_coordinator.execute_scrub_and_purge"
         ) as mock_purge:
             async with app.run_test(size=(100, 38)) as pilot:
                 app.action_open_settings()
@@ -203,7 +203,7 @@ def test_pydantic_dry_run_failure_blocks_purge_and_reports_inline(
 
         app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
         with patch(
-            "app.ui.modals.consent_coordinator.execute_scrub_and_purge"
+            "smart_autosorter.ui.modals.consent_coordinator.execute_scrub_and_purge"
         ) as mock_purge:
             async with app.run_test(size=(100, 38)) as pilot:
                 app.action_open_settings()
@@ -276,7 +276,7 @@ def test_fix_invalid_field_and_resave_purges_once_and_persists_revocation(
                 settings=settings, base_dir=str(tmp_path), skip_wizard=True, db=db
             )
             purge_calls = 0
-            from app.ui.modals import consent_coordinator
+            from smart_autosorter.ui.modals import consent_coordinator
 
             orig_exec = consent_coordinator.execute_scrub_and_purge
 

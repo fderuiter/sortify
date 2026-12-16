@@ -5,6 +5,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-15
+
+### Changed
+
+- **Breaking (Python API / internal imports):** Renamed the top-level Python
+  package from `app` to `smart_autosorter` to match the PyPI distribution name
+  `smart-autosorter` and eliminate `site-packages/app/` namespace collisions in
+  shared Python environments. The `sortify` and `smart-autosorter` CLI commands
+  and flags are unchanged.
+
 ## [0.1.0] - 2026-12-15
 
 ### Changed

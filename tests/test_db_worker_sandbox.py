@@ -2,7 +2,7 @@ import socket
 
 import pytest
 
-from app.core.db_worker import DBWorker
+from smart_autosorter.core.db_worker import DBWorker
 
 
 def test_db_worker_sandbox_blocks_external_connections(socket_mock):
@@ -100,7 +100,7 @@ def test_db_worker_sandbox_active_from_moment_of_initialization():
     try:
 
         def check_sandbox_flag():
-            from app.core.shared_registry import _thread_local
+            from smart_autosorter.core.shared_registry import _thread_local
 
             return (
                 getattr(_thread_local, "sandboxed", False),

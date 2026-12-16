@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from app.core.folder_lock import FolderBusyError, FolderLock
+from smart_autosorter.core.folder_lock import FolderBusyError, FolderLock
 
 pytestmark = pytest.mark.cross_platform
 
@@ -105,8 +105,8 @@ def test_lock_held_by_another_process_is_refused(tmp_path):
 
 
 def test_session_refuses_to_move_while_another_sort_holds_the_folder(tmp_path):
-    from app.config import AppSettings
-    from app.core.session import AppSession
+    from smart_autosorter.config import AppSettings
+    from smart_autosorter.core.session import AppSession
 
     src = tmp_path / "src"
     src.mkdir()

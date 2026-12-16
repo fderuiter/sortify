@@ -14,23 +14,23 @@ from unittest import mock
 import pytest
 from watchdog.events import FileCreatedEvent, FileModifiedEvent
 
-from app.config import AppSettings
-from app.core.daemon import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.daemon import (
     ContinuousWatchdogDaemon,
     DaemonFolderHandler,
     DaemonState,
     FileChangeEvent,
     _run_sorting_process_entry,
 )
-from app.core.db import get_db_connection
-from app.core.db_conn import clear_connection_cache
-from app.core.folder_lock import FolderLock
-from app.core.ipc import DaemonIPCClient, DaemonIPCServer
-from app.core.jev_classifier import JevClassificationResult
-from app.core.metadata import MetadataPass
-from app.core.pipeline import IllegalStateTransitionError, SortPipeline
-from app.core.quarantine_interceptor import QuarantineInterceptorService
-from app.core.session import AppSession
+from smart_autosorter.core.db import get_db_connection
+from smart_autosorter.core.db_conn import clear_connection_cache
+from smart_autosorter.core.folder_lock import FolderLock
+from smart_autosorter.core.ipc import DaemonIPCClient, DaemonIPCServer
+from smart_autosorter.core.jev_classifier import JevClassificationResult
+from smart_autosorter.core.metadata import MetadataPass
+from smart_autosorter.core.pipeline import IllegalStateTransitionError, SortPipeline
+from smart_autosorter.core.quarantine_interceptor import QuarantineInterceptorService
+from smart_autosorter.core.session import AppSession
 
 
 def _make_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AppSettings:
@@ -776,7 +776,7 @@ async def test_ipc_drop_with_dest_dir_validates_runs_on_sort_executor_in_scoped_
     observed_is_moving: list[bool] = []
     orig_exec_batch = None
 
-    from app.core.pipeline import DropBatchCoordinator, DropBatchPlan
+    from smart_autosorter.core.pipeline import DropBatchCoordinator, DropBatchPlan
 
     orig_exec_batch = DropBatchCoordinator.execute_batch
 
@@ -964,7 +964,7 @@ def test_phase0_cached_document_bypasses_duplicate_phase2_extraction(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """When Phase 0 caches supported text under content policies, Phase 2 passes bypassed_items and skips build_corpus_generator."""
-    import app.core.extractor as extractor_mod
+    import smart_autosorter.core.extractor as extractor_mod
 
     settings = _make_settings(tmp_path, monkeypatch)
     settings.DEDUP_WINDOW = 0.01

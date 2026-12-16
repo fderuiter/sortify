@@ -11,7 +11,7 @@ import os
 
 import pytest
 
-import app.core.resilient_file_ops as rfo
+import smart_autosorter.core.resilient_file_ops as rfo
 
 posix_only = pytest.mark.skipif(
     os.name == "nt", reason="Windows renames with MoveFile, not these fallbacks"

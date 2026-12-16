@@ -682,7 +682,7 @@ def test_release_workflow_gates_pr_builds_on_packaging_changes():
 
 
 def test_release_workflow_model_weights_cache_excludes_pyproject_toml():
-    """Verify build-binaries model-weights cache hashes app/core/hashes_registry.py and scripts/build.py without unrelated files or restore-keys."""
+    """Verify build-binaries model-weights cache hashes smart_autosorter/core/hashes_registry.py and scripts/build.py without unrelated files or restore-keys."""
     workflow = _load_release_workflow()
     build_steps = workflow["jobs"]["build-binaries"]["steps"]
     cache_steps = _steps_using(build_steps, "actions/cache")
@@ -698,7 +698,7 @@ def test_release_workflow_model_weights_cache_excludes_pyproject_toml():
     cache_with = model_cache["with"]
     key = cache_with["key"]
     assert key.startswith("model-weights-${{ runner.os }}-")
-    assert "'app/core/hashes_registry.py'" in key
+    assert "'smart_autosorter/core/hashes_registry.py'" in key
     assert "'scripts/build.py'" in key
     assert "uv.lock" not in key
     assert "offline_bundle/**" not in key
@@ -729,31 +729,34 @@ def test_check_release_changes_skips_tool_only_pyproject_and_builds_packaging_ed
     base_pyproject = Path("pyproject.toml").read_text(encoding="utf-8")
     tui_ble_ceiling = tomllib.loads(base_pyproject)["tool"]["sortify"][
         "ruff-exception-ceilings"
-    ]["app/ui/tui.py"]["BLE001"]
+    ]["smart_autosorter/ui/tui.py"]["BLE001"]
 
     # Tool-only edits in lint/type/test/coverage/ratchet tables do NOT affect packaging
     tool_only_edits = [
         base_pyproject.replace("line-length = 88", "line-length = 100"),
         base_pyproject.replace("error-on-warning = true", "error-on-warning = false"),
         base_pyproject.replace(
-            'include = ["app", "scripts", ".agents", "sandbox_cli.py"]',
-            'include = ["app", "scripts", "tests", ".agents", "sandbox_cli.py"]',
+            'include = ["smart_autosorter", "scripts", ".agents", "sandbox_cli.py"]',
+            'include = ["smart_autosorter", "scripts", "tests", ".agents", "sandbox_cli.py"]',
         ),
         base_pyproject.replace("timeout = 360", "timeout = 400"),
         base_pyproject.replace("show_missing = true", "show_missing = false"),
         base_pyproject.replace(
-            'known_first_party = ["app", "scripts", "sandbox_cli"]',
-            'known_first_party = ["app", "scripts", "sandbox_cli", "tests"]',
+            'known_first_party = ["smart_autosorter", "scripts", "sandbox_cli"]',
+            'known_first_party = ["smart_autosorter", "scripts", "sandbox_cli", "tests"]',
         ),
         base_pyproject + "\n[tool.mypy]\nstrict = true\n",
         base_pyproject.replace(
             "[tool.sortify.ty-warning-ceilings]\n",
             '[tool.sortify.ty-warning-ceilings]\n"tests/test_tui.py" = 1\n',
         ),
-        base_pyproject.replace('"app/core/mover.py" = 74', '"app/core/mover.py" = 76'),
         base_pyproject.replace(
-            f'"app/ui/tui.py" = {{ BLE001 = {tui_ble_ceiling},',
-            f'"app/ui/tui.py" = {{ BLE001 = {max(1, tui_ble_ceiling - 1)},',
+            '"smart_autosorter/core/mover.py" = 74',
+            '"smart_autosorter/core/mover.py" = 76',
+        ),
+        base_pyproject.replace(
+            f'"smart_autosorter/ui/tui.py" = {{ BLE001 = {tui_ble_ceiling},',
+            f'"smart_autosorter/ui/tui.py" = {{ BLE001 = {max(1, tui_ble_ceiling - 1)},',
         ),
         base_pyproject.replace('"scripts/test_cli.py" = { BLE001 = 1 }\n', "").replace(
             '"scripts/test_cli.py" = ["BLE001"]\n', ""
@@ -785,8 +788,8 @@ def test_check_release_changes_skips_tool_only_pyproject_and_builds_packaging_ed
             'override-dependencies = ["torchvision>=0.20.0"]',
         ),
         base_pyproject.replace(
-            'packages = ["app"]',
-            'packages = ["app", "scripts"]',
+            'packages = ["smart_autosorter"]',
+            'packages = ["smart_autosorter", "scripts"]',
         ),
         base_pyproject + "\n[tool.pyinstaller]\nstrip = true\n",
         base_pyproject + '\n[tool.sortify.release]\nbundle = "full"\n',
@@ -908,8 +911,8 @@ def test_check_release_changes_skips_tool_only_pyproject_and_builds_packaging_ed
         "<svg xmlns='http://www.w3.org/2000/svg'><text>v1</text></svg>\n",
         encoding="utf-8",
     )
-    (repo_dir / "app").mkdir()
-    (repo_dir / "app" / "frozen_runtime.py").write_text(
+    (repo_dir / "smart_autosorter").mkdir()
+    (repo_dir / "smart_autosorter" / "frozen_runtime.py").write_text(
         "def prepare_frozen_windows_runtime():\n    return None\n",
         encoding="utf-8",
     )
@@ -922,7 +925,7 @@ def test_check_release_changes_skips_tool_only_pyproject_and_builds_packaging_ed
     # Commit 1: Ruff ceiling drop + in-place root doc, nested ADR doc, and diagram SVG edit
     (repo_dir / "pyproject.toml").write_text(
         base_pyproject.replace("line-length = 88", "line-length = 99").replace(
-            '"app/ui/tui.py" = 67', '"app/ui/tui.py" = 64'
+            '"smart_autosorter/ui/tui.py" = 67', '"smart_autosorter/ui/tui.py" = 64'
         ),
         encoding="utf-8",
     )
@@ -1031,11 +1034,13 @@ def test_check_release_changes_skips_tool_only_pyproject_and_builds_packaging_ed
         cwd=repo_dir,
         check=True,
     )
-    (repo_dir / "app" / "frozen_runtime.py").write_text(
+    (repo_dir / "smart_autosorter" / "frozen_runtime.py").write_text(
         "def prepare_frozen_windows_runtime():\n    return True\n",
         encoding="utf-8",
     )
-    subprocess.run(["git", "add", "app/frozen_runtime.py"], cwd=repo_dir, check=True)
+    subprocess.run(
+        ["git", "add", "smart_autosorter/frozen_runtime.py"], cwd=repo_dir, check=True
+    )
     subprocess.run(
         ["git", "commit", "--quiet", "-m", "fix: update frozen runtime"],
         cwd=repo_dir,

@@ -1,6 +1,6 @@
 """Run dual-pass deptry dependency audits for runtime code and contributor scripts.
 
-Pass 1 audits runtime modules (`app/` and `sandbox_cli.py`) strictly with zero
+Pass 1 audits runtime modules (`smart_autosorter/` and `sandbox_cli.py`) strictly with zero
 `DEP001` or `DEP004` suppressions (relying on `extend_exclude = ["^scripts/"]`
 in `pyproject.toml`).
 
@@ -42,7 +42,10 @@ def _run_pass(label: str, deptry_args: tuple[str, ...]) -> int:
 def main() -> int:
     """Run the strict runtime pass followed by the scripts tooling pass."""
     passes = (
-        ("Runtime dependency check (app/ and sandbox_cli.py)", RUNTIME_PASS_ARGS),
+        (
+            "Runtime dependency check (smart_autosorter/ and sandbox_cli.py)",
+            RUNTIME_PASS_ARGS,
+        ),
         ("Scripts dependency check (scripts/)", SCRIPTS_PASS_ARGS),
     )
     exit_code = 0

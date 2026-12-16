@@ -46,7 +46,7 @@ import os, sys, threading
 crash_at = int(os.environ.get("CRASH_AT", "0"))
 crash_mode = os.environ.get("CRASH_MODE", "after")
 if crash_at:
-    import app.core.resilient_file_ops as rfo
+    import smart_autosorter.core.resilient_file_ops as rfo
     real_move = rfo.atomic_move_non_clobber
     lock = threading.Lock()
     calls = [0]
@@ -63,7 +63,7 @@ if crash_at:
 
     rfo.atomic_move_non_clobber = crashing_move
 sys.argv = ["smart-autosorter", *sys.argv[1:]]
-from app.main import main
+from smart_autosorter.main import main
 sys.exit(main())
 """
 

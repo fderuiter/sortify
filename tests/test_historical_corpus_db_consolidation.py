@@ -9,13 +9,19 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.core import analyzer_strategies
-from app.core.analyzer import pre_fetch_historical_corpus
-from app.core.analyzer_strategies import GenerativeNamingStrategy, InMemoryDBMock
-from app.core.db import Database
-from app.core.db_conn import clear_connection_cache, get_db_connection
-from app.core.db_worker import DBWorker
-from app.core.semantic_embeddings import ModelProperties, SemanticEmbeddingManager
+from smart_autosorter.core import analyzer_strategies
+from smart_autosorter.core.analyzer import pre_fetch_historical_corpus
+from smart_autosorter.core.analyzer_strategies import (
+    GenerativeNamingStrategy,
+    InMemoryDBMock,
+)
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_conn import clear_connection_cache, get_db_connection
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.semantic_embeddings import (
+    ModelProperties,
+    SemanticEmbeddingManager,
+)
 
 
 @pytest.fixture
@@ -226,7 +232,7 @@ def test_generative_naming_corrupted_snippet_falls_back_to_basename_without_ciph
 
     with (
         patch(
-            "app.core.semantic_embeddings.get_active_model_properties",
+            "smart_autosorter.core.semantic_embeddings.get_active_model_properties",
             return_value=valid_props,
         ),
         patch.object(
@@ -257,7 +263,7 @@ def test_consolidated_callers_avoid_get_db_connection_and_guard_stubs() -> None:
         GenerativeNamingStrategy._get_cluster_keywords
     )
 
-    with patch("app.core.db_conn.get_db_connection") as mock_get_conn:
+    with patch("smart_autosorter.core.db_conn.get_db_connection") as mock_get_conn:
         in_mem_stub = InMemoryDBMock(
             {
                 "active_model_signature": "sig",

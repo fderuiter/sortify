@@ -4,7 +4,7 @@ This document is automatically generated. Do not edit manually.
 
 ## Configuration Parameters
 
-The following parameters are extracted directly from the application's configuration schema (`app.config.Settings`). Set them with `smart-autosorter config --set NAME VALUE`, in `~/.autosorter/settings.json`, or as an environment variable with the `SORTIFY_` prefix (for example `SORTIFY_MAX_FOLDERS`). For recovering interrupted sorting sessions, reconciling headless transaction ledgers, or resolving stale lock files, see the [Ledger Reconciliation Runbook](runbooks/ledger_reconciliation.md).
+The following parameters are extracted directly from the application's configuration schema (`smart_autosorter.config.Settings`). Set them with `smart-autosorter config --set NAME VALUE`, in `~/.autosorter/settings.json`, or as an environment variable with the `SORTIFY_` prefix (for example `SORTIFY_MAX_FOLDERS`). For recovering interrupted sorting sessions, reconciling headless transaction ledgers, or resolving stale lock files, see the [Ledger Reconciliation Runbook](runbooks/ledger_reconciliation.md).
 
 ### `CONTEXTUAL_RENAMING`
 - **Type**: `bool`
@@ -270,7 +270,7 @@ Maximum number of concurrent worker processes dedicated to audio transcription t
 - **Type**: `list[str]`
 - **Default**: `[]`
 
-List of enabled plugin Python module identifiers. Entries must be valid dotted Python identifiers without path or shell characters; explicit dotted module paths must start with 'app.plugins.' or 'sortify_plugin_', and Python standard library or system modules are forbidden.
+List of enabled plugin Python module identifiers. Entries must be valid dotted Python identifiers without path or shell characters; explicit dotted module paths must start with 'smart_autosorter.plugins.' or 'sortify_plugin_', and Python standard library or system modules are forbidden.
 
 ### `OCR_LANGUAGES`
 - **Type**: `str`
@@ -415,7 +415,7 @@ Maximum total extracted character budget (> 0 characters) retained per tabular d
 
 ### `IGNORED_EXTENSIONS`
 - **Type**: `list[str]`
-- **Default**: 8 built-in entries (see `app/config.py`)
+- **Default**: 8 built-in entries (see `smart_autosorter/config.py`)
 
 List of temporary or incomplete file extensions skipped during scanning and daemon watching (non-empty strings normalized with a leading '.', such as '.tmp').
 
@@ -457,7 +457,7 @@ Filesystem path to the primary rotating application log file (non-empty string; 
 
 ### `STOP_WORDS`
 - **Type**: `set[str]`
-- **Default**: 165 built-in entries (see `app/config.py`)
+- **Default**: 165 built-in entries (see `smart_autosorter/config.py`)
 
 Set of common noise and file-extension tokens excluded during TF-IDF keyword extraction and cluster folder naming.
 
@@ -476,19 +476,19 @@ In addition to `SORTIFY_<SETTING>` overrides for every field in `Settings`, the 
 
 | Variable | Source | Behavior |
 |---|---|---|
-| `SORTIFY_<SETTING>` | `app/config.py` | Per-run override for any `Settings` schema field (for example `SORTIFY_MAX_FOLDERS=9` or `SORTIFY_MAX_WORKERS=8`), read from the environment or `$AUTOSORTER_APP_DIR/.env`. |
-| `SORTIFY_AI_CONSENT` | `app/main.py`, `app/ui/tui.py` | Per-run AI consent override (`1`/`true`/`yes`/`on` grants consent; `0`/`false`/`no`/`off` declines consent). CLI `--accept-ai-consent` and `--decline-ai-consent` flags take higher precedence. |
-| `AUTOSORTER_APP_DIR` | `app/config.py`, `app/core/path_utils.py` | Overrides the application configuration and state directory (default `~/.autosorter`), relocating `settings.json`, `.env`, SQLite databases, and logs. |
-| `NON_INTERACTIVE` | `app/main.py`, `app/ui/tui.py` | When set to `1`, `true`, `yes`, or `on`, enables headless non-interactive mode, bypasses the onboarding wizard, and defaults unset `AI_CONSENT_GRANTED` to `False`. |
-| `NO_COLOR` | `app/main.py` | When non-empty, disables ANSI color codes and rich terminal styling across CLI output (equivalent to `--no-color`). |
-| `FORCE_TUI` | `app/ui/tui.py` | When non-empty, bypasses the interactive TTY check (`isatty()`) when launching the Textual TUI in non-TTY streams. |
-| `IGNORE_TERMINAL_SIZE` | `app/ui/tui.py` | When non-empty, bypasses the minimum `80x24` terminal dimension check during TUI startup. |
-| `LITE_BUILD` | `app/core/verifier.py` | When set to `1`, marks packaged or sandboxed execution as a lite distribution so missing optional ML dependencies (`torch`, `easyocr`) fall back cleanly instead of failing startup verification. |
-| `EASYOCR_MODULE_PATH` | `app/core/verifier.py`, `app/core/model_registry.py` | Custom base directory containing the `model/` folder for offline EasyOCR weights (`craft_mlt_25k.pth`, `english_g2.pth`) when `offline_bundle/easyocr` is absent. |
-| `SMART_AUTOSORTER_MODELS_ZIP` | `app/core/offline_loader.py` | Explicit file path override pointing to a sidecar `smart-autosorter-models.zip` offline model archive. |
-| `MODELS_ZIP_PATH` | `app/core/offline_loader.py` | Alternate environment variable pointing to a sidecar `smart-autosorter-models.zip` offline model archive. |
-| `<MODEL_ID>_PATH` / `MODEL_PATH` | `app/core/offline_loader.py` | Highest-precedence directory override for resolving a specific offline model bundle (for example `GENERATIVE_NAMING_PATH` or `MODEL_PATH`). |
-| `DEBUG` / `PROMPT_DUMP_FILE` | `app/core/analyzer_strategies.py` | Diagnostic controls enabling debug mode (`1`/`true`/`yes`/`on`) and optional generative prompt dumping when `DEBUG` is active. |
+| `SORTIFY_<SETTING>` | `smart_autosorter/config.py` | Per-run override for any `Settings` schema field (for example `SORTIFY_MAX_FOLDERS=9` or `SORTIFY_MAX_WORKERS=8`), read from the environment or `$AUTOSORTER_APP_DIR/.env`. |
+| `SORTIFY_AI_CONSENT` | `smart_autosorter/main.py`, `smart_autosorter/ui/tui.py` | Per-run AI consent override (`1`/`true`/`yes`/`on` grants consent; `0`/`false`/`no`/`off` declines consent). CLI `--accept-ai-consent` and `--decline-ai-consent` flags take higher precedence. |
+| `AUTOSORTER_APP_DIR` | `smart_autosorter/config.py`, `smart_autosorter/core/path_utils.py` | Overrides the application configuration and state directory (default `~/.autosorter`), relocating `settings.json`, `.env`, SQLite databases, and logs. |
+| `NON_INTERACTIVE` | `smart_autosorter/main.py`, `smart_autosorter/ui/tui.py` | When set to `1`, `true`, `yes`, or `on`, enables headless non-interactive mode, bypasses the onboarding wizard, and defaults unset `AI_CONSENT_GRANTED` to `False`. |
+| `NO_COLOR` | `smart_autosorter/main.py` | When non-empty, disables ANSI color codes and rich terminal styling across CLI output (equivalent to `--no-color`). |
+| `FORCE_TUI` | `smart_autosorter/ui/tui.py` | When non-empty, bypasses the interactive TTY check (`isatty()`) when launching the Textual TUI in non-TTY streams. |
+| `IGNORE_TERMINAL_SIZE` | `smart_autosorter/ui/tui.py` | When non-empty, bypasses the minimum `80x24` terminal dimension check during TUI startup. |
+| `LITE_BUILD` | `smart_autosorter/core/verifier.py` | When set to `1`, marks packaged or sandboxed execution as a lite distribution so missing optional ML dependencies (`torch`, `easyocr`) fall back cleanly instead of failing startup verification. |
+| `EASYOCR_MODULE_PATH` | `smart_autosorter/core/verifier.py`, `smart_autosorter/core/model_registry.py` | Custom base directory containing the `model/` folder for offline EasyOCR weights (`craft_mlt_25k.pth`, `english_g2.pth`) when `offline_bundle/easyocr` is absent. |
+| `SMART_AUTOSORTER_MODELS_ZIP` | `smart_autosorter/core/offline_loader.py` | Explicit file path override pointing to a sidecar `smart-autosorter-models.zip` offline model archive. |
+| `MODELS_ZIP_PATH` | `smart_autosorter/core/offline_loader.py` | Alternate environment variable pointing to a sidecar `smart-autosorter-models.zip` offline model archive. |
+| `<MODEL_ID>_PATH` / `MODEL_PATH` | `smart_autosorter/core/offline_loader.py` | Highest-precedence directory override for resolving a specific offline model bundle (for example `GENERATIVE_NAMING_PATH` or `MODEL_PATH`). |
+| `DEBUG` / `PROMPT_DUMP_FILE` | `smart_autosorter/core/analyzer_strategies.py` | Diagnostic controls enabling debug mode (`1`/`true`/`yes`/`on`) and optional generative prompt dumping when `DEBUG` is active. |
 
 ## Dynamic Configuration Saves
 
@@ -502,7 +502,7 @@ System settings modified during runtime are dynamically saved to the local JSON 
 
 ### Rule Syntax & Types
 
-Each entry in `POLICIES` follows the typed `PolicyRule` schema in `app/config_schema.json`:
+Each entry in `POLICIES` follows the typed `PolicyRule` schema in `smart_autosorter/config_schema.json`:
 
 - **Required keys**: `type` (`str`), `expression` (non-empty `str`), `target_path` (relative `str`, supporting `{year}`, `{month}`, `{day}`, `{date}`, and `{category}` placeholders), and `priority` (`int`).
 - **Optional keys**: `halting` (`bool`, default `false`), `enabled` (`bool`, default `true`), `action` (`str`), `detect_original_by` (`str`, default `'first_seen'`), `rename_pattern` (`str`, optional filename template supporting `{date}`, `{year}`, `{month}`, `{day}`, `{category}`, `{original}`, `{stem}`, `{extension}`, and `{seq}`), and `post_unarchive_action` (`str`, with legacy aliases `post_action` and `archive_action` accepted when loading existing `settings.json` files).
@@ -568,7 +568,7 @@ To resolve a blocked-save state, follow these recovery options:
 
 ## Maintenance Scripts and CLI Commands
 
-### `app/main.py`
+### `smart_autosorter/main.py`
 Main command-line interface for Sortify.
 
 #### Top-Level Usage
@@ -661,10 +661,10 @@ Run 'smart-autosorter <command> --help' for a command's options.
 
 #### Non-Interactive / Headless Execution Guard
 
-When executing `app/main.py` in non-interactive or detached standard input streams (such as CI automation pipelines or script redirections using `< /dev/null` where `sys.stdin.isatty()` returns `False`):
+When executing `smart_autosorter/main.py` in non-interactive or detached standard input streams (such as CI automation pipelines or script redirections using `< /dev/null` where `sys.stdin.isatty()` returns `False`):
 
-- **Target Path Auto-Routing**: If a positional target directory path is supplied without an explicit subcommand (e.g. `python3 app/main.py /tmp/docs < /dev/null`), execution is routed to headless batch document sorting (`handle_sort_command`) as a **dry run**: the plan is printed and no files are moved, because nobody is present to confirm it. Use the explicit `sort` subcommand (e.g. `python3 app/main.py sort /tmp/docs`) to move files from scripts or cron.
-- **CLI Guidance & Exit Code 2**: If no target directory path or subcommand is supplied (e.g. `python3 app/main.py < /dev/null`), the application outputs CLI usage guidance to `sys.stderr` and exits cleanly with exit code `2`. This prevents non-interactive streams from hanging on terminal UI initialization.
+- **Target Path Auto-Routing**: If a positional target directory path is supplied without an explicit subcommand (e.g. `python3 smart_autosorter/main.py /tmp/docs < /dev/null`), execution is routed to headless batch document sorting (`handle_sort_command`) as a **dry run**: the plan is printed and no files are moved, because nobody is present to confirm it. Use the explicit `sort` subcommand (e.g. `python3 smart_autosorter/main.py sort /tmp/docs`) to move files from scripts or cron.
+- **CLI Guidance & Exit Code 2**: If no target directory path or subcommand is supplied (e.g. `python3 smart_autosorter/main.py < /dev/null`), the application outputs CLI usage guidance to `sys.stderr` and exits cleanly with exit code `2`. This prevents non-interactive streams from hanging on terminal UI initialization.
 - **Explicit Interface Flag Overrides**: If explicit UI or daemon flags (`--tui`, `--interactive`, `--demo`, `--daemon`) are invoked, the requested interface or background service launcher is executed as explicitly requested.
 
 #### Structured JSON Output, Error Payloads, and Exit Codes

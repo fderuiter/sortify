@@ -35,7 +35,7 @@ def test_all_tutorials_execution():
         try:
             exec(compile(full_code, str(md_path), "exec"), global_env)
         finally:
-            from app.core.db_conn import clear_connection_cache
+            from smart_autosorter.core.db_conn import clear_connection_cache
 
             clear_connection_cache(only_current_and_inactive=False)
 

@@ -6,15 +6,15 @@ import time
 
 from textual.widgets import Input, Label, Select
 
-from app.config import AppSettings
-from app.core.path_utils import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.path_utils import (
     _is_absolute_path,
     _sanitize_folder_key_with_base,
     _sanitize_plan_with_base,
 )
-from app.core.verifier import VerificationEngine
-from app.ui.modals.edit import ReassignModal, RenameModal, RenameResult
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.core.verifier import VerificationEngine
+from smart_autosorter.ui.modals.edit import ReassignModal, RenameModal, RenameResult
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 
 def test_rename_result_properties():
@@ -470,7 +470,7 @@ def test_reassign_modal_blank_select_null_resolves_empty(monkeypatch):
 
 def test_settings_is_select_blank_semantics():
     """Verify settings._is_select_blank matches only None and Select.NULL, not False or 0."""
-    from app.ui.modals.settings import _is_select_blank
+    from smart_autosorter.ui.modals.settings import _is_select_blank
 
     assert _is_select_blank(Select.NULL) is True
     assert _is_select_blank(None) is True
@@ -734,7 +734,7 @@ def test_rename_modal_batch_preview_collision_parity_and_same_file_detection(
 
 def test_rename_modal_large_batch_debounce_and_confirm_flush(tmp_path, monkeypatch):
     """Verify batches > 50 files debounce keystrokes and flush validation synchronously on confirm."""
-    import app.ui.modals.edit as edit_modals
+    import smart_autosorter.ui.modals.edit as edit_modals
 
     assert edit_modals._BATCH_PREVIEW_DEBOUNCE_SECONDS > 0
     # Use a wide debounce window so CPU load under parallel xdist + coverage

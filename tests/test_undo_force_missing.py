@@ -2,7 +2,7 @@
 
 import os
 
-from app.core.mover import execute_moves
+from smart_autosorter.core.mover import execute_moves
 
 
 class Settings:

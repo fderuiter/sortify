@@ -7,13 +7,13 @@ The system relies on an automated, pipelined data flow from the moment the user 
 ![Architecture Data Flow](assets/diagrams/architecture_dataflow.svg)
 
 ### 1. Data Extraction
-When a directory is selected, `get_files_recursively` (`app/core/scanner.py`) lists its files and `build_corpus_generator` (`app/core/extractor.py`) extracts their text on the shared worker pool, yielding results in chunks of 50. Supported formats are TXT, DOCX, CSV, XLSX/XLS and PDF, plus images (OCR) and audio (Whisper) when the `ml` extra is installed.
+When a directory is selected, `get_files_recursively` (`smart_autosorter/core/scanner.py`) lists its files and `build_corpus_generator` (`smart_autosorter/core/extractor.py`) extracts their text on the shared worker pool, yielding results in chunks of 50. Supported formats are TXT, DOCX, CSV, XLSX/XLS and PDF, plus images (OCR) and audio (Whisper) when the `ml` extra is installed.
 
 ### 2. ML Clustering & Recursive Analysis
 
-See [IncrementalAnalyzer][app.core.analyzer.IncrementalAnalyzer] for details on the core incremental ingestion logic.
+See [IncrementalAnalyzer][smart_autosorter.core.analyzer.IncrementalAnalyzer] for details on the core incremental ingestion logic.
 
-See [RecursiveKMeansStrategy][app.core.analyzer_strategies.RecursiveKMeansStrategy] for details on the hierarchical clustering approach used for deep folder structures.
+See [RecursiveKMeansStrategy][smart_autosorter.core.analyzer_strategies.RecursiveKMeansStrategy] for details on the hierarchical clustering approach used for deep folder structures.
 
 ### 3. Folder Naming Logic
 Documents left over after rule-based routing are vectorized with TF-IDF, or with ONNX sentence embeddings when the optional model is installed, and grouped with `MiniBatchKMeans` (`k = min(MAX_FOLDERS, documents // 2)`, at least 2). Clustering recurses into each group until it reaches `MAX_DEPTH` (default 5, so at most four levels of nested folders), and `MAX_FOLDERS` caps folders per level rather than in total. Recursion stops when fewer than three documents remain; at the top level those documents go to `Miscellaneous`, deeper down they stay in their parent folder.
@@ -24,10 +24,10 @@ With the default strategy, a folder is named from the top two TF-IDF terms of it
 
 The terminal UI keeps the interface responsive by running every slow step in a Textual worker thread, not on the UI event loop.
 
-- **Worker threads:** Scanning and plan building run in `@work(thread=True)` workers such as `run_scan_worker` in `app/ui/tui.py`. The worker calls `get_files_recursively`, `MetadataPass.run`, the analyzer's `partial_fit` and `AppSession.generate_sorting_plan` directly, and `exclusive=True` cancels a running scan when a new one starts.
+- **Worker threads:** Scanning and plan building run in `@work(thread=True)` workers such as `run_scan_worker` in `smart_autosorter/ui/tui.py`. The worker calls `get_files_recursively`, `MetadataPass.run`, the analyzer's `partial_fit` and `AppSession.generate_sorting_plan` directly, and `exclusive=True` cancels a running scan when a new one starts.
 - **UI updates from workers:** Workers never touch widgets directly. Progress and results go back to the UI thread through `App.call_from_thread`, for example `self.call_from_thread(self.rebuild_tree)` once a plan is ready.
 - **Plan edits:** Locking, renaming or moving a node in the plan tree updates the plan and calls `rebuild_tree()` straight away; there is no debounce in the TUI.
-- **Daemon & IPC entry points:** The daemon (`app/core/daemon.py`) debounces file-system events with a `threading.Timer` (`DEBOUNCE_DELAY`, default 0.6 s, capped at `MAX_DEBOUNCE_DELAY`, default 5 s), hands queued batches to its `asyncio` event loop with `loop.call_soon_threadsafe`, and offloads blocking extraction, planning, and move execution to worker threads through `SortPipeline` (`app/core/pipeline.py`).
+- **Daemon & IPC entry points:** The daemon (`smart_autosorter/core/daemon.py`) debounces file-system events with a `threading.Timer` (`DEBOUNCE_DELAY`, default 0.6 s, capped at `MAX_DEBOUNCE_DELAY`, default 5 s), hands queued batches to its `asyncio` event loop with `loop.call_soon_threadsafe`, and offloads blocking extraction, planning, and move execution to worker threads through `SortPipeline` (`smart_autosorter/core/pipeline.py`).
 
 ### Background Processing & Debouncing Sequence Flow
 
@@ -43,7 +43,7 @@ Sortify's platform runtime relies on formal finite state machines across file mo
 
 ### Move Engine Lifecycle (`MoveEngineState`)
 
-The [AsyncMoveEngine][app.core.mover.AsyncMoveEngine] (`app/core/mover.py`) coordinates chunked asynchronous physical file moves, path collision avoidance, and folder pruning. Its lifecycle is governed by [MoveEngineState](api_reference.md#appcoremover), which validates all transitions against `_VALID_MOVE_ENGINE_TRANSITIONS`. Invalid transition attempts raise `InvalidMoveStateError`.
+The [AsyncMoveEngine][smart_autosorter.core.mover.AsyncMoveEngine] (`smart_autosorter/core/mover.py`) coordinates chunked asynchronous physical file moves, path collision avoidance, and folder pruning. Its lifecycle is governed by [MoveEngineState](api_reference.md#smart_autosortercoremover), which validates all transitions against `_VALID_MOVE_ENGINE_TRANSITIONS`. Invalid transition attempts raise `InvalidMoveStateError`.
 
 ![Async Move Engine Lifecycle State Machine](assets/diagrams/architecture_move_engine_state.svg)
 
@@ -81,7 +81,7 @@ The [AsyncMoveEngine][app.core.mover.AsyncMoveEngine] (`app/core/mover.py`) coor
 
 ### Pipeline Execution Lifecycle (`PipelineLifecycleState`)
 
-The [SortPipeline][app.core.pipeline.SortPipeline] (`app/core/pipeline.py`) coordinates document scanning, ML clustering, sorting plan synthesis, execution, and rollback. Pipeline states are defined by [PipelineLifecycleState](api_reference.md#appcorepipeline) and validated against `_ALLOWED_TRANSITIONS`. Invalid transitions raise `IllegalStateTransitionError`.
+The [SortPipeline][smart_autosorter.core.pipeline.SortPipeline] (`smart_autosorter/core/pipeline.py`) coordinates document scanning, ML clustering, sorting plan synthesis, execution, and rollback. Pipeline states are defined by [PipelineLifecycleState](api_reference.md#smart_autosortercorepipeline) and validated against `_ALLOWED_TRANSITIONS`. Invalid transitions raise `IllegalStateTransitionError`.
 
 ![Sort Pipeline Operational Lifecycle State Machine](assets/diagrams/architecture_pipeline_state.svg)
 
@@ -114,7 +114,7 @@ The [SortPipeline][app.core.pipeline.SortPipeline] (`app/core/pipeline.py`) coor
 
 ### Session History Transaction State Machine (`SessionStateMachine`)
 
-Sortify's audit ledger and history service (`app/core/history.py`) maintains ACID guarantees and audit trails for sorting sessions. Transitions are validated by [SessionStateMachine](api_reference.md#appcorehistory) against `TRANSITION_MATRIX`. Disallowed transitions raise `InvalidStateTransitionError`. Every state transition records an entry in `session_lifecycle_audit`.
+Sortify's audit ledger and history service (`smart_autosorter/core/history.py`) maintains ACID guarantees and audit trails for sorting sessions. Transitions are validated by [SessionStateMachine](api_reference.md#smart_autosortercorehistory) against `TRANSITION_MATRIX`. Disallowed transitions raise `InvalidStateTransitionError`. Every state transition records an entry in `session_lifecycle_audit`.
 
 ![Session History Transaction State Machine](assets/diagrams/architecture_session_state.svg)
 
@@ -153,7 +153,7 @@ Sortify's audit ledger and history service (`app/core/history.py`) maintains ACI
 
 ### Model Downloader Lifecycle (`DownloadState`)
 
-The [DownloadManager][app.core.downloader.DownloadManager] (`app/core/downloader.py`) manages model downloads for OCR and neural embedding models. Its operational phases are tracked by [DownloadState](api_reference.md#appcoredownloader) and validated against `_VALID_TRANSITIONS`.
+The [DownloadManager][smart_autosorter.core.downloader.DownloadManager] (`smart_autosorter/core/downloader.py`) manages model downloads for OCR and neural embedding models. Its operational phases are tracked by [DownloadState](api_reference.md#smart_autosortercoredownloader) and validated against `_VALID_TRANSITIONS`.
 
 Before downloading, the model downloader validates the download URL against strict security invariants. All model download requests require the HTTPS scheme. Plain HTTP and other schemes are rejected. Allowed download hosts are restricted to `ALLOWED_MODEL_HOSTS`: `huggingface.co` and `hf.co` (including trusted subdomains, plus any custom hosts explicitly configured in `TRUSTED_MODEL_HOSTS`). The downloader blocks all IP address literals, including private, loopback, link-local, and public addresses, to prevent SSRF attacks. Local hostnames such as `localhost` and `.local` are also blocked.
 
@@ -177,20 +177,20 @@ Before downloading, the model downloader validates the download URL against stri
 To prevent redundant patterns, platform-specific path bugs, and visual/functional defects across application scopes, we consolidate all system packaging checks, path character validations, and database directory setups / encryption key lookups.
 
 ### Centralized Core Helpers
-Shared path and packaging helpers live in `app.core.path_utils`, cryptography in `app.core.crypto` and secret scrubbing in `app.core.text_utils`. Direct usage of custom platform or frozen bundle hacks is strictly prohibited.
-* **Packaging and Bundle Detections:** The unified helper `is_packaged()` in `app.core.path_utils` checks `sys.frozen` to detect if the app is running in a PyInstaller frozen bundle.
+Shared path and packaging helpers live in `smart_autosorter.core.path_utils`, cryptography in `smart_autosorter.core.crypto` and secret scrubbing in `smart_autosorter.core.text_utils`. Direct usage of custom platform or frozen bundle hacks is strictly prohibited.
+* **Packaging and Bundle Detections:** The unified helper `is_packaged()` in `smart_autosorter.core.path_utils` checks `sys.frozen` to detect if the app is running in a PyInstaller frozen bundle.
 * **Path Sanitization & Name Validation:** Standard validations such as `validate_target_path()`, `sanitize_name()`, and `is_valid_name()` standardize path checking across the application, adhering to OS limits and avoiding platform-specific path errors.
-* **Quarantine Target Path & Boundary Validation:** `QuarantineInterceptorService.resolve_safe_target_dir()` verifies target output subfolders using `validate_target_path()` and enforces containment within the base directory via `is_subpath_or_equal()` (`app/core/mover.py`), safely falling back to default subfolders if path traversal or illegal characters are detected.
+* **Quarantine Target Path & Boundary Validation:** `QuarantineInterceptorService.resolve_safe_target_dir()` verifies target output subfolders using `validate_target_path()` and enforces containment within the base directory via `is_subpath_or_equal()` (`smart_autosorter/core/mover.py`), safely falling back to default subfolders if path traversal or illegal characters are detected.
 * **Session and Data Directory Resolution:** Session setup is centralized in `setup_session_directory()` and encryption key lookup is handled via `resolve_db_crypto()`.
-* **Centralized Cryptographic & Key Management Facade:** Cryptographic key derivation (SHA-256 with legacy MD5 migration), envelope encryption for proxy settings, and ephemeral bootstrap keys are managed by `CryptoManager` (`app.core.crypto`).
-* **Unified Secret Scrubbing Delegate:** All secret scrubbing and diagnostic credential masking delegates to `sanitize_secret_patterns()` in `app.core.text_utils`, eliminating duplicate regex definitions across logging and text filtering.
+* **Centralized Cryptographic & Key Management Facade:** Cryptographic key derivation (SHA-256 with legacy MD5 migration), envelope encryption for proxy settings, and ephemeral bootstrap keys are managed by `CryptoManager` (`smart_autosorter.core.crypto`).
+* **Unified Secret Scrubbing Delegate:** All secret scrubbing and diagnostic credential masking delegates to `sanitize_secret_patterns()` in `smart_autosorter.core.text_utils`, eliminating duplicate regex definitions across logging and text filtering.
 
 ### Automated Commit-Stage Linting
 The `validate-architecture` pre-commit hook (`scripts/validate_architecture.py`, also run in CI) parses changed Python files and rejects re-introduced copies of centralized helpers, such as hardcoded illegal path characters (e.g., `<>:"|?*`), direct `sys.frozen` checks, or raw `secret.key` references outside of `path_utils.py`.
 
 ## Command-Line Interface
 
-`build_parser` in `app/main.py` defines the top-level options (such as `--tui`) and these subcommands:
+`build_parser` in `smart_autosorter/main.py` defines the top-level options (such as `--tui`) and these subcommands:
 
 | Subcommand | Purpose |
 |---|---|
@@ -201,10 +201,10 @@ The `validate-architecture` pre-commit hook (`scripts/validate_architecture.py`,
 | `undo` | List sessions or roll one back |
 | `drop` | Triage specific files or folders, like the TUI DropZone |
 
-Further domain subcommands are registered from `app/cli/` by `register_cli_subcommands` and dispatched by `handle_cli_command` (`app/cli/__init__.py`):
+Further domain subcommands are registered from `smart_autosorter/cli/` by `register_cli_subcommands` and dispatched by `handle_cli_command` (`smart_autosorter/cli/__init__.py`):
 
-- **`ledger` (`app/cli/ledger_cli.py`)**: transaction ledger `status`, `reconcile` (recover interrupted operations), `purge` and `export` (CSV or JSON audit export).
-- **`quarantine` (`app/cli/quarantine_cli.py`)**: `list` and `inspect` staged items, `process` (forensic scan) and `release`.
+- **`ledger` (`smart_autosorter/cli/ledger_cli.py`)**: transaction ledger `status`, `reconcile` (recover interrupted operations), `purge` and `export` (CSV or JSON audit export).
+- **`quarantine` (`smart_autosorter/cli/quarantine_cli.py`)**: `list` and `inspect` staged items, `process` (forensic scan) and `release`.
 
 The `ledger` and `quarantine` sub-actions each accept `--json`, `--quiet`/`-q` and `--no-color`, write structured output to `stdout` and logs and progress to `stderr`, and close their database connections in `finally` blocks so file locks are released on every platform.
 
@@ -222,7 +222,7 @@ During plan move execution in `AsyncMoveEngine`, plan node sensitivity metadata 
 
 ## Managed store services
 
-`app.core.services.acquire_services()` is the composition root for database,
+`smart_autosorter.core.services.acquire_services()` is the composition root for database,
 cache and history access. Hold its context-managed lease for the whole command
 or background operation. Canonical store paths share one writer and service
 graph in a process. Closing an export, dialog or session releases its lease;

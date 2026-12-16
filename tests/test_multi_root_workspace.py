@@ -6,12 +6,12 @@ import tempfile
 
 import pytest
 
-from app.config import AppSettings
-from app.core.db import Database
-from app.core.db_worker import DBWorker
-from app.core.metadata import MetadataPass
-from app.core.scanner import get_files_from_sources, parse_item_identifier
-from app.core.session import AppSession
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.metadata import MetadataPass
+from smart_autosorter.core.scanner import get_files_from_sources, parse_item_identifier
+from smart_autosorter.core.session import AppSession
 
 
 @pytest.fixture

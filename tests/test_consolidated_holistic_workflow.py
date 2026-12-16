@@ -16,14 +16,17 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.config import AppSettings
-from app.core.analyzer import IncrementalAnalyzer
-from app.core.analyzer_strategies import GenerativeNamingStrategy
-from app.core.db import Database
-from app.core.db_worker import DBWorker
-from app.core.extractor_strategies import AudioExtractor
-from app.core.mover import _prune_emptied_dirs, get_safe_path
-from app.core.semantic_embeddings import ModelProperties, SemanticEmbeddingManager
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.analyzer import IncrementalAnalyzer
+from smart_autosorter.core.analyzer_strategies import GenerativeNamingStrategy
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.extractor_strategies import AudioExtractor
+from smart_autosorter.core.mover import _prune_emptied_dirs, get_safe_path
+from smart_autosorter.core.semantic_embeddings import (
+    ModelProperties,
+    SemanticEmbeddingManager,
+)
 
 pytestmark = [pytest.mark.slow, pytest.mark.integration]
 
@@ -34,7 +37,7 @@ def temp_workspace():
     dir_path = tempfile.mkdtemp()
     workspace = Path(dir_path)
     yield workspace
-    from app.core.db_conn import clear_connection_cache
+    from smart_autosorter.core.db_conn import clear_connection_cache
 
     clear_connection_cache()
     shutil.rmtree(dir_path, ignore_errors=True)
@@ -53,7 +56,7 @@ def db(temp_workspace, db_worker):
     """Create a test database instance."""
     database = Database(temp_workspace / "holistic_test.db", db_worker)
     yield database
-    from app.core.db_conn import clear_connection_cache
+    from smart_autosorter.core.db_conn import clear_connection_cache
 
     clear_connection_cache()
 
@@ -149,7 +152,7 @@ def test_holistic_two_phase_and_hybrid_routing_workflow(db, temp_workspace):
 
     with (
         patch(
-            "app.core.semantic_embeddings.get_active_model_properties",
+            "smart_autosorter.core.semantic_embeddings.get_active_model_properties",
             return_value=valid_props,
         ),
         patch.object(
@@ -241,7 +244,7 @@ def test_holistic_onnx_coherence_routing_thresholds(db, temp_workspace):
     # Case A: High-confidence similarity >= 0.85 -> Should bypass generative model and return Recipes directly
     with (
         patch(
-            "app.core.semantic_embeddings.get_active_model_properties",
+            "smart_autosorter.core.semantic_embeddings.get_active_model_properties",
             return_value=valid_props,
         ),
         patch.object(
@@ -267,7 +270,7 @@ def test_holistic_onnx_coherence_routing_thresholds(db, temp_workspace):
 
     with (
         patch(
-            "app.core.semantic_embeddings.get_active_model_properties",
+            "smart_autosorter.core.semantic_embeddings.get_active_model_properties",
             return_value=valid_props,
         ),
         patch.object(
@@ -303,12 +306,16 @@ def test_holistic_resiliency_guards_and_rollback(db, temp_workspace):
     mock_process.returncode = 0
     mock_process.wait.return_value = 0
     with (
-        patch("app.core.extractor_strategies.get_audio_duration", return_value=10.0),
         patch(
-            "app.core.env_helper.spawn_background_process", return_value=mock_process
+            "smart_autosorter.core.extractor_strategies.get_audio_duration",
+            return_value=10.0,
         ),
         patch(
-            "app.core.env_helper.run_background_process",
+            "smart_autosorter.core.env_helper.spawn_background_process",
+            return_value=mock_process,
+        ),
+        patch(
+            "smart_autosorter.core.env_helper.run_background_process",
             return_value=MagicMock(returncode=0),
         ),
         patch("shutil.which", return_value="/usr/bin/ffmpeg"),

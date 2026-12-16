@@ -138,9 +138,9 @@ def test_download_file_stdlib_only():
 
     source = inspect.getsource(build_module.download_file)
 
-    # Must not import app.core or external HTTP libs
+    # Must not import smart_autosorter.core or external HTTP libs
     forbidden_terms = [
-        "app.core",
+        "smart_autosorter.core",
         "requests",
         "httpx",
         "aiohttp",

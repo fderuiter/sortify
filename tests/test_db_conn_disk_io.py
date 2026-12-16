@@ -12,9 +12,9 @@ from unittest.mock import patch
 
 import pytest
 
-from app.core import db_conn
-from app.core.crypto import SessionCrypto
-from app.core.db_conn import clear_connection_cache, get_db_connection
+from smart_autosorter.core import db_conn
+from smart_autosorter.core.crypto import SessionCrypto
+from smart_autosorter.core.db_conn import clear_connection_cache, get_db_connection
 
 pytestmark = pytest.mark.skipif(
     not db_conn.HAS_SQLCIPHER, reason="the copy check runs only with SQLCipher"
@@ -28,7 +28,9 @@ def encrypted_db(tmp_path):
     key_file = tmp_path / "docs.key"
     key_file.write_text("disk-io-test-key", encoding="utf-8")
     crypto = SessionCrypto(key_file, db_file)
-    with patch("app.core.path_utils.resolve_db_crypto", return_value=crypto):
+    with patch(
+        "smart_autosorter.core.path_utils.resolve_db_crypto", return_value=crypto
+    ):
         clear_connection_cache(only_current_and_inactive=False)
         conn = get_db_connection(str(db_file))
         conn.execute("CREATE TABLE t (v TEXT)")
@@ -70,7 +72,9 @@ def test_lock_error_is_raised_as_is_when_the_copy_opens(encrypted_db):
     )
 
     with (
-        patch("app.core.path_utils.resolve_db_crypto", return_value=crypto),
+        patch(
+            "smart_autosorter.core.path_utils.resolve_db_crypto", return_value=crypto
+        ),
         patch.object(db_conn.sqlite3, "connect", connect),
         pytest.raises(db_conn.sqlite3.OperationalError, match="disk I/O error"),
     ):
@@ -90,7 +94,9 @@ def test_copy_that_fails_to_decrypt_reports_a_decryption_failure(encrypted_db):
     )
 
     with (
-        patch("app.core.path_utils.resolve_db_crypto", return_value=crypto),
+        patch(
+            "smart_autosorter.core.path_utils.resolve_db_crypto", return_value=crypto
+        ),
         patch.object(db_conn.sqlite3, "connect", connect),
         pytest.raises(db_conn.sqlite3.DatabaseError, match="Failed to decrypt"),
     ):
@@ -105,12 +111,16 @@ def test_database_still_opens_after_the_check(encrypted_db):
         db_file, db_conn.sqlite3.OperationalError("disk I/O error")
     )
     with (
-        patch("app.core.path_utils.resolve_db_crypto", return_value=crypto),
+        patch(
+            "smart_autosorter.core.path_utils.resolve_db_crypto", return_value=crypto
+        ),
         patch.object(db_conn.sqlite3, "connect", connect),
         pytest.raises(db_conn.sqlite3.OperationalError),
     ):
         get_db_connection(str(db_file))
 
-    with patch("app.core.path_utils.resolve_db_crypto", return_value=crypto):
+    with patch(
+        "smart_autosorter.core.path_utils.resolve_db_crypto", return_value=crypto
+    ):
         conn = get_db_connection(str(db_file))
         assert conn.execute("SELECT v FROM t").fetchall() == [("kept",)]

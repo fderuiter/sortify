@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.main import run_smoke_test, write_smoke_test_error
+from smart_autosorter.main import run_smoke_test, write_smoke_test_error
 
 
 def test_run_smoke_test_closes_and_clears_cache_on_success():
@@ -30,10 +30,14 @@ def test_run_smoke_test_closes_and_clears_cache_on_success():
     with (
         patch("tempfile.mkdtemp", return_value="/mock/temp/dir") as mock_mkdtemp,
         patch(
-            "app.core.db_conn.get_db_connection", return_value=mock_conn
+            "smart_autosorter.core.db_conn.get_db_connection", return_value=mock_conn
         ) as mock_get_conn,
-        patch("app.core.db_conn.clear_connection_cache") as mock_clear_cache,
-        patch("app.core.resilient_file_ops.resilient_rmtree") as mock_rmtree,
+        patch(
+            "smart_autosorter.core.db_conn.clear_connection_cache"
+        ) as mock_clear_cache,
+        patch(
+            "smart_autosorter.core.resilient_file_ops.resilient_rmtree"
+        ) as mock_rmtree,
     ):
         mock_clear_cache.side_effect = lambda *args, **kwargs: call_order.append(
             "clear_cache"
@@ -68,11 +72,16 @@ def test_run_smoke_test_closes_and_clears_cache_on_failure():
     with (
         patch("tempfile.mkdtemp", return_value="/mock/temp/dir_failed"),
         patch(
-            "app.core.db_conn.get_db_connection", side_effect=RuntimeError("DB Failed")
+            "smart_autosorter.core.db_conn.get_db_connection",
+            side_effect=RuntimeError("DB Failed"),
         ),
-        patch("app.core.db_conn.clear_connection_cache") as mock_clear_cache,
-        patch("app.core.resilient_file_ops.resilient_rmtree") as mock_rmtree,
-        patch("app.main.write_smoke_test_error") as mock_write_error,
+        patch(
+            "smart_autosorter.core.db_conn.clear_connection_cache"
+        ) as mock_clear_cache,
+        patch(
+            "smart_autosorter.core.resilient_file_ops.resilient_rmtree"
+        ) as mock_rmtree,
+        patch("smart_autosorter.main.write_smoke_test_error") as mock_write_error,
     ):
         mock_clear_cache.side_effect = lambda *args, **kwargs: call_order.append(
             "clear_cache"
@@ -111,10 +120,10 @@ def test_write_smoke_test_error_primary_blocked_falls_back_to_home():
             return m
         return original_open(file, mode, *args, **kwargs)
 
-    logger = logging.getLogger("app.main")
+    logger = logging.getLogger("smart_autosorter.main")
     with (
         patch("builtins.open", side_effect=restricted_open),
-        patch("app.config.get_app_dir", return_value=mock_app_dir),
+        patch("smart_autosorter.config.get_app_dir", return_value=mock_app_dir),
         patch.object(logger, "warning") as mock_warning,
     ):
         write_smoke_test_error("An error occurred", include_traceback=False)
@@ -134,14 +143,17 @@ def test_write_smoke_test_error_all_blocked_handles_gracefully():
     def restricted_open_all(file, mode="r", *args, **kwargs):
         raise PermissionError("All directories are write-restricted!")
 
-    logger = logging.getLogger("app.main")
+    logger = logging.getLogger("smart_autosorter.main")
     with (
         patch("builtins.open", side_effect=restricted_open_all),
         patch(
             "tempfile.mkstemp",
             side_effect=PermissionError("System temp write-restricted!"),
         ),
-        patch("app.config.get_app_dir", return_value=Path("/mock/home/.autosorter")),
+        patch(
+            "smart_autosorter.config.get_app_dir",
+            return_value=Path("/mock/home/.autosorter"),
+        ),
         patch.object(logger, "error") as mock_error,
     ):
         # This call should execute without raising an exception and log the ultimate failure
@@ -266,8 +278,8 @@ def test_null_writer_and_reader_stream_properties():
     """Verify that NullWriter and NullReader correctly implement stream interface properties and methods."""
     from unittest.mock import MagicMock
 
-    from app.frozen_runtime import NullReader, NullWriter
-    from app.main import ANSIStrippingWriter
+    from smart_autosorter.frozen_runtime import NullReader, NullWriter
+    from smart_autosorter.main import ANSIStrippingWriter
 
     writer = NullWriter()
     assert writer.closed is False
@@ -349,7 +361,7 @@ def test_run_smoke_test_packaged_cpu_verifies_ml_and_cpu_torch(monkeypatch):
         imported_modules.append(name)
         if name == "torch":
             return fake_torch
-        if name == "app.ui.tui":
+        if name == "smart_autosorter.ui.tui":
             return types.SimpleNamespace(run_tui=lambda *a, **kw: None)
         if name in ml_names:
             return types.SimpleNamespace()
@@ -361,11 +373,13 @@ def test_run_smoke_test_packaged_cpu_verifies_ml_and_cpu_torch(monkeypatch):
 
     with (
         patch("tempfile.mkdtemp", return_value="/mock/temp/cpu"),
-        patch("app.core.db_conn.get_db_connection", return_value=mock_conn),
-        patch("app.core.db_conn.clear_connection_cache"),
-        patch("app.core.resilient_file_ops.resilient_rmtree"),
-        patch("app.core.path_utils.is_packaged", return_value=True),
-        patch("app.core.verifier.is_ml_available", return_value=True),
+        patch(
+            "smart_autosorter.core.db_conn.get_db_connection", return_value=mock_conn
+        ),
+        patch("smart_autosorter.core.db_conn.clear_connection_cache"),
+        patch("smart_autosorter.core.resilient_file_ops.resilient_rmtree"),
+        patch("smart_autosorter.core.path_utils.is_packaged", return_value=True),
+        patch("smart_autosorter.core.verifier.is_ml_available", return_value=True),
         patch("sys.platform", "linux"),
         patch("importlib.import_module", side_effect=fake_import_module),
     ):
@@ -384,7 +398,7 @@ def test_run_smoke_test_packaged_cpu_verifies_ml_and_cpu_torch(monkeypatch):
         "numpy",
         "pandas",
         "PIL",
-        "app.ui.tui",
+        "smart_autosorter.ui.tui",
     ):
         assert required_mod in imported_modules
 
@@ -410,12 +424,13 @@ def test_run_smoke_test_packaged_fails_on_missing_ml_or_cuda_torch(monkeypatch):
     with (
         patch("tempfile.mkdtemp", return_value="/mock/temp/ml_fail"),
         patch(
-            "app.core.db_conn.get_db_connection", return_value=_make_mock_smoke_conn()
+            "smart_autosorter.core.db_conn.get_db_connection",
+            return_value=_make_mock_smoke_conn(),
         ),
-        patch("app.core.db_conn.clear_connection_cache"),
-        patch("app.core.resilient_file_ops.resilient_rmtree"),
-        patch("app.core.path_utils.is_packaged", return_value=True),
-        patch("app.main.write_smoke_test_error") as mock_write_err,
+        patch("smart_autosorter.core.db_conn.clear_connection_cache"),
+        patch("smart_autosorter.core.resilient_file_ops.resilient_rmtree"),
+        patch("smart_autosorter.core.path_utils.is_packaged", return_value=True),
+        patch("smart_autosorter.main.write_smoke_test_error") as mock_write_err,
         patch("importlib.import_module", side_effect=fail_easyocr_import),
     ):
         with pytest.raises(SystemExit) as excinfo:
@@ -447,13 +462,14 @@ def test_run_smoke_test_packaged_fails_on_missing_ml_or_cuda_torch(monkeypatch):
     with (
         patch("tempfile.mkdtemp", return_value="/mock/temp/ml_avail_fail"),
         patch(
-            "app.core.db_conn.get_db_connection", return_value=_make_mock_smoke_conn()
+            "smart_autosorter.core.db_conn.get_db_connection",
+            return_value=_make_mock_smoke_conn(),
         ),
-        patch("app.core.db_conn.clear_connection_cache"),
-        patch("app.core.resilient_file_ops.resilient_rmtree"),
-        patch("app.core.path_utils.is_packaged", return_value=True),
-        patch("app.core.verifier.is_ml_available", return_value=False),
-        patch("app.main.write_smoke_test_error") as mock_write_err,
+        patch("smart_autosorter.core.db_conn.clear_connection_cache"),
+        patch("smart_autosorter.core.resilient_file_ops.resilient_rmtree"),
+        patch("smart_autosorter.core.path_utils.is_packaged", return_value=True),
+        patch("smart_autosorter.core.verifier.is_ml_available", return_value=False),
+        patch("smart_autosorter.main.write_smoke_test_error") as mock_write_err,
         patch("importlib.import_module", side_effect=stub_ml_imports),
     ):
         with pytest.raises(SystemExit) as excinfo:
@@ -473,14 +489,15 @@ def test_run_smoke_test_packaged_fails_on_missing_ml_or_cuda_torch(monkeypatch):
     with (
         patch("tempfile.mkdtemp", return_value="/mock/temp/cuda_fail"),
         patch(
-            "app.core.db_conn.get_db_connection", return_value=_make_mock_smoke_conn()
+            "smart_autosorter.core.db_conn.get_db_connection",
+            return_value=_make_mock_smoke_conn(),
         ),
-        patch("app.core.db_conn.clear_connection_cache"),
-        patch("app.core.resilient_file_ops.resilient_rmtree"),
-        patch("app.core.path_utils.is_packaged", return_value=True),
-        patch("app.core.verifier.is_ml_available", return_value=True),
+        patch("smart_autosorter.core.db_conn.clear_connection_cache"),
+        patch("smart_autosorter.core.resilient_file_ops.resilient_rmtree"),
+        patch("smart_autosorter.core.path_utils.is_packaged", return_value=True),
+        patch("smart_autosorter.core.verifier.is_ml_available", return_value=True),
         patch("sys.platform", "linux"),
-        patch("app.main.write_smoke_test_error") as mock_write_err,
+        patch("smart_autosorter.main.write_smoke_test_error") as mock_write_err,
         patch("importlib.import_module", side_effect=stub_ml_imports),
     ):
         with pytest.raises(SystemExit) as excinfo:
@@ -503,13 +520,17 @@ def test_run_smoke_test_packaged_lite_marker_skips_ml(tmp_path, monkeypatch):
     with (
         patch("tempfile.mkdtemp", return_value="/mock/temp/lite"),
         patch(
-            "app.core.db_conn.get_db_connection", return_value=_make_mock_smoke_conn()
+            "smart_autosorter.core.db_conn.get_db_connection",
+            return_value=_make_mock_smoke_conn(),
         ),
-        patch("app.core.db_conn.clear_connection_cache"),
-        patch("app.core.resilient_file_ops.resilient_rmtree"),
-        patch("app.core.path_utils.is_packaged", return_value=True),
-        patch("app.core.path_utils.get_meipass_dir", return_value=str(tmp_path)),
-        patch("app.main._verify_smoke_test_ml") as mock_verify_ml,
+        patch("smart_autosorter.core.db_conn.clear_connection_cache"),
+        patch("smart_autosorter.core.resilient_file_ops.resilient_rmtree"),
+        patch("smart_autosorter.core.path_utils.is_packaged", return_value=True),
+        patch(
+            "smart_autosorter.core.path_utils.get_meipass_dir",
+            return_value=str(tmp_path),
+        ),
+        patch("smart_autosorter.main._verify_smoke_test_ml") as mock_verify_ml,
     ):
         with pytest.raises(SystemExit) as excinfo:
             run_smoke_test()
@@ -519,7 +540,7 @@ def test_run_smoke_test_packaged_lite_marker_skips_ml(tmp_path, monkeypatch):
 
 
 def test_run_smoke_test_unpackaged_uses_spec_without_importing_textual(monkeypatch):
-    """Verify unpackaged smoke test checks app.ui.tui and textual specs without importing Textual."""
+    """Verify unpackaged smoke test checks smart_autosorter.ui.tui and textual specs without importing Textual."""
     import importlib
     import importlib.util
 
@@ -542,11 +563,12 @@ def test_run_smoke_test_unpackaged_uses_spec_without_importing_textual(monkeypat
     with (
         patch("tempfile.mkdtemp", return_value="/mock/temp/unpackaged"),
         patch(
-            "app.core.db_conn.get_db_connection", return_value=_make_mock_smoke_conn()
+            "smart_autosorter.core.db_conn.get_db_connection",
+            return_value=_make_mock_smoke_conn(),
         ),
-        patch("app.core.db_conn.clear_connection_cache"),
-        patch("app.core.resilient_file_ops.resilient_rmtree"),
-        patch("app.core.path_utils.is_packaged", return_value=False),
+        patch("smart_autosorter.core.db_conn.clear_connection_cache"),
+        patch("smart_autosorter.core.resilient_file_ops.resilient_rmtree"),
+        patch("smart_autosorter.core.path_utils.is_packaged", return_value=False),
         patch("importlib.import_module", side_effect=spy_import_module),
         patch("importlib.util.find_spec", side_effect=spy_find_spec),
     ):
@@ -554,9 +576,9 @@ def test_run_smoke_test_unpackaged_uses_spec_without_importing_textual(monkeypat
             run_smoke_test()
 
     assert excinfo.value.code == 0
-    assert "app.ui.tui" in checked_specs
+    assert "smart_autosorter.ui.tui" in checked_specs
     assert "textual" in checked_specs
-    assert "app.ui.tui" not in imported_modules
+    assert "smart_autosorter.ui.tui" not in imported_modules
     assert "textual" not in imported_modules
 
     # Missing textual spec fails unpackaged smoke test cleanly
@@ -568,12 +590,13 @@ def test_run_smoke_test_unpackaged_uses_spec_without_importing_textual(monkeypat
     with (
         patch("tempfile.mkdtemp", return_value="/mock/temp/unpackaged_missing_textual"),
         patch(
-            "app.core.db_conn.get_db_connection", return_value=_make_mock_smoke_conn()
+            "smart_autosorter.core.db_conn.get_db_connection",
+            return_value=_make_mock_smoke_conn(),
         ),
-        patch("app.core.db_conn.clear_connection_cache"),
-        patch("app.core.resilient_file_ops.resilient_rmtree"),
-        patch("app.core.path_utils.is_packaged", return_value=False),
-        patch("app.main.write_smoke_test_error") as mock_write_err,
+        patch("smart_autosorter.core.db_conn.clear_connection_cache"),
+        patch("smart_autosorter.core.resilient_file_ops.resilient_rmtree"),
+        patch("smart_autosorter.core.path_utils.is_packaged", return_value=False),
+        patch("smart_autosorter.main.write_smoke_test_error") as mock_write_err,
         patch("importlib.util.find_spec", side_effect=missing_textual_spec),
     ):
         with pytest.raises(SystemExit) as excinfo:

@@ -9,10 +9,10 @@ from typing import Any
 import pytest
 from textual.widgets import Button, Input, Select, Static, Switch, TabbedContent
 
-from app.config import AppSettings
-from app.ui.layout import ModalBox
-from app.ui.modals.settings import SettingsModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.config import AppSettings
+from smart_autosorter.ui.layout import ModalBox
+from smart_autosorter.ui.modals.settings import SettingsModal
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 pytestmark = pytest.mark.xdist_group(name="tui_settings")
 

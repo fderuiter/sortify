@@ -9,12 +9,12 @@ from pathlib import Path
 
 import pytest
 
-from app.core.cache import CacheManager
-from app.core.db import Database
-from app.core.db_worker import DBWorker
-from app.core.history import HistoryManager
-from app.core.mover import execute_moves
-from app.core.verifier import VerificationEngine
+from smart_autosorter.core.cache import CacheManager
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.history import HistoryManager
+from smart_autosorter.core.mover import execute_moves
+from smart_autosorter.core.verifier import VerificationEngine
 
 HistoryEnv = tuple[str, Database, CacheManager, HistoryManager, DBWorker]
 
@@ -171,7 +171,7 @@ def test_sanitize_plan_disambiguated_key_without_target_filename_is_confirmed(
     tmp_path: Path,
 ) -> None:
     """Disambiguating a colliding clean key without target_filename must mark it confirmed."""
-    from app.core.path_utils import _sanitize_plan_with_base
+    from smart_autosorter.core.path_utils import _sanitize_plan_with_base
 
     inbox = tmp_path / "inbox"
     inbox.mkdir()

@@ -3,7 +3,10 @@ import threading
 
 import pytest
 
-from app.core.analyzer_strategies import cooperative_join, cooperative_queue_get
+from smart_autosorter.core.analyzer_strategies import (
+    cooperative_join,
+    cooperative_queue_get,
+)
 
 
 def test_cooperative_queue_get_success():

@@ -1,10 +1,10 @@
 from unittest.mock import MagicMock, patch
 
-from app.core.analyzer_strategies import (
+from smart_autosorter.core.analyzer_strategies import (
     GenerativeNamingStrategy,
     NegativeLogitBiasProcessor,
 )
-from app.core.path_utils import is_valid_name
+from smart_autosorter.core.path_utils import is_valid_name
 
 
 def test_should_bias_token():
@@ -168,7 +168,7 @@ def test_fallback_to_keywords():
     # Case 1: Generator returns empty name
     strategy.generator.return_value = [{"generated_text": ""}]
     with patch(
-        "app.core.analyzer_strategies.RecursiveKMeansStrategy._get_cluster_keywords",
+        "smart_autosorter.core.analyzer_strategies.RecursiveKMeansStrategy._get_cluster_keywords",
         return_value="Deterministic Fallback",
     ) as mock_fallback:
         result = strategy._get_cluster_keywords(["doc.txt"])
@@ -178,7 +178,7 @@ def test_fallback_to_keywords():
     # Case 2: Generator returns name shorter than 2 characters
     strategy.generator.return_value = [{"generated_text": "A"}]
     with patch(
-        "app.core.analyzer_strategies.RecursiveKMeansStrategy._get_cluster_keywords",
+        "smart_autosorter.core.analyzer_strategies.RecursiveKMeansStrategy._get_cluster_keywords",
         return_value="Deterministic Fallback",
     ) as mock_fallback:
         result = strategy._get_cluster_keywords(["doc.txt"])
@@ -189,7 +189,7 @@ def test_fallback_to_keywords():
 def test_cpu_thread_limits():
     import sys
 
-    from app.core.shared_registry import SharedModelRegistry
+    from smart_autosorter.core.shared_registry import SharedModelRegistry
 
     mock_torch = MagicMock()
     with patch.dict(sys.modules, {"torch": mock_torch}):

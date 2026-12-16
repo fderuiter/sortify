@@ -2,8 +2,11 @@ import queue
 import unicodedata
 from unittest.mock import MagicMock, patch
 
-from app.core.analyzer_strategies import GenerativeNamingStrategy, gguf_worker_main
-from app.core.path_utils import sanitize_name
+from smart_autosorter.core.analyzer_strategies import (
+    GenerativeNamingStrategy,
+    gguf_worker_main,
+)
+from smart_autosorter.core.path_utils import sanitize_name
 
 
 def test_dynamic_gbnf_german():
@@ -21,7 +24,7 @@ def test_dynamic_gbnf_german():
     strategy._run_prompt = mock_run_prompt
 
     # Mock AppSettings to return German language
-    with patch("app.config.AppSettings") as mock_settings_cls:
+    with patch("smart_autosorter.config.AppSettings") as mock_settings_cls:
         mock_settings = MagicMock()
         mock_settings.OCR_LANGUAGES = "de"
         mock_settings_cls.return_value = mock_settings
@@ -53,7 +56,7 @@ def test_dynamic_gbnf_french():
     strategy._run_prompt = mock_run_prompt
 
     # Mock AppSettings to return French language
-    with patch("app.config.AppSettings") as mock_settings_cls:
+    with patch("smart_autosorter.config.AppSettings") as mock_settings_cls:
         mock_settings = MagicMock()
         mock_settings.OCR_LANGUAGES = "fr"
         mock_settings_cls.return_value = mock_settings
@@ -83,7 +86,7 @@ def test_dynamic_gbnf_unsupported_language_fallback():
     strategy._run_prompt = mock_run_prompt
 
     # Mock AppSettings to return an unsupported language
-    with patch("app.config.AppSettings") as mock_settings_cls:
+    with patch("smart_autosorter.config.AppSettings") as mock_settings_cls:
         mock_settings = MagicMock()
         mock_settings.OCR_LANGUAGES = "unsupported_lang"
         mock_settings_cls.return_value = mock_settings
@@ -163,7 +166,7 @@ def test_word_boundary_preservation():
 
     strategy._run_prompt = mock_run_prompt
 
-    with patch("app.config.AppSettings") as mock_settings_cls:
+    with patch("smart_autosorter.config.AppSettings") as mock_settings_cls:
         mock_settings = MagicMock()
         mock_settings.OCR_LANGUAGES = "en"
         mock_settings_cls.return_value = mock_settings

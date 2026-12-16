@@ -1,5 +1,5 @@
-from app.core.analyzer import IncrementalAnalyzer, SortingPlanNode
-from app.core.db import Database
+from smart_autosorter.core.analyzer import IncrementalAnalyzer, SortingPlanNode
+from smart_autosorter.core.db import Database
 
 
 def test_keyword_rules(session_db: Database):

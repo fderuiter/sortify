@@ -17,16 +17,16 @@ from unittest.mock import patch
 
 import pytest
 
-from app.cli.quarantine_cli import handle_quarantine_command
-from app.core.db import Database, DBWorker
-from app.core.db_conn import clear_connection_cache
-from app.core.domain_contracts import (
+from smart_autosorter.cli.quarantine_cli import handle_quarantine_command
+from smart_autosorter.core.db import Database, DBWorker
+from smart_autosorter.core.db_conn import clear_connection_cache
+from smart_autosorter.core.domain_contracts import (
     QUARANTINE_TRANSITION_MATRIX,
     validate_quarantine_record,
     validate_quarantine_transition,
 )
-from app.core.exceptions import InvalidStateTransitionError
-from app.core.quarantine_interceptor import QuarantineInterceptorService
+from smart_autosorter.core.exceptions import InvalidStateTransitionError
+from smart_autosorter.core.quarantine_interceptor import QuarantineInterceptorService
 
 
 @pytest.fixture
@@ -222,7 +222,7 @@ def test_error_paths_persist_identical_status_to_db_and_memory(env):
     job_err = staged_err["job_id"]
 
     with patch(
-        "app.core.quarantine_interceptor.extract_file_text",
+        "smart_autosorter.core.quarantine_interceptor.extract_file_text",
         side_effect=RuntimeError("Forensic crash"),
     ):
         res_err = service.process_quarantine_job(job_err)

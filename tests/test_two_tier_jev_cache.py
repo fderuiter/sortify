@@ -5,8 +5,8 @@ import time
 from pathlib import Path
 from unittest.mock import patch
 
-from app.core.db_worker import DBWorker
-from app.core.jev_classifier import JevClassifierEngine
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.jev_classifier import JevClassifierEngine
 
 
 def test_in_memory_lru_cache_hit_zero_snippet_reads(tmp_path: Path):
@@ -124,7 +124,7 @@ def test_explicit_invalidation(tmp_path: Path):
         time.sleep(0.1)
 
         # Confirm DB record deleted
-        from app.core.db_conn import get_db_connection
+        from smart_autosorter.core.db_conn import get_db_connection
 
         conn = get_db_connection(db_path)
         with conn:
@@ -177,7 +177,7 @@ def test_single_query_cache_miss(tmp_path: Path):
     stat_key = engine._get_file_stat_key(str(test_file))
     assert stat_key is not None
 
-    from app.core.db_conn import get_db_connection
+    from smart_autosorter.core.db_conn import get_db_connection
 
     real_conn = get_db_connection(db_path)
 
@@ -202,7 +202,9 @@ def test_single_query_cache_miss(tmp_path: Path):
 
     proxy_conn = ProxyConnection(real_conn)
 
-    with patch("app.core.db_conn.get_db_connection", return_value=proxy_conn):
+    with patch(
+        "smart_autosorter.core.db_conn.get_db_connection", return_value=proxy_conn
+    ):
         res = engine._get_from_db(stat_key)
 
     assert res is None
@@ -223,7 +225,7 @@ def test_stale_entry_invalidation_and_corrupted_metadata(tmp_path: Path):
     assert stat_key is not None
     abs_path, mtime, size = stat_key
 
-    from app.core.db_conn import get_db_connection
+    from smart_autosorter.core.db_conn import get_db_connection
 
     conn = get_db_connection(db_path)
 

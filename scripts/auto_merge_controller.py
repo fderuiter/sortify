@@ -55,7 +55,7 @@ DOCS_EXACT_INPUT_FILES = frozenset(
         "uv.lock",
     }
 )
-DOCS_INPUT_PREFIXES = ("docs/", "app/", "scripts/")
+DOCS_INPUT_PREFIXES = ("docs/", "smart_autosorter/", "scripts/")
 DEFAULT_BASE_BRANCH = "main"
 BRANCH_UPDATE_POLL_ATTEMPTS = 6
 BRANCH_UPDATE_POLL_INTERVAL_SECONDS = 2.0

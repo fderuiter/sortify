@@ -35,7 +35,7 @@ def test_ledger_status_and_reconcile():
             assert data["count"] == 0
 
             # Create an entry directly in canonical move ledger
-            from app.core.moves import MoveLedger
+            from smart_autosorter.core.moves import MoveLedger
 
             ledger_inst = MoveLedger(db_path=ledger_db, auto_init=True)
             seq = ledger_inst.record_intent(
@@ -101,7 +101,7 @@ def test_ledger_status_and_reconcile():
             data_clean = json.loads(stdout_clean)
             assert data_clean["count"] == 0
         finally:
-            from app.core.db_conn import clear_connection_cache
+            from smart_autosorter.core.db_conn import clear_connection_cache
 
             clear_connection_cache(only_current_and_inactive=False)
 
@@ -130,7 +130,7 @@ def test_ledger_purge():
             data = json.loads(stdout)
             assert data["status"] == "success"
         finally:
-            from app.core.db_conn import clear_connection_cache
+            from smart_autosorter.core.db_conn import clear_connection_cache
 
             clear_connection_cache(only_current_and_inactive=False)
 
@@ -141,9 +141,11 @@ def test_quarantine_lifecycle():
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp_path = Path(tmpdir).resolve()
         db_path = str(tmp_path / "quarantine.db")
-        from app.core.db import Database
-        from app.core.db_worker import DBWorker
-        from app.core.quarantine_interceptor import QuarantineInterceptorService
+        from smart_autosorter.core.db import Database
+        from smart_autosorter.core.db_worker import DBWorker
+        from smart_autosorter.core.quarantine_interceptor import (
+            QuarantineInterceptorService,
+        )
 
         db = Database(Path(db_path), DBWorker())
 
@@ -228,7 +230,7 @@ def test_quarantine_lifecycle():
         finally:
             if db and hasattr(db, "worker") and db.worker:
                 db.worker.stop()
-            from app.core.db_conn import clear_connection_cache
+            from smart_autosorter.core.db_conn import clear_connection_cache
 
             clear_connection_cache(only_current_and_inactive=False)
 

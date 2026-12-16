@@ -9,14 +9,14 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from app.config import AppSettings
-from app.core.pipeline import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.pipeline import (
     IllegalStateTransitionError,
     PipelineLifecycleState,
     SortPipeline,
     SortResult,
 )
-from app.core.session import AppSession
+from smart_autosorter.core.session import AppSession
 
 
 def _write_corpus(base: Path) -> None:
@@ -242,7 +242,7 @@ def test_mover_unhandled_exception_coordinates_rollback_to_failed(session, monke
     def fail_move(*args, **kwargs):
         raise OSError("Simulated disk error during move")
 
-    monkeypatch.setattr("app.core.mover._process_move_item", fail_move)
+    monkeypatch.setattr("smart_autosorter.core.mover._process_move_item", fail_move)
 
     with pytest.raises(OSError):
         pipeline.execute(plan)
@@ -253,7 +253,7 @@ def test_mover_unhandled_exception_coordinates_rollback_to_failed(session, monke
 
 def test_ui_mixin_concurrency_uses_lifecycle_state():
     """SortPipelineMixin queries lifecycle state instead of thread names."""
-    from app.ui.mixins.pipeline import SortPipelineMixin
+    from smart_autosorter.ui.mixins.pipeline import SortPipelineMixin
 
     class DummyApp(SortPipelineMixin):
         def __init__(self):
@@ -366,7 +366,7 @@ def test_session_execution_transitions_attached_pipeline_failed_summary(
     )
 
     monkeypatch.setattr(
-        "app.core.mover.execute_moves",
+        "smart_autosorter.core.mover.execute_moves",
         lambda *args, **kwargs: {
             "error": "Disk I/O error",
             "lifecycle_state": PipelineLifecycleState.FAILED,
@@ -397,7 +397,7 @@ def test_session_execution_transitions_attached_pipeline_failed_exception(
     def raise_move_error(*args, **kwargs):
         raise OSError("Critical hardware failure")
 
-    monkeypatch.setattr("app.core.mover.execute_moves", raise_move_error)
+    monkeypatch.setattr("smart_autosorter.core.mover.execute_moves", raise_move_error)
     with pytest.raises(OSError, match="Critical hardware failure"):
         session.execute_moves(plan)
 
@@ -480,7 +480,7 @@ def test_session_standalone_exception_transitions_to_failed(session, monkeypatch
     assert session.lifecycle_state == PipelineLifecycleState.PLANNED
 
     monkeypatch.setattr(
-        "app.core.mover.execute_moves",
+        "smart_autosorter.core.mover.execute_moves",
         MagicMock(side_effect=RuntimeError("Mover failure without pipeline")),
     )
     with pytest.raises(RuntimeError, match="Mover failure without pipeline"):

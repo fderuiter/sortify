@@ -1,7 +1,7 @@
 import re
 from pathlib import Path
 
-from app.ui.notifications import TROUBLESHOOTING_URL
+from smart_autosorter.ui.notifications import TROUBLESHOOTING_URL
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -21,7 +21,7 @@ def test_every_help_link_anchor_has_a_troubleshooting_section():
     }
 
     used = set()
-    for source in (REPO / "app").rglob("*.py"):
+    for source in (REPO / "smart_autosorter").rglob("*.py"):
         used.update(
             re.findall(r"TROUBLESHOOTING_URL\}#([\w-]+)", source.read_text("utf-8"))
         )
@@ -36,10 +36,10 @@ def test_help_links_point_at_this_repository():
 
 
 def test_extract_troubleshooting_section_resolves_every_used_anchor():
-    from app.ui.modals.help import extract_troubleshooting_section
+    from smart_autosorter.ui.modals.help import extract_troubleshooting_section
 
     used = set()
-    for source in (REPO / "app").rglob("*.py"):
+    for source in (REPO / "smart_autosorter").rglob("*.py"):
         used.update(
             re.findall(r"TROUBLESHOOTING_URL\}#([\w-]+)", source.read_text("utf-8"))
         )
@@ -71,7 +71,7 @@ def test_extract_troubleshooting_section_resolves_every_used_anchor():
 
 
 def test_extract_troubleshooting_section_full_doc_and_missing_fallbacks(tmp_path):
-    from app.ui.modals.help import extract_troubleshooting_section
+    from smart_autosorter.ui.modals.help import extract_troubleshooting_section
 
     full_title, full_md, full_found = extract_troubleshooting_section(
         TROUBLESHOOTING_URL
@@ -97,7 +97,7 @@ def test_extract_troubleshooting_section_full_doc_and_missing_fallbacks(tmp_path
 
 
 def test_troubleshooting_relative_markdown_links_resolve_within_docs():
-    from app.ui.modals.help import extract_troubleshooting_section
+    from smart_autosorter.ui.modals.help import extract_troubleshooting_section
 
     docs_root = (REPO / "docs").resolve()
     page = (docs_root / "troubleshooting.md").read_text(encoding="utf-8")
@@ -119,10 +119,10 @@ def test_troubleshooting_relative_markdown_links_resolve_within_docs():
 
 
 def test_modal_help_urls_cover_model_manager_and_wizard():
-    from app.ui.modals.drop_zone import DropZoneModal
-    from app.ui.modals.models import ModelManagerModal
-    from app.ui.modals.settings import SettingsModal
-    from app.ui.modals.wizard import WizardModal
+    from smart_autosorter.ui.modals.drop_zone import DropZoneModal
+    from smart_autosorter.ui.modals.models import ModelManagerModal
+    from smart_autosorter.ui.modals.settings import SettingsModal
+    from smart_autosorter.ui.modals.wizard import WizardModal
 
     assert (
         ModelManagerModal.HELP_URL == f"{TROUBLESHOOTING_URL}#model-download-failures"

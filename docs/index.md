@@ -73,7 +73,7 @@ Reproducible, offline CLI walkthroughs using bundled fixtures (`sandbox/dataset_
 - [Architecture & Internals](architecture.md) - End-to-end data flow, worker concurrency, state machines, and security boundaries.
 - [API Reference](api_reference.md) - Auto-generated Python module, class, and function reference.
 - [Contributor Guide](contributor.md) - Local development setup, test commands, and shared utility conventions.
-- [Core Developer Guide](core.md) & [UI Developer Guide](ui.md) - Deep dives into `app/core/` backend subsystems and `app/ui/` Textual components.
+- [Core Developer Guide](core.md) & [UI Developer Guide](ui.md) - Deep dives into `smart_autosorter/core/` backend subsystems and `smart_autosorter/ui/` Textual components.
 - [Auto-Merge Policy](auto_merge_policy.md) & [Branch Protection Rules](branch_protection.md) - Repository risk tiers, CI gates, and merge governance.
 - **Internal API Tutorials**:
   - [Stateful ML Analyzer Clustering](tutorials/01_ml_analyzer_clustering.md) - Walkthrough of incremental TF-IDF / embedding ingestion and recursive clustering.

@@ -2,7 +2,7 @@ from unittest.mock import patch
 
 import pytest
 
-from app.core.analyzer_strategies import GenerativeNamingStrategy
+from smart_autosorter.core.analyzer_strategies import GenerativeNamingStrategy
 
 pytestmark = [pytest.mark.slow, pytest.mark.ml]
 
@@ -50,7 +50,7 @@ def test_vector_similarity_filtering_below_threshold():
     }
 
     with patch(
-        "app.core.analyzer_strategies.RecursiveKMeansStrategy.generate_plan",
+        "smart_autosorter.core.analyzer_strategies.RecursiveKMeansStrategy.generate_plan",
         return_value=(initial_plan, 0.0),
     ):
         new_plan, error = strategy.generate_plan(
@@ -89,7 +89,7 @@ def test_vector_similarity_filtering_no_outliers():
     }
 
     with patch(
-        "app.core.analyzer_strategies.RecursiveKMeansStrategy.generate_plan",
+        "smart_autosorter.core.analyzer_strategies.RecursiveKMeansStrategy.generate_plan",
         return_value=(initial_plan, 0.0),
     ):
         new_plan, error = strategy.generate_plan(
@@ -128,7 +128,7 @@ def test_vector_similarity_filtering_tfidf_fallback():
     }
 
     with patch(
-        "app.core.analyzer_strategies.RecursiveKMeansStrategy.generate_plan",
+        "smart_autosorter.core.analyzer_strategies.RecursiveKMeansStrategy.generate_plan",
         return_value=(initial_plan, 0.0),
     ):
         new_plan, error = strategy.generate_plan(filenames, documents, 3, set())

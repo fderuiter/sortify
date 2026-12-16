@@ -20,16 +20,16 @@ ARCHITECTURE_AST_CACHE_REL_PATH = (
     Path(".cache") / "sortify-hooks" / "architecture_ast_cache.json"
 )
 
-# Add project root to sys.path so we can import app modules
+# Add project root to sys.path so we can import smart_autosorter modules
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 # Registry mapping recognized canonical utility names to their home module files
 CANONICAL_UTILITY_REGISTRY = {
-    "_set_posix_mode": "app/core/resilient_file_ops.py",
-    "is_masked_by": "app/core/policy_engine.py",
-    "_make_json_serializable": "app/core/domain_contracts.py",
-    "_get_val": "app/core/domain_contracts.py",
-    "DictCompatMixin": "app/core/domain_contracts.py",
+    "_set_posix_mode": "smart_autosorter/core/resilient_file_ops.py",
+    "is_masked_by": "smart_autosorter/core/policy_engine.py",
+    "_make_json_serializable": "smart_autosorter/core/domain_contracts.py",
+    "_get_val": "smart_autosorter/core/domain_contracts.py",
+    "DictCompatMixin": "smart_autosorter/core/domain_contracts.py",
     "create_github_app_jwt": "scripts/_github_app_auth.py",
     "mint_github_app_installation_token": "scripts/_github_app_auth.py",
 }
@@ -53,7 +53,7 @@ EXCLUDED_METHOD_NAMES = {
     "state",
 }
 
-# Canonical dictionary emulation methods registered to DictCompatMixin in app/core/domain_contracts.py
+# Canonical dictionary emulation methods registered to DictCompatMixin in smart_autosorter/core/domain_contracts.py
 CANONICAL_DICT_METHODS = {
     "__getitem__",
     "__contains__",
@@ -84,21 +84,37 @@ BUILTIN_NAMES = set(dir(builtins)) | {
 }
 
 # Allowed files for specific string constant pattern validations
-ALLOWED_FOR_FROZEN = {"app/core/path_utils.py"}
-ALLOWED_FOR_SESSIONS = {"app/core/path_utils.py"}
-ALLOWED_FOR_KEYS = {"app/core/path_utils.py"}
-ALLOWED_FOR_CHARS = {"app/core/path_utils.py"}
+ALLOWED_FOR_FROZEN = {"smart_autosorter/core/path_utils.py"}
+ALLOWED_FOR_SESSIONS = {"smart_autosorter/core/path_utils.py"}
+ALLOWED_FOR_KEYS = {"smart_autosorter/core/path_utils.py"}
+ALLOWED_FOR_CHARS = {"smart_autosorter/core/path_utils.py"}
 
 # Import layering: each package prefix lists the modules it must never import,
 # including function-local imports. The most specific matching prefix wins.
 # Tooling (scripts/, sandbox_cli, pytest) is never a runtime dependency of app/.
 _TOOLING = ("scripts", "sandbox_cli", "pytest")
 IMPORT_LAYER_RULES = {
-    "app.core": ("app.ui", "app.cli", "app.main", "app.plugins") + _TOOLING,
-    "app.plugins": ("app.cli", "app.main", "app.ui.tui") + _TOOLING,
-    "app.ui": ("app.cli", "app.main", "app.core.history") + _TOOLING,
-    "app.cli": ("app.ui", "app.main") + _TOOLING,
-    "app.main": _TOOLING,
+    "smart_autosorter.core": (
+        "smart_autosorter.ui",
+        "smart_autosorter.cli",
+        "smart_autosorter.main",
+        "smart_autosorter.plugins",
+    )
+    + _TOOLING,
+    "smart_autosorter.plugins": (
+        "smart_autosorter.cli",
+        "smart_autosorter.main",
+        "smart_autosorter.ui.tui",
+    )
+    + _TOOLING,
+    "smart_autosorter.ui": (
+        "smart_autosorter.cli",
+        "smart_autosorter.main",
+        "smart_autosorter.core.history",
+    )
+    + _TOOLING,
+    "smart_autosorter.cli": ("smart_autosorter.ui", "smart_autosorter.main") + _TOOLING,
+    "smart_autosorter.main": _TOOLING,
 }
 
 # Modules exempt from IMPORT_LAYER_RULES, with the reason. The docs generator
@@ -264,7 +280,9 @@ def _is_trivial_stub_statement(stmt: ast.stmt) -> bool:
     )
 
 
-def _collect_parsed_app_files(app_root: str = "app") -> list[tuple[str, ast.Module]]:
+def _collect_parsed_app_files(
+    app_root: str = "smart_autosorter",
+) -> list[tuple[str, ast.Module]]:
     """Walk app_root once and parse each Python source file into an AST."""
     parsed_files: list[tuple[str, ast.Module]] = []
     for root, _, files in os.walk(app_root):
@@ -415,11 +433,11 @@ def validate_diagram_schema_and_assets(
     try:
         from scripts.diagram_schema import SYSTEM_DIAGRAM_SPECS
 
-        # 1. Verify all active app/core/*.py submodules are represented in core_architecture diagram spec
+        # 1. Verify all active smart_autosorter/core/*.py submodules are represented in core_architecture diagram spec
         if check_core_modules:
-            core_files = glob.glob("app/core/*.py")
+            core_files = glob.glob("smart_autosorter/core/*.py")
             core_modules = {
-                f"app.core.{Path(p).stem}"
+                f"smart_autosorter.core.{Path(p).stem}"
                 for p in core_files
                 if not p.endswith("__init__.py")
             }
@@ -481,7 +499,7 @@ def _matches(name: str, prefix: str) -> bool:
     return name == prefix or name.startswith(prefix + ".")
 
 
-SETTINGS_SOURCE = "app/config.py"
+SETTINGS_SOURCE = "smart_autosorter/config.py"
 
 
 def _declared_settings_keys_from_tree(tree: ast.Module) -> set[str] | None:
@@ -632,7 +650,7 @@ class ArchitectureASTVisitor(ast.NodeVisitor):
         self._do_import_layers = bool(checks & _CHECK_IMPORT_LAYERS)
         self._do_service_ownership = (
             bool(checks & _CHECK_SERVICE_OWNERSHIP)
-            and self.norm_path != "app/core/services.py"
+            and self.norm_path != "smart_autosorter/core/services.py"
         )
         self._do_settings_keys = (
             bool(checks & _CHECK_SETTINGS_KEYS) and declared_settings is not None
@@ -644,10 +662,11 @@ class ArchitectureASTVisitor(ast.NodeVisitor):
         self._do_duplicate_patterns = bool(checks & _CHECK_DUPLICATE_PATTERNS)
         self._do_anti_duplication = bool(checks & _CHECK_ANTI_DUPLICATION)
         self._do_modal_shell = (
-            bool(checks & _CHECK_MODAL_SHELL) and self.norm_path != "app/ui/layout.py"
+            bool(checks & _CHECK_MODAL_SHELL)
+            and self.norm_path != "smart_autosorter/ui/layout.py"
         )
 
-        self._is_ui_file = "app/ui" in self.norm_path
+        self._is_ui_file = "smart_autosorter/ui" in self.norm_path
         self._check_frozen = (
             self._do_duplicate_patterns and self.norm_path not in ALLOWED_FOR_FROZEN
         )
@@ -745,7 +764,7 @@ class ArchitectureASTVisitor(ast.NodeVisitor):
             if "ModalScreen" in base_names:
                 self.errors.append(
                     f"{self.norm_path}:{node.lineno}: Class '{class_name}' inherits directly from 'ModalScreen'. "
-                    "Inherit from 'app.ui.layout.ResponsiveModalScreen' instead."
+                    "Inherit from 'smart_autosorter.ui.layout.ResponsiveModalScreen' instead."
                 )
 
             is_modal_cls = (
@@ -781,7 +800,7 @@ class ArchitectureASTVisitor(ast.NodeVisitor):
                         if _has_inlined_modal_shell_css(val_node.value, class_name):
                             self.errors.append(
                                 f"{self.norm_path}:{stmt.lineno}: Modal class '{class_name}' re-inlines shared modal shell CSS rules in '{attr_name}'. "
-                                "Keep shared shell styles in 'app.ui.layout.BASE_MODAL_CSS' and put only deltas in 'MODAL_CSS'."
+                                "Keep shared shell styles in 'smart_autosorter.ui.layout.BASE_MODAL_CSS' and put only deltas in 'MODAL_CSS'."
                             )
                         if _has_unnested_modal_breakpoint_css(val_node.value):
                             self.errors.append(
@@ -821,13 +840,15 @@ class ArchitectureASTVisitor(ast.NodeVisitor):
             if (
                 self.function_depth == 0
                 and (
-                    self.norm_path == "app/core/domain_contracts.py"
-                    or self.norm_path.startswith("app/plugins/clinical_compliance/")
+                    self.norm_path == "smart_autosorter/core/domain_contracts.py"
+                    or self.norm_path.startswith(
+                        "smart_autosorter/plugins/clinical_compliance/"
+                    )
                 )
                 and (
                     self.current_class in REDUNDANT_DICT_MODELS
                     or (
-                        self.norm_path == "app/core/domain_contracts.py"
+                        self.norm_path == "smart_autosorter/core/domain_contracts.py"
                         and self.current_class
                         and self.current_class
                         not in (
@@ -840,7 +861,7 @@ class ArchitectureASTVisitor(ast.NodeVisitor):
             ):
                 self.errors.append(
                     f"{self.norm_path}:{node.lineno}: Redundant dictionary adapter method '{func_name}' found in class '{self.current_class}'. "
-                    f"Use canonical 'DictCompatMixin' from 'app.core.domain_contracts' instead."
+                    f"Use canonical 'DictCompatMixin' from 'smart_autosorter.core.domain_contracts' instead."
                 )
 
             self._record_function_hash_if_eligible(node)
@@ -961,7 +982,10 @@ class ArchitectureASTVisitor(ast.NodeVisitor):
                             if message not in self.errors:
                                 self.errors.append(message)
 
-        if self._do_service_ownership and node.module == "app.core.db_worker":
+        if (
+            self._do_service_ownership
+            and node.module == "smart_autosorter.core.db_worker"
+        ):
             self._db_worker_names.update(
                 alias.asname or alias.name
                 for alias in node.names
@@ -1090,7 +1114,7 @@ class ArchitectureASTVisitor(ast.NodeVisitor):
             ):
                 self.errors.append(
                     f"{self.norm_path}:{node.lineno}: Direct {func.id}(sys, '{arg1.value}') usage found. "
-                    "Use 'app.core.path_utils.is_packaged()' or 'get_meipass_dir()' instead."
+                    "Use 'smart_autosorter.core.path_utils.is_packaged()' or 'get_meipass_dir()' instead."
                 )
 
         if self._async_context:
@@ -1173,7 +1197,7 @@ class ArchitectureASTVisitor(ast.NodeVisitor):
         ):
             self.errors.append(
                 f"{self.norm_path}:{node.lineno}: Direct 'sys.{node.attr}' usage found. "
-                "Use 'app.core.path_utils.is_packaged()' or 'get_meipass_dir()' instead."
+                "Use 'smart_autosorter.core.path_utils.is_packaged()' or 'get_meipass_dir()' instead."
             )
         self.generic_visit(node)
 
@@ -1199,17 +1223,17 @@ class ArchitectureASTVisitor(ast.NodeVisitor):
             if self._check_sessions and "autosorter_sessions" in val:
                 self.errors.append(
                     f"{self.norm_path}:{node.lineno}: Direct reference to 'autosorter_sessions' folder found. "
-                    "Use 'app.core.path_utils.get_session_base_dir()' or 'setup_session_directory()' instead."
+                    "Use 'smart_autosorter.core.path_utils.get_session_base_dir()' or 'setup_session_directory()' instead."
                 )
             if self._check_keys and "secret.key" in val:
                 self.errors.append(
                     f"{self.norm_path}:{node.lineno}: Direct reference to 'secret.key' database key file found. "
-                    "Use 'app.core.path_utils.resolve_db_crypto(db_path)' instead."
+                    "Use 'smart_autosorter.core.path_utils.resolve_db_crypto(db_path)' instead."
                 )
             if self._check_chars and (val == '<>:"|?*' or val == '[<>:"/\\|?*]'):
                 self.errors.append(
                     f"{self.norm_path}:{node.lineno}: Hardcoded illegal character set or regex pattern '{val}' found. "
-                    "Use shared validators/sanitizers in 'app.core.path_utils' instead."
+                    "Use shared validators/sanitizers in 'smart_autosorter.core.path_utils' instead."
                 )
 
 
@@ -1277,8 +1301,8 @@ def classify_cli_paths(
             else:
                 full_diagram_scan = True
                 check_core_modules = True
-        elif rel.startswith("app/") and rel.endswith(".py"):
-            if rel.startswith("app/core/") and has_diagram_workspace:
+        elif rel.startswith("smart_autosorter/") and rel.endswith(".py"):
+            if rel.startswith("smart_autosorter/core/") and has_diagram_workspace:
                 run_diagram_checks = True
                 check_core_modules = True
                 targeted_diagram_specs.add("core_architecture")
@@ -1316,7 +1340,7 @@ def classify_cli_paths(
 def _resolve_declared_settings(
     parsed_files: list[tuple[str, ast.Module]],
 ) -> set[str]:
-    """Extract declared Settings keys from parsed app/config.py if present, else fallback."""
+    """Extract declared Settings keys from parsed smart_autosorter/config.py if present, else fallback."""
     for filepath, tree in parsed_files:
         if filepath == SETTINGS_SOURCE:
             keys = _declared_settings_keys_from_tree(tree)
@@ -1459,7 +1483,7 @@ def _discover_py_files(root_dir: str) -> list[str]:
     return discovered
 
 
-def _discover_app_py_files(app_root: str = "app") -> list[str]:
+def _discover_app_py_files(app_root: str = "smart_autosorter") -> list[str]:
     """Return sorted normalized Python source paths under app_root."""
     return _discover_py_files(app_root)
 
@@ -1594,7 +1618,7 @@ def _run_ast_validation(
     *,
     target_files: set[str] | None,
     use_cache: bool = True,
-    app_root: str = "app",
+    app_root: str = "smart_autosorter",
     scripts_root: str = "scripts",
     tests_root: str = "tests",
     cache_path: Path = ARCHITECTURE_AST_CACHE_REL_PATH,

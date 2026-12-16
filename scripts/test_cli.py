@@ -92,10 +92,10 @@ def main():
     # Build the execution commands
     if use_uv:
         sandbox_cmd = ["uv", "run", "python", "sandbox_cli.py", "--help"]
-        main_cmd = ["uv", "run", "python", "app/main.py", "--help"]
+        main_cmd = ["uv", "run", "python", "smart_autosorter/main.py", "--help"]
     else:
         sandbox_cmd = [python_bin, "sandbox_cli.py", "--help"]
-        main_cmd = [python_bin, "app/main.py", "--help"]
+        main_cmd = [python_bin, "smart_autosorter/main.py", "--help"]
 
     # sandbox_cli.py arguments documented in admin_guide.md
     sandbox_expected = [
@@ -109,7 +109,7 @@ def main():
     if not run_command(sandbox_cmd, sandbox_expected):
         success = False
 
-    # app/main.py demo flag mentioned in contributor.md
+    # smart_autosorter/main.py demo flag mentioned in contributor.md
     main_expected = [
         "--demo",
         "Run interactive CLI demo mode",

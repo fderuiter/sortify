@@ -15,7 +15,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 DOCS_INPUT_PATTERN = re.compile(
-    r"^((docs|app|scripts)/|mkdocs\.yml$|[^/]+\.[mM][dD]$"
+    r"^((docs|smart_autosorter|scripts)/|mkdocs\.yml$|[^/]+\.[mM][dD]$"
     r"|sandbox_cli\.py$|network_rules\.json$|pyproject\.toml$|uv\.lock$"
     r"|\.github/workflows/(ci|docs)\.yml$"
     r"|\.github/actions/setup-python-uv/)"

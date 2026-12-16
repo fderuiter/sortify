@@ -7,13 +7,13 @@ from unittest import mock
 import pytest
 from textual.widgets import Button, Checkbox, DataTable, Input, Label, Select, Static
 
-from app.config import AppSettings
-from app.core.db import Database
-from app.core.db_conn import clear_connection_cache
-from app.core.db_worker import DBWorker
-from app.core.quarantine_interceptor import QuarantineInterceptorService
-from app.ui.modals.quarantine import QuarantineDismissConfirmModal
-from app.ui.tui import AutoSorterTUI, QuarantineVaultModal
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_conn import clear_connection_cache
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.quarantine_interceptor import QuarantineInterceptorService
+from smart_autosorter.ui.modals.quarantine import QuarantineDismissConfirmModal
+from smart_autosorter.ui.tui import AutoSorterTUI, QuarantineVaultModal
 
 pytestmark = pytest.mark.xdist_group(name="tui_recovery_quarantine")
 
@@ -182,7 +182,7 @@ def test_quarantine_vault_release_button_opens_directory_picker(
     staged_quarantine_item, tmp_path
 ):
     """Pressing Release opens the folder picker and releases into the chosen folder."""
-    from app.ui.tui import DirectorySelectModal
+    from smart_autosorter.ui.tui import DirectorySelectModal
 
     staged, db, base_dir = staged_quarantine_item
     job_id = staged["job_id"]
@@ -1007,7 +1007,7 @@ def test_quarantine_vault_modal_uncaught_batch_exception_reports_visible_alert(
                 "process_quarantine_batch",
                 side_effect=RuntimeError("permission denied [red]EACCES[1]"),
             ),
-            mock.patch("app.ui.notifications.notify") as mock_notify,
+            mock.patch("smart_autosorter.ui.notifications.notify") as mock_notify,
         ):
             async with app.run_test(size=(120, 35)) as pilot:
                 await app.push_screen(modal)
@@ -1062,7 +1062,7 @@ def test_quarantine_vault_release_real_directory_modal_with_base_dir(
     staged_quarantine_item, tmp_path
 ):
     """Pressing Release with a non-empty base_dir opens single-select DirectorySelectModal and releases into the chosen destination."""
-    from app.ui.modals.edit import DirectorySelectModal
+    from smart_autosorter.ui.modals.edit import DirectorySelectModal
 
     staged, db, base_dir = staged_quarantine_item
     job_id = str(staged["job_id"])

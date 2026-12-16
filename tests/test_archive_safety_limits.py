@@ -8,9 +8,9 @@ import zipfile
 
 import pytest
 
-from app.core.exceptions import ArchiveSafetyError
-from app.core.forensic_scanner import ForensicScanner
-from app.core.quarantine_interceptor import QuarantineInterceptorService
+from smart_autosorter.core.exceptions import ArchiveSafetyError
+from smart_autosorter.core.forensic_scanner import ForensicScanner
+from smart_autosorter.core.quarantine_interceptor import QuarantineInterceptorService
 
 pytestmark = pytest.mark.cross_platform
 
@@ -149,8 +149,8 @@ def test_unpack_valid_archive_within_limits_succeeds_and_maintains_hashes(tmp_pa
 
 def test_quarantine_interceptor_captures_archive_safety_error(tmp_path):
     """Verify QuarantineInterceptorService captures ArchiveSafetyError and records descriptive job status."""
-    from app.core.db import Database
-    from app.core.db_worker import DBWorker
+    from smart_autosorter.core.db import Database
+    from smart_autosorter.core.db_worker import DBWorker
 
     db_worker = DBWorker()
     try:
@@ -179,6 +179,6 @@ def test_quarantine_interceptor_captures_archive_safety_error(tmp_path):
         assert "Archive safety violation" in str(record.error_message)
     finally:
         db_worker.stop()
-        from app.core.db_conn import clear_connection_cache
+        from smart_autosorter.core.db_conn import clear_connection_cache
 
         clear_connection_cache()

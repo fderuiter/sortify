@@ -1,7 +1,7 @@
 import json
 from unittest.mock import patch
 
-from app.config import AppSettings
+from smart_autosorter.config import AppSettings
 
 
 def test_revalidate_unlocks_auto_save_and_persists(tmp_path):
@@ -39,7 +39,10 @@ def test_revalidate_returns_false_if_errors_remain(tmp_path):
     settings._validation_errors = [{"field": "MAX_WORKERS", "message": "invalid"}]
     settings._has_validation_errors = True
 
-    with patch("app.config.Settings", side_effect=ValueError("Invalid worker count")):
+    with patch(
+        "smart_autosorter.config.Settings",
+        side_effect=ValueError("Invalid worker count"),
+    ):
         res = settings.revalidate()
         assert res is False
         assert settings._has_validation_errors is True

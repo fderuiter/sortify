@@ -1,7 +1,9 @@
 """Tests for StudyDisambiguator: multi-study discovery and investigator co-occurrence network resolution."""
 
-from app.core.forensic_scanner import DiscoveredDocument
-from app.plugins.clinical_compliance.study_disambiguator import StudyDisambiguator
+from smart_autosorter.core.forensic_scanner import DiscoveredDocument
+from smart_autosorter.plugins.clinical_compliance.study_disambiguator import (
+    StudyDisambiguator,
+)
 
 
 def test_discover_multi_studies():
@@ -175,7 +177,9 @@ def test_single_study_unassigned_fallback():
 
 def test_discover_and_partition_studies_does_not_repeat_regex_in_pass2(mocker):
     """Verify Pass 1 protocol and investigator extractions are cached and reused in Pass 2."""
-    from app.plugins.clinical_compliance.clinical_renamer import ClinicalRenamer
+    from smart_autosorter.plugins.clinical_compliance.clinical_renamer import (
+        ClinicalRenamer,
+    )
 
     proto_spy = mocker.spy(ClinicalRenamer, "extract_protocol_id")
     pi_spy = mocker.spy(ClinicalRenamer, "extract_investigator_name")

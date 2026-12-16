@@ -4,7 +4,7 @@ status: accepted (2026-10-19)
 
 # A move never destroys bytes it has not verified exist elsewhere
 
-Every file mutation a sort makes goes through `app/core/resilient_file_ops.py`, and each one obeys a single rule: Sortify deletes or replaces a file only after it has proved that the same bytes are durable somewhere the ledger knows about. Concretely:
+Every file mutation a sort makes goes through `smart_autosorter/core/resilient_file_ops.py`, and each one obeys a single rule: Sortify deletes or replaces a file only after it has proved that the same bytes are durable somewhere the ledger knows about. Concretely:
 
 1. **No-replace publish.** A file or folder reaches its target path through a rename that fails atomically if the target exists: `renameat2(RENAME_NOREPLACE)` on Linux and `renamex_np(RENAME_EXCL)` on macOS, and `os.rename` on Windows, which never replaces. Where the filesystem lacks the native call, files fall back to `os.link(src, dst)` then `os.unlink(src)`, and folders to an exclusive `mkdir` reservation. Only filesystems with neither (`EPERM`/`ENOTSUP`/`EMLINK` from `link`, as on FAT/exFAT) fall back to check-then-rename under a process-wide lock. The copy fallback runs only on `EXDEV`, never on any `OSError`.
 2. **Verified cross-volume copy.** Copy to a staging file in the target folder, `fsync` the file and its folder, compare a content hash with the source, publish the stage with the same no-replace primitive, and only then remove the source.
@@ -22,7 +22,7 @@ Points 1, 2 and the wait in point 4 are in #757 and the stacked mover fixes. Sti
 
 - **Keep check-then-rename and narrow the window.** Rejected: no amount of re-checking closes a TOCTOU race; only an operation that fails atomically does.
 - **`link` + `unlink` only.** Standard library and no foreign calls, but it does not cover folders or symlinks, which the mover does move (junctions and links), it leaves the file with two names for a moment, and it fails outright on FAT/exFAT, which are common on USB drives. We kept it as the first fallback rather than the primary path.
-- **Drop the `overwrite` policy.** Simplest and safest, and `CONTEXT.md` already lists only `skip` and `rename`. Rejected for now because `app/config.py` accepts `overwrite` and users may rely on it; displacing to a backup keeps it while making it undoable.
+- **Drop the `overwrite` policy.** Simplest and safest, and `CONTEXT.md` already lists only `skip` and `rename`. Rejected for now because `smart_autosorter/config.py` accepts `overwrite` and users may rely on it; displacing to a backup keeps it while making it undoable.
 - **Size check plus `fsync`, no hash.** Cheaper, but a truncated or corrupted copy of the same size passes. Hashing only runs on the cross-volume path, which is already I/O-bound by the copy.
 
 ## Consequences

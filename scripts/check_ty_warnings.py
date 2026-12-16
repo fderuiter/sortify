@@ -6,7 +6,7 @@ default and validates all configured source roots (``app``, ``scripts``,
 
 - Any unbaselined error-level diagnostic on any platform fails immediately.
 - Warning ceilings and baseline entries are forbidden outside ``tests/``
-  (including ``app/``, ``scripts/``, ``.agents/``, and ``sandbox_cli.py``).
+  (including ``smart_autosorter/``, ``scripts/``, ``.agents/``, and ``sandbox_cli.py``).
 - ``tests/ty_baseline.json`` enforces per-``(file, rule)`` upper-bound ceilings
   across platforms without column-span fragility, while
   ``[tool.sortify.ty-warning-ceilings]`` enforces per-file warning ceilings.
@@ -19,7 +19,7 @@ default and validates all configured source roots (``app``, ``scripts``,
 - Scoped runs expand changed Python modules to transitive AST reverse-dependent
   callers (including deferred function-local imports) and escalate to a
   full-repository check when touching ``tests/conftest.py``,
-  ``app/ui/protocols.py``, configuration triggers, or over half of tracked
+  ``smart_autosorter/ui/protocols.py``, configuration triggers, or over half of tracked
   Python files. ``--from-pre-commit`` also inspects staged deletions and skips
   non-Python commits.
 
@@ -46,18 +46,18 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PLATFORMS: tuple[str, ...] = ("linux", "darwin", "win32")
 WARNING_SEVERITIES = frozenset({"minor", "info"})
-FORBIDDEN_PREFIXES: tuple[str, ...] = ("app/", "scripts/", ".agents/")
-FORBIDDEN_ROOTS = frozenset({"app", "scripts", ".agents", "sandbox_cli.py"})
+FORBIDDEN_PREFIXES: tuple[str, ...] = ("smart_autosorter/", "scripts/", ".agents/")
+FORBIDDEN_ROOTS = frozenset(
+    {"smart_autosorter", "scripts", ".agents", "sandbox_cli.py"}
+)
 DEFAULT_CHECK_PATHS: tuple[str, ...] = (
-    "app",
+    "smart_autosorter",
     "scripts",
     "tests",
     ".agents",
     "sandbox_cli.py",
 )
-TY_INCLUDE_OVERRIDE = (
-    'src.include = ["app", "scripts", "tests", ".agents", "sandbox_cli.py"]'
-)
+TY_INCLUDE_OVERRIDE = 'src.include = ["smart_autosorter", "scripts", "tests", ".agents", "sandbox_cli.py"]'
 DEFAULT_BASELINE_REL_PATH = Path("tests/ty_baseline.json")
 CONFIG_TRIGGER_PATHS = frozenset(
     {
@@ -70,7 +70,7 @@ CONFIG_TRIGGER_PATHS = frozenset(
 FULL_REPO_TRIGGER_PATHS = frozenset(
     {
         "tests/conftest.py",
-        "app/ui/protocols.py",
+        "smart_autosorter/ui/protocols.py",
     }
 )
 _SKIPPED_WALK_DIRS = frozenset({"__pycache__", ".git", ".venv", ".pytest_cache"})
@@ -156,7 +156,7 @@ def check_baseline(pyproject: Path, repo_root: Path | None = None) -> list[str]:
         norm_file = _normalize_path(str(raw_file), root)
         if _is_forbidden_baseline_path(norm_file):
             failures.append(
-                f"{norm_file}: baseline entries are forbidden for app/, scripts/, "
+                f"{norm_file}: baseline entries are forbidden for smart_autosorter/, scripts/, "
                 f".agents/, and sandbox_cli.py (found in {rel_baseline})"
             )
             continue
@@ -288,7 +288,7 @@ def check(
         if _is_forbidden_source_path(module):
             forbidden_ceiling_modules.add(module)
             failures.append(
-                f"{module}: warning ceilings are forbidden for app/, scripts/, "
+                f"{module}: warning ceilings are forbidden for smart_autosorter/, scripts/, "
                 ".agents/, and sandbox_cli.py in [tool.sortify.ty-warning-ceilings]"
             )
 
@@ -297,7 +297,7 @@ def check(
         if _is_forbidden_baseline_path(module):
             forbidden_baseline_modules.add(module)
             failures.append(
-                f"{module}: baseline entries are forbidden for app/, scripts/, "
+                f"{module}: baseline entries are forbidden for smart_autosorter/, scripts/, "
                 ".agents/, and sandbox_cli.py (found in tests/ty_baseline.json)"
             )
 
@@ -902,7 +902,7 @@ def _is_relevant_deleted_path(norm_path: str, trigger_paths: set[str]) -> bool:
     if not norm_path.endswith((".py", ".pyi")):
         return False
     return norm_path == "sandbox_cli.py" or norm_path.startswith(
-        ("app/", "scripts/", "tests/", ".agents/")
+        ("smart_autosorter/", "scripts/", "tests/", ".agents/")
     )
 
 

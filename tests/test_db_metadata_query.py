@@ -7,11 +7,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.config import AppSettings
-from app.core.analyzer import SortingPlan
-from app.core.db import Database, DBWorker
-from app.core.extractor import get_file_hash
-from app.core.metadata import MetadataPass
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.analyzer import SortingPlan
+from smart_autosorter.core.db import Database, DBWorker
+from smart_autosorter.core.extractor import get_file_hash
+from smart_autosorter.core.metadata import MetadataPass
 
 
 def _make_db(
@@ -113,7 +113,7 @@ def test_get_all_document_metadata_serves_warm_single_root_cache(
         assert db._cached_documents is not None
 
         with (
-            patch("app.core.db.get_db_connection") as mock_conn,
+            patch("smart_autosorter.core.db.get_db_connection") as mock_conn,
             patch.object(
                 db.crypto, "decrypt_text", wraps=db.crypto.decrypt_text
             ) as spy_decrypt,
@@ -322,7 +322,7 @@ def test_scan_worker_lock_lookup_zero_decryption_and_parity(
     tmp_path: Path, multi_root: bool
 ) -> None:
     """SortPipelineMixin.run_scan_worker populates locked_files with zero decrypt_text calls."""
-    from app.ui.tui import AutoSorterTUI
+    from smart_autosorter.ui.tui import AutoSorterTUI
 
     db, worker = _make_db(tmp_path)
     root1 = tmp_path / "ws1"
@@ -434,11 +434,22 @@ def test_scan_worker_lock_lookup_zero_decryption_and_parity(
             patch.object(
                 db.crypto, "decrypt_text", wraps=db.crypto.decrypt_text
             ) as spy_decrypt,
-            patch("app.core.session.AppSession", return_value=mock_session),
-            patch("app.core.scanner.get_files_from_sources", return_value=scanned),
-            patch("app.core.scanner.get_files_recursively", return_value=scanned),
-            patch("app.core.metadata.MetadataPass.run", return_value=[]),
-            patch("app.core.extractor.build_corpus_generator", return_value=iter([])),
+            patch(
+                "smart_autosorter.core.session.AppSession", return_value=mock_session
+            ),
+            patch(
+                "smart_autosorter.core.scanner.get_files_from_sources",
+                return_value=scanned,
+            ),
+            patch(
+                "smart_autosorter.core.scanner.get_files_recursively",
+                return_value=scanned,
+            ),
+            patch("smart_autosorter.core.metadata.MetadataPass.run", return_value=[]),
+            patch(
+                "smart_autosorter.core.extractor.build_corpus_generator",
+                return_value=iter([]),
+            ),
             patch.object(
                 app,
                 "call_from_thread",
@@ -459,7 +470,7 @@ def test_scan_worker_lock_lookup_zero_decryption_and_parity(
 
 def test_scan_worker_lock_lookup_legacy_db_fallback(tmp_path: Path) -> None:
     """SortPipelineMixin.run_scan_worker falls back to get_all_documents when get_all_document_metadata is absent."""
-    from app.ui.tui import AutoSorterTUI
+    from smart_autosorter.ui.tui import AutoSorterTUI
 
     root1 = tmp_path / "legacy_ws"
     root1.mkdir()
@@ -505,17 +516,20 @@ def test_scan_worker_lock_lookup_legacy_db_fallback(tmp_path: Path) -> None:
     mock_session.generate_sorting_plan.return_value = SortingPlan(plan=plan_dict)
 
     with (
-        patch("app.core.session.AppSession", return_value=mock_session),
+        patch("smart_autosorter.core.session.AppSession", return_value=mock_session),
         patch(
-            "app.core.scanner.get_files_from_sources",
+            "smart_autosorter.core.scanner.get_files_from_sources",
             return_value=["locked.txt", "rejected.txt"],
         ),
         patch(
-            "app.core.scanner.get_files_recursively",
+            "smart_autosorter.core.scanner.get_files_recursively",
             return_value=["locked.txt", "rejected.txt"],
         ),
-        patch("app.core.metadata.MetadataPass.run", return_value=[]),
-        patch("app.core.extractor.build_corpus_generator", return_value=iter([])),
+        patch("smart_autosorter.core.metadata.MetadataPass.run", return_value=[]),
+        patch(
+            "smart_autosorter.core.extractor.build_corpus_generator",
+            return_value=iter([]),
+        ),
         patch.object(
             app,
             "call_from_thread",

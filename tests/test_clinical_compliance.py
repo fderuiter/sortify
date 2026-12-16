@@ -6,13 +6,13 @@ import tempfile
 
 import pytest
 
-from app.plugins.clinical_compliance.clinical_compliance import (
+from smart_autosorter.plugins.clinical_compliance.clinical_compliance import (
     ClinicalComplianceEngine,
     ClinicalComplianceResult,
     FoundEssentialDocument,
     MissingEssentialDocument,
 )
-from app.plugins.clinical_compliance.cro_multi_study_pipeline import (
+from smart_autosorter.plugins.clinical_compliance.cro_multi_study_pipeline import (
     MasterPipelineResult,
     StudyIngestSummary,
 )

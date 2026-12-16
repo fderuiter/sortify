@@ -2,8 +2,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from app.core.db import Database
-from app.core.extractor import (
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.extractor import (
     build_corpus_generator,
     extract_file_text,
     get_file_hash,
@@ -13,7 +13,7 @@ from app.core.extractor import (
 
 @pytest.fixture
 def mock_txt_file(mocker):
-    mocker.patch("app.core.extractor.os.path.isfile", return_value=True)
+    mocker.patch("smart_autosorter.core.extractor.os.path.isfile", return_value=True)
     return mocker.patch(
         "builtins.open", mocker.mock_open(read_data="Sample text content.")
     )
@@ -39,7 +39,7 @@ def test_extract_docx(mocker):
 def test_extract_csv(mocker):
     mocker.patch("builtins.open", mocker.mock_open(read_data="col1,col2\nval1,val2"))
     mocker.patch(
-        "app.core.extractor_strategies.csv.reader",
+        "smart_autosorter.core.extractor_strategies.csv.reader",
         return_value=[["col1", "col2"], ["val1", "val2"]],
     )
 
@@ -58,7 +58,9 @@ def test_extract_excel(mocker):
 
 def test_extract_pdf(mocker):
     mocker.patch("builtins.open", mocker.mock_open())
-    mock_pdf = mocker.patch("app.core.extractor_strategies.pypdf.PdfReader")
+    mock_pdf = mocker.patch(
+        "smart_autosorter.core.extractor_strategies.pypdf.PdfReader"
+    )
     mock_instance = mock_pdf.return_value
     mock_page = MagicMock()
     mock_page.extract_text.return_value = "PDF text"
@@ -74,10 +76,12 @@ def test_extract_unsupported(mocker):
 
 
 def test_process_item_worker_file(mocker, session_db: Database):
-    mocker.patch("app.core.extractor.os.path.isfile", return_value=True)
-    mocker.patch("app.core.extractor.get_file_hash", return_value="hash1")
+    mocker.patch("smart_autosorter.core.extractor.os.path.isfile", return_value=True)
+    mocker.patch("smart_autosorter.core.extractor.get_file_hash", return_value="hash1")
     mocker.patch.object(session_db, "get_document", return_value=None)
-    mocker.patch("app.core.extractor.extract_file_text", return_value="worker text")
+    mocker.patch(
+        "smart_autosorter.core.extractor.extract_file_text", return_value="worker text"
+    )
 
     mock_callback = MagicMock()
     item, text, fhash = process_item_worker(
@@ -91,8 +95,8 @@ def test_process_item_worker_file(mocker, session_db: Database):
 
 
 def test_process_item_worker_dir(mocker, session_db: Database):
-    mocker.patch("app.core.extractor.os.path.isfile", return_value=False)
-    mocker.patch("app.core.extractor.os.path.isdir", return_value=True)
+    mocker.patch("smart_autosorter.core.extractor.os.path.isfile", return_value=False)
+    mocker.patch("smart_autosorter.core.extractor.os.path.isdir", return_value=True)
 
     mock_callback = MagicMock()
     item, text, fhash = process_item_worker(
@@ -107,9 +111,10 @@ def test_process_item_worker_dir(mocker, session_db: Database):
 
 def test_process_item_worker_exception(mocker, session_db: Database):
     mocker.patch(
-        "app.core.extractor.os.path.isfile", side_effect=Exception("Test error")
+        "smart_autosorter.core.extractor.os.path.isfile",
+        side_effect=Exception("Test error"),
     )
-    mock_logger = mocker.patch("app.core.extractor.logging.error")
+    mock_logger = mocker.patch("smart_autosorter.core.extractor.logging.error")
 
     mock_callback = MagicMock()
     item, text, fhash = process_item_worker(
@@ -125,7 +130,7 @@ def test_process_item_worker_exception(mocker, session_db: Database):
 
 def test_build_corpus_generator(mocker, session_db: Database):
     mocker.patch(
-        "app.core.extractor.process_item_worker",
+        "smart_autosorter.core.extractor.process_item_worker",
         side_effect=[
             ("file1.txt", "text1", "h1"),
             ("file2.txt", "text2", "h2"),
@@ -202,7 +207,7 @@ def test_extract_whitespace_only_file(tmp_path):
 def test_build_corpus_generator_yields_cached_items(mocker):
     """Verify build_corpus_generator yields non-empty chunks containing cached documents."""
     mocker.patch(
-        "app.core.extractor.process_item_worker",
+        "smart_autosorter.core.extractor.process_item_worker",
         return_value=("cached.txt", "cached.txt cached content", "h_cached"),
     )
     mock_db = MagicMock()

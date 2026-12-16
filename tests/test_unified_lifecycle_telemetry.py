@@ -5,17 +5,25 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from app.core.daemon import ContinuousWatchdogDaemon, DaemonState, InvalidStateError
-from app.core.downloader import DownloadManager, DownloadState
-from app.core.history import SessionStateMachine
-from app.core.lifecycle import (
+from smart_autosorter.core.daemon import (
+    ContinuousWatchdogDaemon,
+    DaemonState,
+    InvalidStateError,
+)
+from smart_autosorter.core.downloader import DownloadManager, DownloadState
+from smart_autosorter.core.history import SessionStateMachine
+from smart_autosorter.core.lifecycle import (
     LifecycleTelemetryMixin,
     sanitize_telemetry_payload,
 )
-from app.core.mover import AsyncMoveEngine, InvalidMoveStateError, MoveEngineState
-from app.core.moves import MoveLedger
-from app.core.pipeline import SortPipeline
-from app.plugins.clinical_compliance.cro_multi_study_pipeline import (
+from smart_autosorter.core.mover import (
+    AsyncMoveEngine,
+    InvalidMoveStateError,
+    MoveEngineState,
+)
+from smart_autosorter.core.moves import MoveLedger
+from smart_autosorter.core.pipeline import SortPipeline
+from smart_autosorter.plugins.clinical_compliance.cro_multi_study_pipeline import (
     CROMultiStudyPipeline,
     CROPipelineState,
 )

@@ -7,7 +7,7 @@ description: Run, start, launch, drive, screenshot or smoke-test Sortify (Smart 
 
 Sortify is a Python 3.12 file organizer with two user surfaces: the
 `smart-autosorter` CLI (headless `sort`/`scan`/`undo`) and a Textual TUI
-(`app/ui/tui.py`). The agent path for the TUI is
+(`smart_autosorter/ui/tui.py`). The agent path for the TUI is
 `.agents/skills/run-sortify/driver.py`: it boots `AutoSorterTUI` under
 Textual's Pilot (no TTY), in a throwaway app dir + `HOME`, against a
 generated 8-file corpus, and takes key presses / screenshots / tree dumps
@@ -131,7 +131,7 @@ uv run pytest tests/test_visual_snapshots.py   # TUI SVG snapshots (slow marker)
 - Ctrl+S runs `MetadataPass` first; files it routes by rule (keywords,
   extensions) skip text extraction, and the rest go through
   `build_corpus_generator` + `partial_fit` (`run_scan_worker` in
-  `app/ui/tui.py`), the same as CLI `sort`.
+  `smart_autosorter/ui/tui.py`), the same as CLI `sort`.
 - **Never redirect stderr of the real TUI** (`2>file`): Textual draws to
   stderr, so the whole UI goes into the file and tmux shows raw escapes.
 - **State leaks across runs.** Sessions live under `AUTOSORTER_APP_DIR`

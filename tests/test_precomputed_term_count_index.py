@@ -9,9 +9,9 @@ import numpy as np
 import pytest
 from sklearn.feature_extraction.text import TfidfVectorizer
 
-from app.core import analyzer_strategies, text_utils
-from app.core.analyzer import SortingPlan
-from app.core.analyzer_strategies import (
+from smart_autosorter.core import analyzer_strategies, text_utils
+from smart_autosorter.core.analyzer import SortingPlan
+from smart_autosorter.core.analyzer_strategies import (
     GenerativeNamingStrategy,
     RecursiveKMeansStrategy,
     _DocumentTermCountIndex,
@@ -97,7 +97,7 @@ def test_multilevel_clustering_sanitizes_once_per_doc_and_avoids_tfidf_refits(
             autospec=True,
         ) as spy_sklearn_fit,
         patch(
-            "app.core.analyzer_strategies._numpy_tfidf_fit_transform",
+            "smart_autosorter.core.analyzer_strategies._numpy_tfidf_fit_transform",
             wraps=_numpy_tfidf_fit_transform,
         ) as spy_numpy_fit,
     ):
@@ -183,7 +183,7 @@ def test_worker_entrypoint_sanitizes_once_and_clears_buffers(
             autospec=True,
         ) as spy_sklearn_fit,
         patch(
-            "app.core.analyzer_strategies._numpy_tfidf_fit_transform",
+            "smart_autosorter.core.analyzer_strategies._numpy_tfidf_fit_transform",
             wraps=_numpy_tfidf_fit_transform,
         ) as spy_numpy_fit,
     ):

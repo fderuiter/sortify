@@ -12,10 +12,17 @@ from pathlib import Path
 import pytest
 from textual.widgets import DataTable, Input, Static
 
-from app.config import AppSettings, Settings
-from app.core.policy_engine import compute_active_rule_masking, is_masked_by
-from app.ui.modals.rules import ActiveRuleManagerModal, RuleEditModal, RuleImportModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.config import AppSettings, Settings
+from smart_autosorter.core.policy_engine import (
+    compute_active_rule_masking,
+    is_masked_by,
+)
+from smart_autosorter.ui.modals.rules import (
+    ActiveRuleManagerModal,
+    RuleEditModal,
+    RuleImportModal,
+)
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 
 def _run_cli(args: list[str]) -> tuple[int, str, str]:
@@ -23,7 +30,7 @@ def _run_cli(args: list[str]) -> tuple[int, str, str]:
     env = dict(os.environ)
     env["PYTHON_KEYRING_BACKEND"] = "keyring.backends.fail.Keyring"
     proc = subprocess.run(
-        [sys.executable, "-m", "app.main", *args],
+        [sys.executable, "-m", "smart_autosorter.main", *args],
         capture_output=True,
         text=True,
         env=env,
@@ -552,7 +559,7 @@ def test_compute_active_rule_masking_details_single_pass_and_shadows_order(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Single-pass masking matches compute_active_rule_masking, preserves shadows order, and avoids a second sweep."""
-    import app.core.policy_engine as pe
+    import smart_autosorter.core.policy_engine as pe
 
     settings = AppSettings(filepath=str(tmp_path / "settings.json"))
     settings.AI_CONSENT_GRANTED = False

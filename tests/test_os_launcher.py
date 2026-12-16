@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from app.core.os_launcher import (
+from smart_autosorter.core.os_launcher import (
     LaunchResult,
     open_path_externally,
     reveal_path_in_file_manager,
@@ -125,7 +125,7 @@ def test_reveal_windows_constructs_explorer_select_command(
     calls: list[tuple[list[str], dict[str, Any]]] = []
     fake_startupinfo = object()
     monkeypatch.setattr(
-        "app.core.os_launcher.get_subprocess_startupinfo",
+        "smart_autosorter.core.os_launcher.get_subprocess_startupinfo",
         lambda: fake_startupinfo,
     )
 

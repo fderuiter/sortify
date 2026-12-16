@@ -5,9 +5,9 @@ from unittest import mock
 
 import pytest
 
-from app.config import AppSettings
-from app.core.metadata import MetadataPass
-from app.core.session import AppSession
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.metadata import MetadataPass
+from smart_autosorter.core.session import AppSession
 
 
 @pytest.fixture
@@ -162,7 +162,7 @@ def test_ocr_bypassing_for_fast_path_moved_files(temp_environment):
 
     # Refresh scanned directory state & invalidate cache
     session.db.invalidate_cache()
-    from app.core.scanner import get_files_recursively
+    from smart_autosorter.core.scanner import get_files_recursively
 
     refreshed_files = get_files_recursively(temp_environment["base_dir"])
 
@@ -246,7 +246,7 @@ def test_independent_rollback_safety(temp_environment):
 
     # Simulate a disk failure in the per-item move routine during Phase 2.
     with mock.patch(
-        "app.core.mover._process_move_item",
+        "smart_autosorter.core.mover._process_move_item",
         side_effect=OSError("Disk failure during AI phase moves"),
     ):
         with pytest.raises(OSError):

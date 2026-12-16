@@ -5,13 +5,19 @@ from unittest.mock import MagicMock
 
 import keyring
 
-from app.core.analyzer_strategies import ClusteringRegistry, clustering_registry
-from app.core.link_manager import LinkManager
-from app.core.plugin_registry import PluginRegistry
-from app.core.security_advisory import SecurityAdvisoryClient, SecurityAdvisoryResult
-from app.core.worker_pool import AudioConcurrencyGuard
-from app.ui.mixins.tree_view import TreeViewMixin
-from app.ui.notifications import NotificationManager, NotificationMode
+from smart_autosorter.core.analyzer_strategies import (
+    ClusteringRegistry,
+    clustering_registry,
+)
+from smart_autosorter.core.link_manager import LinkManager
+from smart_autosorter.core.plugin_registry import PluginRegistry
+from smart_autosorter.core.security_advisory import (
+    SecurityAdvisoryClient,
+    SecurityAdvisoryResult,
+)
+from smart_autosorter.core.worker_pool import AudioConcurrencyGuard
+from smart_autosorter.ui.mixins.tree_view import TreeViewMixin
+from smart_autosorter.ui.notifications import NotificationManager, NotificationMode
 
 
 def test_memory_keyring_clear_removes_passwords() -> None:

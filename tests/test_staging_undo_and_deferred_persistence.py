@@ -9,23 +9,23 @@ from typing import Any
 import pytest
 from textual.widgets import Input, OptionList, Static, Tree
 
-from app.config import AppSettings
-from app.core.session import AppSession
-from app.ui.modals.command_palette import DEFAULT_COMMAND_CATALOG
-from app.ui.modals.edit import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.session import AppSession
+from smart_autosorter.ui.modals.command_palette import DEFAULT_COMMAND_CATALOG
+from smart_autosorter.ui.modals.edit import (
     FilteredExecutionConfirmModal,
     RenameModal,
     UnsavedWorkspaceSwitchModal,
 )
-from app.ui.modals.session import RollbackConfirmModal
-from app.ui.staging_history import (
+from smart_autosorter.ui.modals.session import RollbackConfirmModal
+from smart_autosorter.ui.staging_history import (
     DEFAULT_MAX_STAGING_HISTORY,
     PendingPersistenceQueue,
     StagingHistoryManager,
     StagingSnapshot,
 )
-from app.ui.tui import AutoSorterTUI
-from app.ui.widgets.vim_tree import VimTree
+from smart_autosorter.ui.tui import AutoSorterTUI
+from smart_autosorter.ui.widgets.vim_tree import VimTree
 
 pytestmark = [
     pytest.mark.xdist_group(name="tui_modals_rules"),
@@ -748,7 +748,7 @@ def test_quit_warning_and_sample_corpus_clear_staging_history(
             sample_dir = tmp_path / "sample_ws"
             sample_dir.mkdir()
             monkeypatch.setattr(
-                "app.core.sample_corpus.generate_sample_corpus",
+                "smart_autosorter.core.sample_corpus.generate_sample_corpus",
                 lambda *_a, **_kw: str(sample_dir),
             )
             app.action_generate_sample_corpus()
@@ -1005,8 +1005,8 @@ def test_staging_shortcuts_redo_reset_footer_and_status_badge(tmp_path: Path) ->
 
 def test_cheat_sheet_lists_staging_undo_redo_and_reset(tmp_path: Path) -> None:
     """ShortcutCheatSheetModal lists undo_plan_edit, redo_plan_edit, and reset_plan_edits under Navigation & Tree Controls."""
-    from app.ui.command_registry import build_cheat_sheet_sections
-    from app.ui.modals.help import ShortcutCheatSheetModal
+    from smart_autosorter.ui.command_registry import build_cheat_sheet_sections
+    from smart_autosorter.ui.modals.help import ShortcutCheatSheetModal
 
     sections_by_title = dict(build_cheat_sheet_sections())
     nav_entries = sections_by_title["Navigation & Tree Controls"]
@@ -1146,7 +1146,7 @@ def test_unsaved_workspace_switch_modal_context_specific_copy(
             assert any("Cancelled quit" in m for m in quit_announcements)
 
             # 4. Profile switch modal copy
-            from app.ui.modals.profile import ProfileSwitcherModal
+            from smart_autosorter.ui.modals.profile import ProfileSwitcherModal
 
             other_profile = tmp_path / "work_profile.json"
             other_profile.write_text("{}", encoding="utf-8")

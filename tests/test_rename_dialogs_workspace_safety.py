@@ -6,12 +6,16 @@ from pathlib import Path
 import pytest
 from textual.widgets import Button, Input, Label, Static, Tree
 
-from app.config import AppSettings
-from app.core.file_renamer import FileRenamerEngine
-from app.core.pattern_formatter import PatternTokenFormatter
-from app.core.session import AppSession
-from app.ui.modals.edit import ReassignModal, RenameModal, resolve_workspace_subfolder
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.file_renamer import FileRenamerEngine
+from smart_autosorter.core.pattern_formatter import PatternTokenFormatter
+from smart_autosorter.core.session import AppSession
+from smart_autosorter.ui.modals.edit import (
+    ReassignModal,
+    RenameModal,
+    resolve_workspace_subfolder,
+)
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 
 def _set_mtime(path: Path, year: int, month: int, day: int) -> None:

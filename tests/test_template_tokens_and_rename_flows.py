@@ -12,18 +12,21 @@ from unittest.mock import MagicMock
 import pytest
 from textual.widgets import Button, Input, Label, Static, Switch, Tree
 
-from app.config import AppSettings, Settings
-from app.core import extractor as extractor_mod
-from app.core.file_renamer import FileRenamerEngine
-from app.core.mover import execute_moves
-from app.core.pattern_formatter import DEFAULT_TOKEN_FALLBACKS, PatternTokenFormatter
-from app.core.pipeline import SortPipeline
-from app.core.session import AppSession
-from app.core.verifier import VerificationEngine
-from app.ui.markup_utils import format_file_inspector_lines
-from app.ui.modals.edit import RenameModal
-from app.ui.modals.settings import SettingsModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.config import AppSettings, Settings
+from smart_autosorter.core import extractor as extractor_mod
+from smart_autosorter.core.file_renamer import FileRenamerEngine
+from smart_autosorter.core.mover import execute_moves
+from smart_autosorter.core.pattern_formatter import (
+    DEFAULT_TOKEN_FALLBACKS,
+    PatternTokenFormatter,
+)
+from smart_autosorter.core.pipeline import SortPipeline
+from smart_autosorter.core.session import AppSession
+from smart_autosorter.core.verifier import VerificationEngine
+from smart_autosorter.ui.markup_utils import format_file_inspector_lines
+from smart_autosorter.ui.modals.edit import RenameModal
+from smart_autosorter.ui.modals.settings import SettingsModal
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 pytestmark = [
     pytest.mark.xdist_group(name="tui_modals_rules"),

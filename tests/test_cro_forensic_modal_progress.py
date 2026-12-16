@@ -5,9 +5,9 @@ import time
 
 from textual.widgets import Button, Log, ProgressBar
 
-from app.config import AppSettings
-from app.plugins.clinical_compliance.tui_views import CROForensicModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.config import AppSettings
+from smart_autosorter.plugins.clinical_compliance.tui_views import CROForensicModal
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 
 def test_cro_forensic_modal_widgets_composition(tmp_path):
@@ -110,7 +110,7 @@ def test_cro_forensic_pipeline_respects_cancellation(tmp_path):
 
     modal._cancel_event.set()  # Pre-set cancellation flag
 
-    from app.plugins.clinical_compliance.cro_multi_study_pipeline import (
+    from smart_autosorter.plugins.clinical_compliance.cro_multi_study_pipeline import (
         CROMultiStudyPipeline,
     )
 
@@ -131,7 +131,7 @@ def test_cro_forensic_pipeline_respects_cancellation(tmp_path):
 
 def test_cro_forensic_modal_finish_ui_status_handling(tmp_path):
     """Verify modal renders distinct messages for COMPLETED, CANCELLED, and FAILED result statuses."""
-    from app.plugins.clinical_compliance.cro_multi_study_pipeline import (
+    from smart_autosorter.plugins.clinical_compliance.cro_multi_study_pipeline import (
         CROPipelineState,
         MasterPipelineResult,
     )

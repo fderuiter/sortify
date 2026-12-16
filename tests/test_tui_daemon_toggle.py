@@ -7,8 +7,8 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from textual.widgets import Static
 
-from app.config import AppSettings
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.config import AppSettings
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 pytestmark = [
     pytest.mark.xdist_group(name="tui_scan_daemon"),
@@ -62,10 +62,12 @@ def test_daemon_active_badge_when_daemon_running(temp_workspace):
         }
 
         with (
-            patch("app.core.ipc.read_pid_file", return_value=fake_pid_info),
-            patch("app.core.ipc.is_process_alive", return_value=True),
             patch(
-                "app.core.ipc.DaemonIPCClient.send_command",
+                "smart_autosorter.core.ipc.read_pid_file", return_value=fake_pid_info
+            ),
+            patch("smart_autosorter.core.ipc.is_process_alive", return_value=True),
+            patch(
+                "smart_autosorter.core.ipc.DaemonIPCClient.send_command",
                 new_callable=AsyncMock,
                 return_value=telemetry,
             ),
@@ -113,9 +115,14 @@ def test_daemon_toggle_hotkey_sends_pause_request(temp_workspace):
         mock_send_command = AsyncMock(side_effect=fake_send)
 
         with (
-            patch("app.core.ipc.read_pid_file", return_value=fake_pid_info),
-            patch("app.core.ipc.is_process_alive", return_value=True),
-            patch("app.core.ipc.DaemonIPCClient.send_command", mock_send_command),
+            patch(
+                "smart_autosorter.core.ipc.read_pid_file", return_value=fake_pid_info
+            ),
+            patch("smart_autosorter.core.ipc.is_process_alive", return_value=True),
+            patch(
+                "smart_autosorter.core.ipc.DaemonIPCClient.send_command",
+                mock_send_command,
+            ),
         ):
             async with app.run_test() as pilot:
                 app._daemon_state = "active"
@@ -171,9 +178,14 @@ def test_daemon_toggle_hotkey_sends_resume_request(temp_workspace):
         mock_send_command = AsyncMock(side_effect=fake_send)
 
         with (
-            patch("app.core.ipc.read_pid_file", return_value=fake_pid_info),
-            patch("app.core.ipc.is_process_alive", return_value=True),
-            patch("app.core.ipc.DaemonIPCClient.send_command", mock_send_command),
+            patch(
+                "smart_autosorter.core.ipc.read_pid_file", return_value=fake_pid_info
+            ),
+            patch("smart_autosorter.core.ipc.is_process_alive", return_value=True),
+            patch(
+                "smart_autosorter.core.ipc.DaemonIPCClient.send_command",
+                mock_send_command,
+            ),
         ):
             async with app.run_test() as pilot:
                 app._daemon_state = "paused"
@@ -212,10 +224,12 @@ def test_screen_reader_assertive_announcements_on_transitions(temp_workspace):
         telemetry_active = {"status": "running", "is_paused": False, "is_running": True}
 
         with (
-            patch("app.core.ipc.read_pid_file", return_value=fake_pid_info),
-            patch("app.core.ipc.is_process_alive", return_value=True),
             patch(
-                "app.core.ipc.DaemonIPCClient.send_command",
+                "smart_autosorter.core.ipc.read_pid_file", return_value=fake_pid_info
+            ),
+            patch("smart_autosorter.core.ipc.is_process_alive", return_value=True),
+            patch(
+                "smart_autosorter.core.ipc.DaemonIPCClient.send_command",
                 new_callable=AsyncMock,
                 side_effect=[telemetry_active, telemetry_paused],
             ),
@@ -296,7 +310,7 @@ def test_daemon_toggle_hotkey_idle_announces_no_daemon(temp_workspace):
             assert idle_announcements[-1]["priority"] == "assertive"
 
             # Pressing Ctrl+T opens DaemonWatchManagerModal
-            from app.ui.modals.daemon import DaemonWatchManagerModal
+            from smart_autosorter.ui.modals.daemon import DaemonWatchManagerModal
 
             await pilot.press("ctrl+t")
             await pilot.pause()
@@ -334,7 +348,7 @@ def test_scan_pipeline_aborts_when_daemon_is_moving(temp_workspace):
 
 def test_daemon_idle_poll_executes_zero_stat_calls(temp_workspace):
     """Background 1.0s daemon status polling and missing PID lookup execute zero stat/lexists/samefile calls."""
-    from app.core.ipc import read_pid_file
+    from smart_autosorter.core.ipc import read_pid_file
 
     async def _test():
         settings = AppSettings()
@@ -394,10 +408,13 @@ def test_daemon_poll_skips_overlap_and_resets_guard_on_cancel_and_error(temp_wor
             await pilot.pause(0.05)
 
             with (
-                patch("app.core.ipc.read_pid_file", return_value=fake_pid_info),
-                patch("app.core.ipc.is_process_alive", return_value=True),
                 patch(
-                    "app.core.ipc.DaemonIPCClient.send_command",
+                    "smart_autosorter.core.ipc.read_pid_file",
+                    return_value=fake_pid_info,
+                ),
+                patch("smart_autosorter.core.ipc.is_process_alive", return_value=True),
+                patch(
+                    "smart_autosorter.core.ipc.DaemonIPCClient.send_command",
                     autospec=True,
                     side_effect=blocked_send,
                 ),
@@ -471,10 +488,10 @@ def test_daemon_poll_parallelizes_folders_and_attaches_prefetched_pid_info(tmp_p
             return {"pid": 42424, "socket_path": f"/fake/{folder}.sock"}
 
         with (
-            patch("app.core.ipc.read_pid_file", side_effect=fake_read_pid),
-            patch("app.core.ipc.is_process_alive", return_value=True),
+            patch("smart_autosorter.core.ipc.read_pid_file", side_effect=fake_read_pid),
+            patch("smart_autosorter.core.ipc.is_process_alive", return_value=True),
             patch(
-                "app.core.ipc.DaemonIPCClient.send_command",
+                "smart_autosorter.core.ipc.DaemonIPCClient.send_command",
                 autospec=True,
                 side_effect=concurrent_send,
             ),

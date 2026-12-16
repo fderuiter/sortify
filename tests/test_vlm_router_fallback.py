@@ -2,12 +2,12 @@ from unittest.mock import MagicMock, call
 
 import pytest
 
-from app.config import AppSettings, Settings
-from app.core.extractor import (
+from smart_autosorter.config import AppSettings, Settings
+from smart_autosorter.core.extractor import (
     build_corpus_generator,
     extract_file_text,
 )
-from app.core.offline_loader import OfflineModelLoadError
+from smart_autosorter.core.offline_loader import OfflineModelLoadError
 
 pytestmark = [pytest.mark.slow, pytest.mark.ml]
 
@@ -62,7 +62,7 @@ def test_vlm_router_florence2_image_extraction(mocker):
     mock_registry = MagicMock()
     mock_registry.get_florence_processor.return_value = mock_florence_proc
     mocker.patch(
-        "app.core.shared_registry.SharedModelRegistry.get_instance",
+        "smart_autosorter.core.shared_registry.SharedModelRegistry.get_instance",
         return_value=mock_registry,
     )
 
@@ -77,7 +77,9 @@ def test_vlm_router_florence2_scanned_pdf_extraction(mocker):
 
     mocker.patch("builtins.open", mocker.mock_open())
 
-    mock_pdf = mocker.patch("app.core.extractor_strategies.pypdf.PdfReader")
+    mock_pdf = mocker.patch(
+        "smart_autosorter.core.extractor_strategies.pypdf.PdfReader"
+    )
     mock_instance = mock_pdf.return_value
     mock_page = MagicMock()
     mock_page.extract_text.return_value = ""  # Scanned PDF without text layer
@@ -103,7 +105,7 @@ def test_vlm_router_florence2_scanned_pdf_extraction(mocker):
     mock_registry = MagicMock()
     mock_registry.get_florence_processor.return_value = mock_florence_proc
     mocker.patch(
-        "app.core.shared_registry.SharedModelRegistry.get_instance",
+        "smart_autosorter.core.shared_registry.SharedModelRegistry.get_instance",
         return_value=mock_registry,
     )
 
@@ -135,7 +137,7 @@ def test_vlm_router_fallback_on_florence2_exception(mocker, caplog):
     mock_registry = MagicMock()
     mock_registry.get_florence_processor.return_value = mock_florence_proc
     mocker.patch(
-        "app.core.shared_registry.SharedModelRegistry.get_instance",
+        "smart_autosorter.core.shared_registry.SharedModelRegistry.get_instance",
         return_value=mock_registry,
     )
 
@@ -145,7 +147,8 @@ def test_vlm_router_fallback_on_florence2_exception(mocker, caplog):
         ([[0, 0], [10, 0], [10, 10], [0, 10]], "Fallback EasyOCR extracted text", 0.95)
     ]
     mocker.patch(
-        "app.core.extractor_strategies.get_ocr_reader", return_value=mock_reader
+        "smart_autosorter.core.extractor_strategies.get_ocr_reader",
+        return_value=mock_reader,
     )
 
     text = extract_file_text("damaged_scan.png", settings=mock_settings)
@@ -160,7 +163,7 @@ def test_vlm_router_fallback_on_florence2_exception(mocker, caplog):
 def test_vlm_router_memory_unloading_sync_generator(tmp_path, mocker):
     mock_registry = MagicMock()
     mocker.patch(
-        "app.core.shared_registry.SharedModelRegistry.get_instance",
+        "smart_autosorter.core.shared_registry.SharedModelRegistry.get_instance",
         return_value=mock_registry,
     )
 

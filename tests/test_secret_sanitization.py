@@ -1,10 +1,10 @@
 import time
 from unittest.mock import MagicMock, patch
 
-from app.core.analyzer_strategies import GenerativeNamingStrategy
-from app.core.policy_engine import PolicyEngine
-from app.core.quarantine_interceptor import scrub_pii_from_text
-from app.core.text_utils import (
+from smart_autosorter.core.analyzer_strategies import GenerativeNamingStrategy
+from smart_autosorter.core.policy_engine import PolicyEngine
+from smart_autosorter.core.quarantine_interceptor import scrub_pii_from_text
+from smart_autosorter.core.text_utils import (
     contains_secrets,
     sanitize_secret_patterns,
 )
@@ -146,7 +146,7 @@ def test_legitimate_vocabulary_preserved():
 
 def test_sanitize_name_removes_secrets_and_preserves_extensions():
     """Verify sanitize_name removes Stripe, GitHub, AWS, Mailgun, Bearer, JWT, and private key strings from input names while preserving valid file extensions."""
-    from app.core.path_utils import sanitize_name
+    from smart_autosorter.core.path_utils import sanitize_name
 
     test_cases = [
         ("Invoice_sk_live_51Nxabc123XYZ4567890abcdef_2026.pdf", "Invoice_2026.pdf"),
@@ -180,7 +180,7 @@ def test_sanitize_name_removes_secrets_and_preserves_extensions():
 
 def test_sanitize_folder_key_removes_secrets_from_path_segments():
     """Verify _sanitize_folder_key_with_base removes secret tokens from folder path segments and returns safe folder keys."""
-    from app.core.path_utils import _sanitize_folder_key_with_base
+    from smart_autosorter.core.path_utils import _sanitize_folder_key_with_base
 
     raw_key1 = "Folder/sk_live_51Nxabc123XYZ4567890abcdef/Documents"
     safe_key1, transformed1 = _sanitize_folder_key_with_base(raw_key1)
@@ -205,7 +205,7 @@ def test_sanitize_folder_key_removes_secrets_from_path_segments():
 
 def test_sanitize_plan_sanitizes_leaf_filenames_and_target_filenames():
     """Verify _sanitize_plan_with_base sanitizes leaf node filenames and target filename fields in sorting plans."""
-    from app.core.path_utils import _sanitize_plan_with_base
+    from smart_autosorter.core.path_utils import _sanitize_plan_with_base
 
     plan = {
         "sk_live_51Nxabc123XYZ4567890abcdef": {
@@ -231,7 +231,7 @@ def test_sanitize_plan_sanitizes_leaf_filenames_and_target_filenames():
 
 def test_verification_engine_plan_integrity_with_secrets():
     """Verify VerificationEngine.verify_plan_integrity succeeds on plans containing secret target filenames."""
-    from app.core.verifier import VerificationEngine
+    from smart_autosorter.core.verifier import VerificationEngine
 
     plan = {
         "Folder": {
@@ -267,7 +267,7 @@ def test_verification_engine_plan_integrity_with_secrets():
 
 def test_contextual_file_renamer_scrubs_secrets():
     """Verify ContextExtractor and FileRenamerEngine scrub secret tokens from document text and keywords."""
-    from app.core.file_renamer import ContextExtractor, FileRenamerEngine
+    from smart_autosorter.core.file_renamer import ContextExtractor, FileRenamerEngine
 
     text_with_secrets = "API key: sk_live_51Nxabc123XYZ4567890abcdef AWS: AKIAIOSFODNN7EXAMPLE Financial Quarter Report 2026"
     keywords = ContextExtractor.extract_keywords_tfidf(text_with_secrets)
@@ -287,7 +287,7 @@ def test_contextual_file_renamer_scrubs_secrets():
 
 def test_high_entropy_subtoken_preserves_surrounding_segments():
     """Verify delimiter-separated compound words scrub high-entropy sub-tokens without erasing surrounding words."""
-    from app.core.path_utils import sanitize_name
+    from smart_autosorter.core.path_utils import sanitize_name
 
     compound = "Project_a8F93b12C4d5E6f7A8b9C0d1e2f3a4b5_Notes"
     scrubbed = sanitize_secret_patterns(compound)
@@ -309,8 +309,8 @@ def test_high_entropy_subtoken_preserves_surrounding_segments():
 
 def test_macos_tmpdir_high_entropy_base_dir_preserved(tmp_path):
     """Verify macOS-style high-entropy TMPDIR segments in base_dir or existing directories are preserved."""
-    from app.core.path_utils import _sanitize_folder_key_with_base
-    from app.core.verifier import VerificationEngine
+    from smart_autosorter.core.path_utils import _sanitize_folder_key_with_base
+    from smart_autosorter.core.verifier import VerificationEngine
 
     # 1. Virtual macOS base_dir passed to VerificationEngine.verify_plan_integrity
     macos_base = "/private/var/folders/24/8k48jl6d249rn9qfxwsl6xvm0000gn/T/tmpia0iqzuq"
@@ -374,7 +374,7 @@ def test_macos_tmpdir_high_entropy_base_dir_preserved(tmp_path):
 
 def test_redact_proxy_url_credentials_and_edge_cases():
     """Verify redact_proxy_url masks embedded credentials while handling edge cases without raising."""
-    from app.core.text_utils import redact_proxy_url
+    from smart_autosorter.core.text_utils import redact_proxy_url
 
     assert (
         redact_proxy_url("http://alice:proxy-pass@proxy.example.com:8080")
@@ -417,7 +417,7 @@ def test_url_userinfo_secret_detection_sanitization_and_log_scrubbing():
     """Verify URL userinfo is detected/scrubbed in text_utils and LogScrubbingFilter while preserving emails."""
     import logging
 
-    from app.log_filter import LogScrubbingFilter, scrub_diagnostic_text
+    from smart_autosorter.log_filter import LogScrubbingFilter, scrub_diagnostic_text
 
     proxy_with_creds = "http://alice:proxy-pass@proxy.example.com:8080"
     ipv6_proxy = "http://user:pass@[::1]:8080"

@@ -30,7 +30,12 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SOURCE_ROOTS: tuple[str, ...] = ("app", "scripts", ".agents", "sandbox_cli.py")
+SOURCE_ROOTS: tuple[str, ...] = (
+    "smart_autosorter",
+    "scripts",
+    ".agents",
+    "sandbox_cli.py",
+)
 EXCEPTION_RULES: tuple[str, ...] = ("BLE001", "S110", "SIM105")
 EXCEPTION_RULE_SET = frozenset(EXCEPTION_RULES)
 WILDCARD_CHARS = frozenset({"*", "?", "["})

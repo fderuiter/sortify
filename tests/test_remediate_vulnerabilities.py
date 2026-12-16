@@ -2206,8 +2206,8 @@ def test_discover_targeted_tests_maps_reverse_dependencies_and_skips_unrelated_t
 ):
     import scripts.remediate_vulnerabilities as rem_mod
 
-    (tmp_path / "app" / "core").mkdir(parents=True)
-    (tmp_path / "app" / "ui").mkdir(parents=True)
+    (tmp_path / "smart_autosorter" / "core").mkdir(parents=True)
+    (tmp_path / "smart_autosorter" / "ui").mkdir(parents=True)
     (tmp_path / "tests").mkdir(parents=True)
 
     (tmp_path / "uv.lock").write_text(
@@ -2217,17 +2217,19 @@ def test_discover_targeted_tests_maps_reverse_dependencies_and_skips_unrelated_t
         'dependencies = [{ name = "jaraco-classes" }]\n',
         encoding="utf-8",
     )
-    (tmp_path / "app" / "core" / "crypto.py").write_text(
+    (tmp_path / "smart_autosorter" / "core" / "crypto.py").write_text(
         "import keyring\n", encoding="utf-8"
     )
-    (tmp_path / "app" / "ui" / "banner.py").write_text(
+    (tmp_path / "smart_autosorter" / "ui" / "banner.py").write_text(
         "from textual.widgets import Static\n", encoding="utf-8"
     )
     (tmp_path / "tests" / "test_crypto.py").write_text(
-        "from app.core import crypto\n\ndef test_key(): pass\n", encoding="utf-8"
+        "from smart_autosorter.core import crypto\n\ndef test_key(): pass\n",
+        encoding="utf-8",
     )
     (tmp_path / "tests" / "test_critical_enforcement_alert_banner.py").write_text(
-        "from app.ui import banner\n\ndef test_banner(): pass\n", encoding="utf-8"
+        "from smart_autosorter.ui import banner\n\ndef test_banner(): pass\n",
+        encoding="utf-8",
     )
 
     rem_mod._scan_repo_ast_imports.cache_clear()
@@ -2248,7 +2250,7 @@ def test_discover_targeted_tests_maps_reverse_dependencies_and_skips_unrelated_t
     first_scan_calls = ast_scan_calls
     assert first_scan_calls == 4
 
-    # jaraco-classes -> keyring -> app/core/crypto.py -> targeted crypto tests (memoized AST scan)
+    # jaraco-classes -> keyring -> smart_autosorter/core/crypto.py -> targeted crypto tests (memoized AST scan)
     jaraco_tests = discover_targeted_tests(tmp_path, "jaraco-classes")
     assert jaraco_tests == ["tests/test_crypto.py"]
     assert "tests/test_critical_enforcement_alert_banner.py" not in jaraco_tests
@@ -2270,11 +2272,13 @@ def test_discover_targeted_tests_maps_reverse_dependencies_and_skips_unrelated_t
 def test_run_local_tests_ignores_preexisting_baseline_failure_and_catches_new_regression(
     mock_sub_run, tmp_path: Path
 ):
-    (tmp_path / "app").mkdir()
-    (tmp_path / "app" / "mod.py").write_text("import certifi\n", encoding="utf-8")
+    (tmp_path / "smart_autosorter").mkdir()
+    (tmp_path / "smart_autosorter" / "mod.py").write_text(
+        "import certifi\n", encoding="utf-8"
+    )
     (tmp_path / "tests").mkdir()
     (tmp_path / "tests" / "test_mod.py").write_text(
-        "from app import mod\ndef test_preexisting(): pass\ndef test_new_reg(): pass\n",
+        "from smart_autosorter import mod\ndef test_preexisting(): pass\ndef test_new_reg(): pass\n",
         encoding="utf-8",
     )
     baseline_lock = '[[package]]\nname = "certifi"\nversion = "2026.7.22"\n'

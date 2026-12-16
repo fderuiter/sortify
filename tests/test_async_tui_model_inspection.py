@@ -12,16 +12,16 @@ import pytest
 from textual.widgets import Checkbox, Label, Select, Switch
 from textual.widgets._select import SelectOverlay
 
-from app.config import AppSettings
-from app.core.downloader import DownloadManager, DownloadState
-from app.ui.ai_runtime import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.downloader import DownloadManager, DownloadState
+from smart_autosorter.ui.ai_runtime import (
     ModelInspectionCoordinator,
     reset_model_inspection_coordinator,
 )
-from app.ui.modals.models import ModelManagerModal
-from app.ui.modals.settings import SettingsModal
-from app.ui.modals.wizard import WizardModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.ui.modals.models import ModelManagerModal
+from smart_autosorter.ui.modals.settings import SettingsModal
+from smart_autosorter.ui.modals.wizard import WizardModal
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 pytestmark = pytest.mark.xdist_group(name="tui_model_inspection")
 
@@ -68,7 +68,8 @@ def test_coordinator_deduplicates_concurrent_requests_and_tracks_generations():
         settings._settings_model.AI_CONSENT_GRANTED = True
 
         with patch(
-            "app.core.downloader.get_ai_runtime_state", side_effect=_slow_ai_state
+            "smart_autosorter.core.downloader.get_ai_runtime_state",
+            side_effect=_slow_ai_state,
         ):
             t1 = asyncio.create_task(coordinator.get_ai_runtime_state(settings))
             t2 = asyncio.create_task(coordinator.get_ai_runtime_state(settings))
@@ -188,23 +189,23 @@ def test_all_four_tui_surfaces_run_model_checks_off_event_loop(tmp_path: Path):
 
         with (
             patch(
-                "app.core.downloader.get_ai_runtime_state",
+                "smart_autosorter.core.downloader.get_ai_runtime_state",
                 side_effect=_fake_ai_runtime,
             ),
             patch(
-                "app.core.downloader.inspect_local_model_bundle",
+                "smart_autosorter.core.downloader.inspect_local_model_bundle",
                 side_effect=_fake_local_bundle,
             ),
             patch(
-                "app.core.downloader.inspect_generative_runtime_state",
+                "smart_autosorter.core.downloader.inspect_generative_runtime_state",
                 side_effect=_fake_generative,
             ),
             patch(
-                "app.core.model_registry.inspect_easyocr_runtime_state",
+                "smart_autosorter.core.model_registry.inspect_easyocr_runtime_state",
                 side_effect=_fake_easyocr,
             ),
             patch(
-                "app.core.model_registry.inspect_whisper_runtime_state",
+                "smart_autosorter.core.model_registry.inspect_whisper_runtime_state",
                 side_effect=_fake_whisper,
             ),
         ):
@@ -392,15 +393,15 @@ def test_closing_modals_while_inspection_workers_in_flight_is_safe(tmp_path: Pat
 
         with (
             patch(
-                "app.core.downloader.get_ai_runtime_state",
+                "smart_autosorter.core.downloader.get_ai_runtime_state",
                 side_effect=_blocking_ai_state,
             ),
             patch(
-                "app.core.downloader.inspect_local_model_bundle",
+                "smart_autosorter.core.downloader.inspect_local_model_bundle",
                 side_effect=_blocking_bundle,
             ),
             patch(
-                "app.core.downloader.inspect_generative_runtime_state",
+                "smart_autosorter.core.downloader.inspect_generative_runtime_state",
                 side_effect=_blocking_gen,
             ),
         ):
@@ -489,7 +490,7 @@ def test_stale_generation_result_does_not_overwrite_newer_ui_state(tmp_path: Pat
         app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
 
         with patch(
-            "app.core.downloader.inspect_generative_runtime_state",
+            "smart_autosorter.core.downloader.inspect_generative_runtime_state",
             side_effect=_ordered_gen,
         ):
             async with app.run_test(size=(100, 34)) as pilot:
@@ -546,7 +547,8 @@ def test_poll_ai_provisioning_status_transitions_badge_off_thread(tmp_path: Path
             dm.state["is_downloading"] = False
             dm.transition_to(DownloadState.COMPLETED)
             with patch(
-                "app.core.downloader.get_ai_runtime_state", side_effect=_active_state
+                "smart_autosorter.core.downloader.get_ai_runtime_state",
+                side_effect=_active_state,
             ):
                 app._poll_ai_provisioning_status()
                 await app.workers.wait_for_complete()
@@ -564,7 +566,7 @@ def test_poll_ai_provisioning_token_change_mid_flight_does_not_cancel_worker(
     """Overlapping AI poll token changes must not cancel in-flight workers during wait_for_complete."""
 
     async def _run() -> None:
-        from app.core.shared_registry import SharedModelRegistry
+        from smart_autosorter.core.shared_registry import SharedModelRegistry
 
         first_started = threading.Event()
         release_first = threading.Event()
@@ -604,7 +606,8 @@ def test_poll_ai_provisioning_token_change_mid_flight_does_not_cancel_worker(
                 settings=settings, base_dir=str(tmp_path), skip_wizard=True
             )
             with patch(
-                "app.core.downloader.get_ai_runtime_state", side_effect=_slow_state
+                "smart_autosorter.core.downloader.get_ai_runtime_state",
+                side_effect=_slow_state,
             ):
                 async with app.run_test(size=(100, 34)) as pilot:
                     assert await asyncio.to_thread(first_started.wait, 2.0)
@@ -657,7 +660,8 @@ def test_concurrent_startup_poll_and_model_manager_deduplicate_ai_runtime_check(
         app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
 
         with patch(
-            "app.core.downloader.get_ai_runtime_state", side_effect=_slow_ai_state
+            "smart_autosorter.core.downloader.get_ai_runtime_state",
+            side_effect=_slow_ai_state,
         ):
             async with app.run_test(size=(100, 34)) as pilot:
                 assert await asyncio.to_thread(started.wait, 2.0)

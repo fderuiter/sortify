@@ -7,14 +7,14 @@ import pytest
 from reportlab.pdfgen import canvas
 from textual.widgets import Checkbox, DataTable, Input, Label, Select, Static, Tree
 
-from app.config import AppSettings, Settings
-from app.core.analyzer import IncrementalAnalyzer
-from app.core.analyzer_strategies import RecursiveKMeansStrategy
-from app.core.db import Database
-from app.core.db_worker import DBWorker
-from app.ui.modals.reports import ExtractionPreviewModal
-from app.ui.modals.rules import ActiveRuleManagerModal, RuleEditModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.config import AppSettings, Settings
+from smart_autosorter.core.analyzer import IncrementalAnalyzer
+from smart_autosorter.core.analyzer_strategies import RecursiveKMeansStrategy
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.ui.modals.reports import ExtractionPreviewModal
+from smart_autosorter.ui.modals.rules import ActiveRuleManagerModal, RuleEditModal
+from smart_autosorter.ui.tui import AutoSorterTUI
 from tests.synthetic_secrets import make_openai_key
 
 
@@ -636,7 +636,7 @@ async def test_rule_edit_modal_async_discovery_non_blocking_open(
     """Opening RuleEditModal runs workspace discovery off the UI thread and disables sample picker until ready."""
     import threading
 
-    from app.core import extractor as extractor_mod
+    from smart_autosorter.core import extractor as extractor_mod
 
     ws = tmp_path / "async_ws"
     ws.mkdir()
@@ -890,7 +890,7 @@ def test_read_preview_text_offline_fast_preview_caps_pdf_pages_and_uses_fast_tri
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     """fast_preview=True caps PDF extraction to 5 pages and passes fast_triage=True; default preserves full text."""
-    from app.core import extractor as extractor_mod
+    from smart_autosorter.core import extractor as extractor_mod
 
     # 1. Create an 8-page PDF with distinct tokens per page
     pdf_path = tmp_path / "multipage.pdf"

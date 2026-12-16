@@ -7,9 +7,9 @@ from pathlib import Path
 
 from textual.widgets import Button
 
-from app.config import AppSettings
-from app.core.rule_importers import get_rule_importer
-from app.ui.tui import RuleImportModal
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.rule_importers import get_rule_importer
+from smart_autosorter.ui.tui import RuleImportModal
 
 
 def test_rule_import_modal_instantiation(tmp_path):
@@ -53,7 +53,7 @@ def test_rule_import_modal_parsing_and_merging(tmp_path):
 
     try:
         # Simulate user setting input path and triggering parse
-        from app.core.rule_importers import HazelRuleImporter
+        from smart_autosorter.core.rule_importers import HazelRuleImporter
 
         importer = HazelRuleImporter()
         res = importer.parse_file(temp_path)
@@ -76,7 +76,7 @@ def test_rule_import_modal_parsing_and_merging(tmp_path):
 def test_rule_import_modal_conflict_preview_and_resolution(tmp_path):
     """Verify RuleImportModal displays conflicts and supports interactive resolution selection."""
 
-    from app.core.rule_importers import (
+    from smart_autosorter.core.rule_importers import (
         ImportResult,
         RuleConflictAnalyzer,
         conflict_resolution_key,
@@ -194,7 +194,7 @@ def test_rule_import_modal_tagspaces_parsing_and_merging(tmp_path):
 
 def test_rule_import_modal_save_failure_handling(mocker):
     """Verify RuleImportModal catches save exceptions, notifies error, announces error, and keeps modal open."""
-    from app.core.rule_importers import ImportResult
+    from smart_autosorter.core.rule_importers import ImportResult
 
     class MockFailingSettings:
         KEYWORD_RULES = {}
@@ -209,7 +209,7 @@ def test_rule_import_modal_save_failure_handling(mocker):
 
     dismiss_mock = mocker.patch.object(modal, "dismiss")
     announce_mock = mocker.patch.object(modal, "announce")
-    notify_mock = mocker.patch("app.ui.notifications.notify")
+    notify_mock = mocker.patch("smart_autosorter.ui.notifications.notify")
 
     modal.action_merge_rules()
 
@@ -232,7 +232,7 @@ def test_rule_import_modal_dismissal(tmp_path, mocker):
     """Verify RuleImportModal dismisses on action_close and action_cancel delegates to action_close."""
     import asyncio
 
-    from app.ui.tui import AutoSorterTUI
+    from smart_autosorter.ui.tui import AutoSorterTUI
 
     settings = AppSettings(filepath=str(tmp_path / "settings.json"))
     modal = RuleImportModal(settings)
@@ -282,8 +282,8 @@ def test_rule_import_modal_browse_ini_preview_and_enable_toggle(tmp_path, mocker
 
     from textual.widgets import Checkbox, DataTable, Input, Label
 
-    from app.core.native_dialog import NativeDialogError
-    from app.ui.tui import AutoSorterTUI
+    from smart_autosorter.core.native_dialog import NativeDialogError
+    from smart_autosorter.ui.tui import AutoSorterTUI
 
     ini_file = tmp_path / "dropit_profile.ini"
     ini_file.write_text(
@@ -328,7 +328,7 @@ def test_rule_import_modal_browse_ini_preview_and_enable_toggle(tmp_path, mocker
 
             # 1. Test graceful fallback when native file dialog fails
             mocker.patch(
-                "app.core.native_dialog.select_native_file",
+                "smart_autosorter.core.native_dialog.select_native_file",
                 side_effect=NativeDialogError("headless display"),
             )
             btn_browse.press()
@@ -338,7 +338,7 @@ def test_rule_import_modal_browse_ini_preview_and_enable_toggle(tmp_path, mocker
 
             # 2. Test native file selection populating input and auto-parsing .ini preview
             mocker.patch(
-                "app.core.native_dialog.select_native_file",
+                "smart_autosorter.core.native_dialog.select_native_file",
                 return_value=str(ini_file),
             )
             btn_browse.press()
@@ -391,8 +391,8 @@ def test_modal_push_immediate_teardown_does_not_raise_no_matches(tmp_path):
     """Verify pushing DirectorySelectModal or RuleImportModal right before app exit does not raise NoMatches."""
     import asyncio
 
-    from app.ui.modals.edit import DirectorySelectModal
-    from app.ui.tui import AutoSorterTUI
+    from smart_autosorter.ui.modals.edit import DirectorySelectModal
+    from smart_autosorter.ui.tui import AutoSorterTUI
 
     settings = AppSettings(filepath=str(tmp_path / "settings.json"))
     settings._settings_model.AI_CONSENT_GRANTED = True
@@ -423,7 +423,7 @@ def test_modal_push_immediate_teardown_does_not_raise_no_matches(tmp_path):
 
 def test_rule_import_modal_honors_learned_and_extension_conflict_resolutions(tmp_path):
     """Verify RuleImportModal applies per-row learned and extension conflict choices on merge."""
-    from app.core.rule_importers import (
+    from smart_autosorter.core.rule_importers import (
         ImportResult,
         RuleConflictAnalyzer,
         conflict_resolution_key,
@@ -497,8 +497,8 @@ def test_rule_import_modal_composite_keys_no_dropped_rows_and_isolated_toggle(tm
 
     from textual.widgets import DataTable, Input, Label, TabbedContent
 
-    from app.core.rule_importers import conflict_resolution_key
-    from app.ui.tui import AutoSorterTUI
+    from smart_autosorter.core.rule_importers import conflict_resolution_key
+    from smart_autosorter.ui.tui import AutoSorterTUI
 
     settings = AppSettings(filepath=str(tmp_path / "cross_type_modal.json"))
     settings._settings_model.AI_CONSENT_GRANTED = True
@@ -600,7 +600,7 @@ def test_rule_import_modal_tabbed_preview_extensions_scopes_and_no_conflict_tab(
 
     from textual.widgets import DataTable, Input, Label, TabbedContent
 
-    from app.ui.tui import AutoSorterTUI
+    from smart_autosorter.ui.tui import AutoSorterTUI
 
     settings = AppSettings(filepath=str(tmp_path / "tabbed_preview.json"))
     settings._settings_model.AI_CONSENT_GRANTED = True
@@ -693,7 +693,7 @@ def test_rule_import_modal_organize_yaml_labels_and_end_to_end_import(tmp_path):
 
     from textual.widgets import Button, Input, Label
 
-    from app.ui.tui import AutoSorterTUI
+    from smart_autosorter.ui.tui import AutoSorterTUI
 
     settings = AppSettings(filepath=str(tmp_path / "organize_modal_settings.json"))
     settings.AI_CONSENT_GRANTED = True
@@ -766,8 +766,8 @@ def test_rule_import_modal_row_cursor_space_cycling_and_cursor_preservation(
         TabbedContent,
     )
 
-    from app.core.rule_importers import conflict_resolution_key
-    from app.ui.tui import AutoSorterTUI
+    from smart_autosorter.core.rule_importers import conflict_resolution_key
+    from smart_autosorter.ui.tui import AutoSorterTUI
 
     settings = AppSettings(filepath=str(tmp_path / "space_cycle_settings.json"))
     settings._settings_model.AI_CONSENT_GRANTED = True
@@ -963,7 +963,7 @@ def test_rule_import_modal_tilde_path_expansion(tmp_path: Path, monkeypatch) -> 
 
     from textual.widgets import DataTable, Input
 
-    from app.ui.tui import AutoSorterTUI
+    from smart_autosorter.ui.tui import AutoSorterTUI
 
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
@@ -1006,7 +1006,7 @@ def test_rule_import_modal_initial_tab_selection_priority(tmp_path: Path) -> Non
 
     from textual.widgets import Input, TabbedContent
 
-    from app.ui.tui import AutoSorterTUI
+    from smart_autosorter.ui.tui import AutoSorterTUI
 
     settings = AppSettings(filepath=str(tmp_path / "tab_priority_settings.json"))
     settings._settings_model.AI_CONSENT_GRANTED = True

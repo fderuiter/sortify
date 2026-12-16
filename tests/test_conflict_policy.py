@@ -1,8 +1,8 @@
 import pytest
 from pydantic import ValidationError
 
-from app.config import Settings
-from app.core.mover import execute_moves
+from smart_autosorter.config import Settings
+from smart_autosorter.core.mover import execute_moves
 
 
 class DummyDB:

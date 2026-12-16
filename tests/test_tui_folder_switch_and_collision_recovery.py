@@ -9,20 +9,24 @@ from unittest.mock import patch
 import pytest
 from textual.widgets import Button, Input, Static
 
-from app.config import AppSettings
-from app.core.db_conn import get_db_connection
-from app.core.db_worker import DBWorker
-from app.core.metadata import MetadataPass
-from app.core.mover import OVERWRITE_BACKUP_DIR, execute_moves, overwrite_backup_dir
-from app.core.scanner import get_files_from_sources
-from app.core.session import AppSession
-from app.core.store import open_store
-from app.core.verifier import VerificationEngine
-from app.ui.modals.edit import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.db_conn import get_db_connection
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.metadata import MetadataPass
+from smart_autosorter.core.mover import (
+    OVERWRITE_BACKUP_DIR,
+    execute_moves,
+    overwrite_backup_dir,
+)
+from smart_autosorter.core.scanner import get_files_from_sources
+from smart_autosorter.core.session import AppSession
+from smart_autosorter.core.store import open_store
+from smart_autosorter.core.verifier import VerificationEngine
+from smart_autosorter.ui.modals.edit import (
     DirectorySelectModal,
     InteractiveCollisionResolverModal,
 )
-from app.ui.tui import AutoSorterTUI, RollbackConfirmModal
+from smart_autosorter.ui.tui import AutoSorterTUI, RollbackConfirmModal
 
 pytestmark = pytest.mark.xdist_group(name="tui_scan_daemon")
 
@@ -142,7 +146,7 @@ def test_directory_select_modal_replaces_untouched_roots_across_all_entry_paths(
     """Direct folder choices replace untouched initial roots; Add Path switches to multi-root append mode."""
     from textual.widgets import Label, OptionList
 
-    from app.config import normalize_folder_scope_key
+    from smart_autosorter.config import normalize_folder_scope_key
 
     dir_a = tmp_path / "dir_a"
     dir_b = tmp_path / "dir_b"
@@ -280,9 +284,9 @@ def test_directory_select_modal_single_select_mode_and_geometry(tmp_path, monkey
     """Single-select mode hides multi-root controls, always replaces, returns str | None, and passes 80x24/58x24 a11y."""
     from textual.widgets import OptionList
 
-    from app.config import normalize_folder_scope_key
-    from app.ui.a11y import inspect_tui_component
-    from app.ui.layout import ModalBox
+    from smart_autosorter.config import normalize_folder_scope_key
+    from smart_autosorter.ui.a11y import inspect_tui_component
+    from smart_autosorter.ui.layout import ModalBox
 
     dir_a = tmp_path / "dir_a"
     dir_b = tmp_path / "dir_b"
@@ -697,7 +701,8 @@ def test_undo_last_sort_filters_by_active_workspace_and_auto_rescans(
 
     monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_data"))
     monkeypatch.setattr(
-        "app.core.session_catalog.find_abandoned_sessions", lambda *a, **k: []
+        "smart_autosorter.core.session_catalog.find_abandoned_sessions",
+        lambda *a, **k: [],
     )
 
     store = open_store(tmp_path / "app_data", legacy_session_root=tmp_path / "none")

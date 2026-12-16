@@ -11,28 +11,31 @@ from unittest.mock import MagicMock
 import pytest
 from textual.widgets import Button, Checkbox, DataTable, Input, Label
 
-from app.config import AppSettings
-from app.core.metadata import get_extension_category_target
-from app.core.rule_importers import ImportResult, SortifyRuleImporter
-from app.core.rule_scopes import FOLDER_SCOPE_RULE_KEYS, resolve_scoped_settings
-from app.core.rule_templates import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.metadata import get_extension_category_target
+from smart_autosorter.core.rule_importers import ImportResult, SortifyRuleImporter
+from smart_autosorter.core.rule_scopes import (
+    FOLDER_SCOPE_RULE_KEYS,
+    resolve_scoped_settings,
+)
+from smart_autosorter.core.rule_templates import (
     BUILTIN_STARTER_TEMPLATES,
     apply_starter_templates,
     build_starter_template_preview_rows,
     export_active_rules,
     get_starter_template_status,
 )
-from app.ui.modals.rules import (
+from smart_autosorter.ui.modals.rules import (
     ActiveRuleManagerModal,
     RuleImportModal,
     TemplateGalleryModal,
 )
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 
 def _run_cli(args: list[str], *, cwd: Path | None = None) -> tuple[int, str, str]:
     proc = subprocess.run(
-        [sys.executable, "-m", "app.main", *args],
+        [sys.executable, "-m", "smart_autosorter.main", *args],
         cwd=str(cwd) if cwd else None,
         capture_output=True,
         text=True,

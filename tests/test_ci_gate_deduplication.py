@@ -17,13 +17,13 @@ def test_ci_static_checks_catalog_gate_and_deduplicated_snapshots() -> None:
         (
             s
             for s in static_steps
-            if "app.ui.catalog" in s.get("run", "")
+            if "smart_autosorter.ui.catalog" in s.get("run", "")
             and "--audit-only" in s.get("run", "")
         ),
         None,
     )
     assert catalog_step is not None, (
-        "Missing 'app.ui.catalog --audit-only' step in static-checks"
+        "Missing 'smart_autosorter.ui.catalog --audit-only' step in static-checks"
     )
     assert "if" not in catalog_step
     assert (catalog_step.get("env") or {}).get(
@@ -44,7 +44,7 @@ def test_ci_static_checks_catalog_gate_and_deduplicated_snapshots() -> None:
         'python scripts/run_pytest_with_failure_dump.py -m "not slow"'
         in fast_step.get("run", "")
     )
-    assert "--cov=app" in fast_step.get("run", "")
+    assert "--cov=smart_autosorter" in fast_step.get("run", "")
     assert "--cov-branch" in fast_step.get("run", "")
 
     assert not any(

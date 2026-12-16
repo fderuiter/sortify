@@ -6,9 +6,9 @@ import os
 import pytest
 from textual.widgets import Button, Static, Tree
 
-from app.config import AppSettings
-from app.ui.modals.edit import DirectorySelectModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.config import AppSettings
+from smart_autosorter.ui.modals.edit import DirectorySelectModal
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 pytestmark = [
     pytest.mark.xdist_group(name="tui_onboarding_models"),
@@ -139,7 +139,7 @@ def test_onboarding_cta_card_scan_dir_button(tmp_path):
 
 def test_onboarding_cta_card_sample_data_button(tmp_path):
     """Verify clicking #btn-cta-sample-data opens SamplePlaygroundModal without writing files first."""
-    from app.ui.modals.sample_playground import SamplePlaygroundModal
+    from smart_autosorter.ui.modals.sample_playground import SamplePlaygroundModal
 
     async def _test():
         settings = AppSettings()

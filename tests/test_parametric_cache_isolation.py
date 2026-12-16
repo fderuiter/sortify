@@ -3,7 +3,7 @@ import threading
 
 import pytest
 
-from app.core.db_conn import (
+from smart_autosorter.core.db_conn import (
     _cache_lock,
     _connection_cache,
     clear_connection_cache,
@@ -104,8 +104,8 @@ def test_parametric_cache_isolation_selective_vs_global(tmp_path):
 
 
 def test_db_worker_termination_preserves_main_connections(tmp_path):
-    from app.core.db_conn import get_db_connection
-    from app.core.db_worker import DBWorker
+    from smart_autosorter.core.db_conn import get_db_connection
+    from smart_autosorter.core.db_worker import DBWorker
 
     db_path = str(tmp_path / "worker_test.db")
 
@@ -138,7 +138,7 @@ def test_db_worker_termination_preserves_main_connections(tmp_path):
 
 
 def test_global_clear_connection_cache_closes_all_connections(tmp_path):
-    from app.core.db_conn import clear_connection_cache, get_db_connection
+    from smart_autosorter.core.db_conn import clear_connection_cache, get_db_connection
 
     db_path = str(tmp_path / "global_test.db")
 

@@ -6,16 +6,16 @@ from unittest.mock import patch
 
 import pytest
 
-from app.cli.model_cli import handle_model_command
-from app.config import AppSettings, get_app_dir
-from app.core.downloader import (
+from smart_autosorter.cli.model_cli import handle_model_command
+from smart_autosorter.config import AppSettings, get_app_dir
+from smart_autosorter.core.downloader import (
     _VERIFICATION_CACHE,
     DownloadError,
     ModelVerificationError,
     inspect_local_model_bundle,
 )
-from app.core.shared_registry import SharedModelRegistry
-from app.main import build_parser
+from smart_autosorter.core.shared_registry import SharedModelRegistry
+from smart_autosorter.main import build_parser
 
 
 def _populate_verified_bundle(model_dir):
@@ -94,7 +94,9 @@ def test_model_status_and_verify_missing_vs_verified_vs_corrupt(tmp_path, capsys
     model_dir = get_app_dir() / "model"
     _populate_verified_bundle(model_dir)
 
-    with patch("app.core.downloader.is_onnxruntime_available", return_value=False):
+    with patch(
+        "smart_autosorter.core.downloader.is_onnxruntime_available", return_value=False
+    ):
         assert _invoke_model_cmd(args_status, settings) == 0
         fallback_status = json.loads(capsys.readouterr().out)
         assert fallback_status["bundle_status"] == "valid"
@@ -102,7 +104,9 @@ def test_model_status_and_verify_missing_vs_verified_vs_corrupt(tmp_path, capsys
         assert fallback_status["onnxruntime_available"] is False
         assert fallback_status["badge"] == "[AI: Fallback]"
 
-    with patch("app.core.downloader.is_onnxruntime_available", return_value=True):
+    with patch(
+        "smart_autosorter.core.downloader.is_onnxruntime_available", return_value=True
+    ):
         assert _invoke_model_cmd(args_status, settings) == 0
         ok_status = json.loads(capsys.readouterr().out)
         assert ok_status["bundle_status"] == "valid"
@@ -134,7 +138,7 @@ def test_model_status_human_output_onnx_without_torch_and_fallback_without_onnx(
     import importlib.util
     import sys
 
-    from app.core.downloader import DownloadManager, get_ai_runtime_state
+    from smart_autosorter.core.downloader import DownloadManager, get_ai_runtime_state
 
     settings = AppSettings(filepath=str(tmp_path / "settings.json"))
     settings.AI_CONSENT_GRANTED = True
@@ -206,9 +210,11 @@ def test_model_download_saves_proxy_and_handles_failures(tmp_path, capsys):
     )
 
     with (
-        patch("app.cli.model_cli.is_onnxruntime_available", return_value=True),
         patch(
-            "app.cli.model_cli.provision_model_cli",
+            "smart_autosorter.cli.model_cli.is_onnxruntime_available", return_value=True
+        ),
+        patch(
+            "smart_autosorter.cli.model_cli.provision_model_cli",
             return_value={
                 "status": "verified",
                 "verified": True,
@@ -230,9 +236,11 @@ def test_model_download_saves_proxy_and_handles_failures(tmp_path, capsys):
 
     # Network failure -> exit code 1
     with (
-        patch("app.cli.model_cli.is_onnxruntime_available", return_value=True),
         patch(
-            "app.cli.model_cli.provision_model_cli",
+            "smart_autosorter.cli.model_cli.is_onnxruntime_available", return_value=True
+        ),
+        patch(
+            "smart_autosorter.cli.model_cli.provision_model_cli",
             side_effect=DownloadError("Connection refused"),
         ),
     ):
@@ -243,9 +251,11 @@ def test_model_download_saves_proxy_and_handles_failures(tmp_path, capsys):
 
     # Hash mismatch -> exit code 1
     with (
-        patch("app.cli.model_cli.is_onnxruntime_available", return_value=True),
         patch(
-            "app.cli.model_cli.provision_model_cli",
+            "smart_autosorter.cli.model_cli.is_onnxruntime_available", return_value=True
+        ),
+        patch(
+            "smart_autosorter.cli.model_cli.provision_model_cli",
             side_effect=ModelVerificationError("SHA-256 digest mismatch"),
         ),
     ):

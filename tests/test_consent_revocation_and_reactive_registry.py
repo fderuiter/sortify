@@ -12,15 +12,17 @@ from unittest.mock import MagicMock, patch
 import pytest
 from textual.widgets import Button, Input, Switch
 
-from app.config import AppSettings
-from app.core.db import Database
-from app.core.db_worker import DBWorker
-from app.core.downloader import DownloadManager
-from app.core.extractor_strategies import get_ocr_reader as extractor_get_ocr_reader
-from app.core.model_registry import SharedModelRegistry
-from app.ui.modals.models import ModelManagerModal
-from app.ui.modals.settings import ConsentRevocationModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.downloader import DownloadManager
+from smart_autosorter.core.extractor_strategies import (
+    get_ocr_reader as extractor_get_ocr_reader,
+)
+from smart_autosorter.core.model_registry import SharedModelRegistry
+from smart_autosorter.ui.modals.models import ModelManagerModal
+from smart_autosorter.ui.modals.settings import ConsentRevocationModal
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 pytestmark = [
     pytest.mark.xdist_group(name="tui_onboarding_models"),
@@ -199,7 +201,7 @@ def test_model_manager_consent_revocation_discard_leaves_settings_vectors_and_we
     tmp_path: Path,
 ) -> None:
     """Confirming ConsentRevocationModal and clicking Discard Changes leaves consent, vectors, and weights untouched."""
-    from app.ui.modals.models import UnsavedModelManagerModal
+    from smart_autosorter.ui.modals.models import UnsavedModelManagerModal
 
     settings_path = str(tmp_path / "settings.json")
     settings = AppSettings(filepath=settings_path)
@@ -288,11 +290,12 @@ def test_model_manager_consent_revocation_readonly_bundle_notifies_and_skips_del
             async with app.run_test(size=(100, 34)) as pilot:
                 with (
                     patch(
-                        "app.core.downloader.is_readonly_bundle_dir", return_value=True
+                        "smart_autosorter.core.downloader.is_readonly_bundle_dir",
+                        return_value=True,
                     ),
                     patch.object(DownloadManager, "cancel_download") as mock_cancel,
                     patch.object(DownloadManager, "delete_model_async") as mock_delete,
-                    patch("app.ui.notifications.notify") as mock_notify,
+                    patch("smart_autosorter.ui.notifications.notify") as mock_notify,
                 ):
                     app.action_open_model_manager()
                     modal = await _wait_for_screen(app, ModelManagerModal, pilot=pilot)

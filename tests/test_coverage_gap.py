@@ -5,18 +5,18 @@ from unittest import mock
 
 import pypdf
 
-from app.core.cache import CacheManager
-from app.core.db import Database
-from app.core.db_worker import DBWorker
-from app.core.extractor import (
+from smart_autosorter.core.cache import CacheManager
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.extractor import (
     build_corpus_generator,
     extract_file_text,
     get_file_hash,
     process_item_worker,
 )
-from app.core.history import HistoryManager
-from app.core.move_retry import execute_journaled_retry
-from app.core.mover import (
+from smart_autosorter.core.history import HistoryManager
+from smart_autosorter.core.move_retry import execute_journaled_retry
+from smart_autosorter.core.mover import (
     _get_safe_path_with_reservations,
     execute_moves,
     get_safe_path,
@@ -37,14 +37,17 @@ def test_extract_file_text_status_empty(tmp_path):
         f.write("Some data")
 
     with mock.patch(
-        "app.core.extractor_strategies.TxtExtractor.extract", return_value="   "
+        "smart_autosorter.core.extractor_strategies.TxtExtractor.extract",
+        return_value="   ",
     ):
         text = extract_file_text(str(file_path))
         assert text == "[STATUS:EMPTY]"
 
 
 def test_extract_file_text_encrypted(tmp_path):
-    with mock.patch("app.core.extractor_strategies.registry.get_extractor") as mock_get:
+    with mock.patch(
+        "smart_autosorter.core.extractor_strategies.registry.get_extractor"
+    ) as mock_get:
         mock_ext = mock.MagicMock()
         mock_ext.extract.side_effect = pypdf.errors.FileNotDecryptedError("test")
         mock_get.return_value = mock_ext
@@ -53,7 +56,9 @@ def test_extract_file_text_encrypted(tmp_path):
 
 
 def test_extract_file_text_exception(tmp_path):
-    with mock.patch("app.core.extractor_strategies.registry.get_extractor") as mock_get:
+    with mock.patch(
+        "smart_autosorter.core.extractor_strategies.registry.get_extractor"
+    ) as mock_get:
         mock_ext = mock.MagicMock()
         mock_ext.extract.side_effect = Exception("General Failure")
         mock_get.return_value = mock_ext
@@ -91,7 +96,8 @@ def test_process_item_worker_exception(test_history_env: HistoryEnv):
     base_dir, db, *_ = test_history_env
     cb = mock.MagicMock()
     with mock.patch(
-        "app.core.scanner.parse_item_identifier", side_effect=Exception("Boom")
+        "smart_autosorter.core.scanner.parse_item_identifier",
+        side_effect=Exception("Boom"),
     ):
         item, text, h = process_item_worker(base_dir, "test.txt", cb, db)
         assert item == "test.txt"
@@ -181,7 +187,8 @@ def test_mover_get_safe_path_samefile(tmp_path):
     f2.write_text("data")
 
     with mock.patch(
-        "app.core.mover.os.path.samefile", side_effect=OSError("Access Denied")
+        "smart_autosorter.core.mover.os.path.samefile",
+        side_effect=OSError("Access Denied"),
     ):
         safe = get_safe_path(str(dest), "file.txt", str(f1))
         assert safe != str(f2)
@@ -239,7 +246,8 @@ def test_extract_file_text_empty_file(tmp_path):
     file_path = tmp_path / "empty.txt"
     file_path.write_text("")
     with mock.patch(
-        "app.core.extractor_strategies.TxtExtractor.extract", return_value="   "
+        "smart_autosorter.core.extractor_strategies.TxtExtractor.extract",
+        return_value="   ",
     ):
         text = extract_file_text(str(file_path))
         assert text == "[STATUS:EMPTY]"
@@ -398,13 +406,13 @@ def test_execute_moves_keeps_folder_marked_for_deletion_that_has_files(
 
 def test_mover_optional_pylnk3_import_falls_back_to_none(tmp_path):
     # Run in a fresh interpreter so the import fallback is exercised without
-    # reloading app.core.mover inside the shared test worker.
+    # reloading smart_autosorter.core.mover inside the shared test worker.
     import subprocess
     import sys
 
     code = (
         "import sys; sys.modules['pylnk3'] = None; "
-        "import app.core.mover as m; "
+        "import smart_autosorter.core.mover as m; "
         "assert m.pylnk3 is None"
     )
     result = subprocess.run(
@@ -459,7 +467,9 @@ def test_execute_moves_loop_skip(test_history_env: HistoryEnv):
         return plan, d1, d2
 
     plan, d1, d2 = make_plan()
-    with mock.patch("app.core.verifier.VerificationEngine.get_moves", return_value=[]):
+    with mock.patch(
+        "smart_autosorter.core.verifier.VerificationEngine.get_moves", return_value=[]
+    ):
         summary = execute_moves(base_dir, plan, db, history_manager, _CleanupSettings())
     # Only the folder marked for deletion goes; the skipped one stays.
     assert d1.is_dir()
@@ -467,7 +477,9 @@ def test_execute_moves_loop_skip(test_history_env: HistoryEnv):
     assert summary["deleted_folders"] == 1
 
     plan, d1, d2 = make_plan()
-    with mock.patch("app.core.verifier.VerificationEngine.get_moves", return_value=[]):
+    with mock.patch(
+        "smart_autosorter.core.verifier.VerificationEngine.get_moves", return_value=[]
+    ):
         summary = execute_moves(
             base_dir, plan, db, history_manager, _NoCleanupSettings()
         )
@@ -482,7 +494,9 @@ def test_execute_moves_find_dir_nodes_list(test_history_env: HistoryEnv):
     keep.mkdir()
     plan = {"__type__": "directory", "nested": [{"status": "Moved"}]}
 
-    with mock.patch("app.core.verifier.VerificationEngine.get_moves", return_value=[]):
+    with mock.patch(
+        "smart_autosorter.core.verifier.VerificationEngine.get_moves", return_value=[]
+    ):
         summary = execute_moves(
             base_dir, plan, db, history_manager, _NoCleanupSettings()
         )
@@ -622,7 +636,9 @@ def test_safe_path_cached_counters_case_variants(tmp_path):
     names = ["Photo.JPG", "photo.jpg", "PHOTO.jpg"]
     resolved: list[str] = []
 
-    with mock.patch("app.core.mover.os.path.normcase", side_effect=str.lower):
+    with mock.patch(
+        "smart_autosorter.core.mover.os.path.normcase", side_effect=str.lower
+    ):
         for idx, fname in enumerate(names):
             src = tmp_path / f"src_{idx}" / fname
             src.parent.mkdir()
@@ -650,7 +666,9 @@ def test_safe_path_cached_counters_1000_file_collision_benchmark(tmp_path):
         lexists_calls += 1
         return real_lexists(path)
 
-    with mock.patch("app.core.mover.os.path.lexists", side_effect=counting_lexists):
+    with mock.patch(
+        "smart_autosorter.core.mover.os.path.lexists", side_effect=counting_lexists
+    ):
         for chunk_idx in range(10):
             reserved: set[str] = set()
             chunk_targets: list[str] = []
@@ -702,7 +720,9 @@ def test_execute_moves_multi_chunk_collisions_bounded_lexists(
             target_lexists_calls += 1
         return real_lexists(path)
 
-    with mock.patch("app.core.mover.os.path.lexists", side_effect=counting_lexists):
+    with mock.patch(
+        "smart_autosorter.core.mover.os.path.lexists", side_effect=counting_lexists
+    ):
         execute_moves(
             base_dir,
             plan,
@@ -750,7 +770,9 @@ def test_execute_journaled_retry_collisions_reuse_cached_counters(tmp_path):
             dest_lexists_calls += 1
         return real_lexists(path)
 
-    with mock.patch("app.core.mover.os.path.lexists", side_effect=counting_lexists):
+    with mock.patch(
+        "smart_autosorter.core.mover.os.path.lexists", side_effect=counting_lexists
+    ):
         result = execute_journaled_retry(str(base_dir), failed_items)
 
     assert result["retried_count"] == total_retries

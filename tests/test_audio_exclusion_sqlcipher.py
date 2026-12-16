@@ -1,9 +1,9 @@
 import sqlite3 as std_sqlite3
 from contextlib import closing
 
-from app.core.db import Database
-from app.core.db_conn import clear_connection_cache, get_db_connection
-from app.core.db_worker import DBWorker
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_conn import clear_connection_cache, get_db_connection
+from smart_autosorter.core.db_worker import DBWorker
 
 
 def test_audio_file_exclusion_from_tfidf_indexing(tmp_path):
@@ -236,7 +236,7 @@ def test_startup_purging_zero_decryption_calls_for_valid_documents(
     tmp_path, monkeypatch
 ):
     """Verify that legacy audio records are purged on startup while zero decryption calls occur for valid documents."""
-    import app.core.path_utils as path_utils
+    import smart_autosorter.core.path_utils as path_utils
 
     db_path = tmp_path / "zero_decrypt_test.db"
     db_worker = DBWorker()
@@ -393,7 +393,7 @@ def test_startup_no_legacy_audio_zero_documents_table_queries(tmp_path):
     clear_connection_cache(only_current_and_inactive=False)
 
     # Monkeypatch execute on Database connection to track any query referencing documents table
-    import app.core.db as db_module
+    import smart_autosorter.core.db as db_module
 
     executed_queries = []
     orig_get_db_connection = db_module.get_db_connection
@@ -452,8 +452,8 @@ def test_migrated_database_init_runs_zero_legacy_purge_table_scans(
     tmp_path, monkeypatch
 ):
     """Verify already-migrated standalone and app-store databases skip TF-IDF and vector scans in init_db()."""
-    import app.core.db as db_module
-    from app.core.store import STORE_MIGRATIONS, open_store
+    import smart_autosorter.core.db as db_module
+    from smart_autosorter.core.store import STORE_MIGRATIONS, open_store
 
     forbidden_tables = ("tfidf_doc_terms", "tfidf_vocab", "document_vectors")
 

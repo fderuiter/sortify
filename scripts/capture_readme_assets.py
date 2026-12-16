@@ -100,8 +100,8 @@ async def capture_tui_svg(theme_name: str, prefix: str) -> str:
     """Render AutoSorterTUI headlessly in the requested Textual theme."""
     os.environ.setdefault("PYTHON_KEYRING_BACKEND", "keyring.backends.fail.Keyring")
 
-    from app.config import AppSettings
-    from app.ui.tui import AutoSorterTUI
+    from smart_autosorter.config import AppSettings
+    from smart_autosorter.ui.tui import AutoSorterTUI
 
     settings = AppSettings()
     settings._settings_model.AI_CONSENT_GRANTED = True

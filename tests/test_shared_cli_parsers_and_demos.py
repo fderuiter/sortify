@@ -12,11 +12,11 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from app.cli.undo_cli import register_subparser as register_undo_subparser
-from app.config import AppSettings
-from app.core.sample_corpus import SAMPLE_CORPUS_ITEMS
-from app.demo import ensure_demo_workspace
-from app.main import (
+from smart_autosorter.cli.undo_cli import register_subparser as register_undo_subparser
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.sample_corpus import SAMPLE_CORPUS_ITEMS
+from smart_autosorter.demo import ensure_demo_workspace
+from smart_autosorter.main import (
     _prompt_workspace_selection,
     build_parser,
     handle_config_command,
@@ -272,7 +272,7 @@ def test_daemon_actions_emit_structured_json_before_and_after_subcommand(
         ["daemon", action, str(watch_dir), "--json"],
     ):
         with patch(
-            "app.core.ipc.DaemonIPCClient.send_command",
+            "smart_autosorter.core.ipc.DaemonIPCClient.send_command",
             new=AsyncMock(return_value=dict(mock_payload)),
         ) as mocked_send:
             code, stdout, stderr = _invoke_cli(
@@ -602,7 +602,10 @@ def test_demo_starter_packs_scope_routing_consistency_and_keep_existing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Demo entry points activate scoped starter packs, leave globals clean, and preserve custom rules."""
-    from app.core.rule_scopes import normalize_folder_scope_key, resolve_scoped_settings
+    from smart_autosorter.core.rule_scopes import (
+        normalize_folder_scope_key,
+        resolve_scoped_settings,
+    )
 
     app_dir = tmp_path / "app_state"
     keys_dir = tmp_path / "app_keys"

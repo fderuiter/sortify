@@ -373,7 +373,7 @@ assert_no_backslashes_in_dest_paths(datas, "datas", is_pre_analysis=True)
 assert_no_backslashes_in_dest_paths(binaries, "binaries", is_pre_analysis=True)
 
 a = Analysis(
-    ['app/main.py'],
+    ['smart_autosorter/main.py'],
     pathex=[],
     binaries=binaries,
     datas=datas,

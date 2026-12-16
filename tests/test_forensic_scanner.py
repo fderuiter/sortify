@@ -5,7 +5,7 @@ import os
 import tempfile
 import zipfile
 
-from app.core.forensic_scanner import ForensicScanner
+from smart_autosorter.core.forensic_scanner import ForensicScanner
 
 
 def test_sha256_computation():
@@ -219,7 +219,7 @@ def test_parse_eml_attachment_outside_destination_skipped(caplog):
 
         dest = os.path.join(tmpdir, "eml_out")
         with patch(
-            "app.core.forensic_scanner.sanitize_filename",
+            "smart_autosorter.core.forensic_scanner.sanitize_filename",
             return_value=("../../../escaped.txt", True),
         ):
             with caplog.at_level(logging.WARNING):
@@ -325,7 +325,9 @@ def test_duplicate_text_extraction_bypassed():
         with open(doc3, "w") as f:
             f.write("Unique file content")
 
-        with patch("app.core.forensic_scanner.extract_file_text") as mock_extract:
+        with patch(
+            "smart_autosorter.core.forensic_scanner.extract_file_text"
+        ) as mock_extract:
             mock_extract.side_effect = lambda path: (
                 f"Extracted text from {os.path.basename(path)}"
             )

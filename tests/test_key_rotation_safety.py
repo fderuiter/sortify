@@ -9,11 +9,11 @@ import keyring
 import pytest
 from cryptography.fernet import Fernet
 
-import app.core.crypto as crypto
-import app.core.db_conn as db_conn
-from app.core.crypto import CryptoManager, SessionCrypto
-from app.core.db_conn import clear_connection_cache, get_db_connection
-from app.core.exceptions import CryptoError
+import smart_autosorter.core.crypto as crypto
+import smart_autosorter.core.db_conn as db_conn
+from smart_autosorter.core.crypto import CryptoManager, SessionCrypto
+from smart_autosorter.core.db_conn import clear_connection_cache, get_db_connection
+from smart_autosorter.core.exceptions import CryptoError
 
 NEW_KEY = Fernet.generate_key().decode("utf-8")
 

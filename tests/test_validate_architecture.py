@@ -9,7 +9,7 @@ from scripts.validate_architecture import main
 def parsed_app_files():
     from scripts.validate_architecture import _collect_parsed_app_files
 
-    return _collect_parsed_app_files("app")
+    return _collect_parsed_app_files("smart_autosorter")
 
 
 @pytest.mark.slow
@@ -21,7 +21,9 @@ def test_validate_architecture_full_scan_pass(monkeypatch):
 
 
 def test_validate_architecture_incremental_pass(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["validate_architecture.py", "app/core/crypto.py"])
+    monkeypatch.setattr(
+        sys, "argv", ["validate_architecture.py", "smart_autosorter/core/crypto.py"]
+    )
     with pytest.raises(SystemExit) as exc_info:
         main()
     assert exc_info.value.code == 0
@@ -48,7 +50,7 @@ def _run_duplication_check(
     )
 
     function_hashes: dict[str, list[tuple[str, int, str]]] = {}
-    for filepath, tree in _collect_parsed_app_files("app"):
+    for filepath, tree in _collect_parsed_app_files("smart_autosorter"):
         if target_files is None or filepath in target_files:
             ArchitectureASTVisitor(
                 filepath, errors, function_hashes=function_hashes
@@ -69,7 +71,7 @@ def test_validate_architecture_incremental_duplication_order_independent(
     monkeypatch, tmp_path
 ):
     monkeypatch.chdir(tmp_path)
-    core_dir = tmp_path / "app" / "core"
+    core_dir = tmp_path / "smart_autosorter" / "core"
     core_dir.mkdir(parents=True, exist_ok=True)
 
     # File A and File B have identical functions
@@ -79,8 +81,8 @@ def test_validate_architecture_incremental_duplication_order_independent(
     file_a.write_text(fn_code, encoding="utf-8")
     file_b.write_text(fn_code, encoding="utf-8")
 
-    path_a = "app/core/zz_dup_a.py"
-    path_b = "app/core/zz_dup_b.py"
+    path_a = "smart_autosorter/core/zz_dup_a.py"
+    path_b = "smart_autosorter/core/zz_dup_b.py"
 
     # Test incremental target on File A
     errors_a: list[str] = []
@@ -101,7 +103,7 @@ def test_validate_architecture_same_file_ui_duplicate_methods_fail(
     monkeypatch, tmp_path
 ):
     monkeypatch.chdir(tmp_path)
-    modals_dir = tmp_path / "app" / "ui" / "modals"
+    modals_dir = tmp_path / "smart_autosorter" / "ui" / "modals"
     modals_dir.mkdir(parents=True, exist_ok=True)
 
     modal_file = modals_dir / "dup_modal.py"
@@ -116,7 +118,7 @@ def test_validate_architecture_same_file_ui_duplicate_methods_fail(
         "        self.action_close()\n",
         encoding="utf-8",
     )
-    rel_path = "app/ui/modals/dup_modal.py"
+    rel_path = "smart_autosorter/ui/modals/dup_modal.py"
 
     full_errors: list[str] = []
     _run_duplication_check(full_errors)
@@ -168,7 +170,7 @@ def test_validate_architecture_flags_duplicate_multi_stmt_nested_closures(
     monkeypatch, tmp_path
 ):
     monkeypatch.chdir(tmp_path)
-    core_dir = tmp_path / "app" / "core"
+    core_dir = tmp_path / "smart_autosorter" / "core"
     core_dir.mkdir(parents=True, exist_ok=True)
 
     closure_body = (
@@ -196,17 +198,19 @@ def test_validate_architecture_flags_duplicate_multi_stmt_nested_closures(
     )
 
     inc_errors: list[str] = []
-    _run_duplication_check(inc_errors, target_files={"app/core/closure_b.py"})
+    _run_duplication_check(
+        inc_errors, target_files={"smart_autosorter/core/closure_b.py"}
+    )
     assert any(
         "Duplicate function body found for '_flush_b'" in err
-        and "app/core/closure_a.py" in err
+        and "smart_autosorter/core/closure_a.py" in err
         for err in inc_errors
     )
 
 
 def test_validate_architecture_ignores_short_nested_closures(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
-    core_dir = tmp_path / "app" / "core"
+    core_dir = tmp_path / "smart_autosorter" / "core"
     core_dir.mkdir(parents=True, exist_ok=True)
 
     (core_dir / "short_a.py").write_text(
@@ -235,7 +239,7 @@ def test_validate_architecture_flags_renamed_same_file_multi_stmt_clones(
     monkeypatch, tmp_path
 ):
     monkeypatch.chdir(tmp_path)
-    core_dir = tmp_path / "app" / "core"
+    core_dir = tmp_path / "smart_autosorter" / "core"
     core_dir.mkdir(parents=True, exist_ok=True)
 
     target = core_dir / "renamed_clones.py"
@@ -254,7 +258,7 @@ def test_validate_architecture_flags_renamed_same_file_multi_stmt_clones(
         "    return ans\n",
         encoding="utf-8",
     )
-    rel_path = "app/core/renamed_clones.py"
+    rel_path = "smart_autosorter/core/renamed_clones.py"
 
     full_errors: list[str] = []
     _run_duplication_check(full_errors)
@@ -280,22 +284,22 @@ def test_modal_shell_conventions_flag_direct_modal_screen_and_inlined_css():
 
     bad_source = (
         "from textual.screen import ModalScreen\n"
-        "from app.ui.layout import ResponsiveModalScreen\n\n"
+        "from smart_autosorter.ui.layout import ResponsiveModalScreen\n\n"
         "class LegacyDialogModal(ModalScreen[bool]):\n"
         '    CSS = "LegacyDialogModal { align: center middle; background: rgba(0, 0, 0, 0.6); }"\n\n'
         "class ReInlinedModal(ResponsiveModalScreen[None]):\n"
         '    MODAL_CSS = ".button-row { dock: bottom; align: right middle; }"\n'
     )
     good_source = (
-        "from app.ui.layout import ResponsiveModalScreen\n\n"
+        "from smart_autosorter.ui.layout import ResponsiveModalScreen\n\n"
         "class CleanModal(ResponsiveModalScreen[bool]):\n"
         '    MODAL_CSS = ".modal-box { max-width: 60; }"\n'
     )
 
     errors: list[str] = []
     for filepath, tree in (
-        ("app/ui/modals/bad.py", ast.parse(bad_source)),
-        ("app/ui/modals/good.py", ast.parse(good_source)),
+        ("smart_autosorter/ui/modals/bad.py", ast.parse(bad_source)),
+        ("smart_autosorter/ui/modals/good.py", ast.parse(good_source)),
     ):
         ArchitectureASTVisitor(filepath, errors).visit(tree)
     assert any("inherits directly from 'ModalScreen'" in err for err in errors)
@@ -310,7 +314,7 @@ def test_modal_shell_conventions_reject_unnested_breakpoint_selectors():
     from scripts.validate_architecture import ArchitectureASTVisitor
 
     bad_top_level = (
-        "from app.ui.layout import ResponsiveModalScreen\n\n"
+        "from smart_autosorter.ui.layout import ResponsiveModalScreen\n\n"
         "class TopLevelCompactModal(ResponsiveModalScreen[None]):\n"
         '    MODAL_CSS = ".compact .modal-box { width: 98%; }"\n\n'
         "class TopLevelNarrowModal(ResponsiveModalScreen[None]):\n"
@@ -321,7 +325,7 @@ def test_modal_shell_conventions_reject_unnested_breakpoint_selectors():
         '    MODAL_CSS = "&.compact .modal-box { width: 98%; }"\n'
     )
     good_nested = (
-        "from app.ui.layout import ResponsiveModalScreen\n\n"
+        "from smart_autosorter.ui.layout import ResponsiveModalScreen\n\n"
         "class ProperlyNestedModal(ResponsiveModalScreen[None]):\n"
         '    MODAL_CSS = """\n'
         "    .narrow-input { width: 12; }\n"
@@ -334,8 +338,8 @@ def test_modal_shell_conventions_reject_unnested_breakpoint_selectors():
 
     errors: list[str] = []
     for filepath, tree in (
-        ("app/ui/modals/bad_bp.py", ast.parse(bad_top_level)),
-        ("app/ui/modals/good_bp.py", ast.parse(good_nested)),
+        ("smart_autosorter/ui/modals/bad_bp.py", ast.parse(bad_top_level)),
+        ("smart_autosorter/ui/modals/good_bp.py", ast.parse(good_nested)),
     ):
         ArchitectureASTVisitor(filepath, errors).visit(tree)
     for cls_name in (
@@ -355,13 +359,13 @@ def test_validate_architecture_incremental_violation(monkeypatch, tmp_path):
     bad_file = tmp_path / "bad_module.py"
     bad_file.write_text("import sys\nx = sys.frozen\n", encoding="utf-8")
 
-    rel_path = f"app/{bad_file.name}"
+    rel_path = f"smart_autosorter/{bad_file.name}"
     real_bad_path = tmp_path / rel_path
     real_bad_path.parent.mkdir(parents=True, exist_ok=True)
     real_bad_path.write_text("import sys\nx = sys.frozen\n", encoding="utf-8")
 
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "app").mkdir(exist_ok=True)
+    (tmp_path / "smart_autosorter").mkdir(exist_ok=True)
 
     monkeypatch.setattr(sys, "argv", ["validate_architecture.py", rel_path])
     with pytest.raises(SystemExit) as exc_info:
@@ -380,52 +384,73 @@ def _layer_errors(filepath, source):
 
 
 def test_import_layers_flag_function_local_upward_import():
-    source = "def f():\n    from app.ui.notifications import NotificationManager\n"
-    errors = _layer_errors("app/core/example.py", source)
+    source = "def f():\n    from smart_autosorter.ui.notifications import NotificationManager\n"
+    errors = _layer_errors("smart_autosorter/core/example.py", source)
     assert len(errors) == 1
-    assert "app/core/example.py:2" in errors[0]
-    assert "'app.ui'" in errors[0]
+    assert "smart_autosorter/core/example.py:2" in errors[0]
+    assert "'smart_autosorter.ui'" in errors[0]
 
 
 def test_import_layers_flag_entrypoint_and_tooling_imports():
-    assert _layer_errors("app/ui/view.py", "import app.main\n")
-    assert _layer_errors("app/cli/tool.py", "from app.main import build_parser\n")
-    assert _layer_errors("app/main.py", "import pytest\n")
-    assert _layer_errors("app/core/x.py", "from scripts import validate_links\n")
+    assert _layer_errors(
+        "smart_autosorter/ui/view.py", "import smart_autosorter.main\n"
+    )
+    assert _layer_errors(
+        "smart_autosorter/cli/tool.py",
+        "from smart_autosorter.main import build_parser\n",
+    )
+    assert _layer_errors("smart_autosorter/main.py", "import pytest\n")
+    assert _layer_errors(
+        "smart_autosorter/core/x.py", "from scripts import validate_links\n"
+    )
 
 
 def test_import_layers_allow_downward_and_similar_names():
-    assert not _layer_errors("app/ui/view.py", "from app.core import mover\n")
-    assert not _layer_errors("app/core/x.py", "import app.main_helpers\n")
-    assert not _layer_errors("app/core/x.py", "from . import ui\n")
-    assert not _layer_errors("app/config.py", "import app.ui\n")
+    assert not _layer_errors(
+        "smart_autosorter/ui/view.py", "from smart_autosorter.core import mover\n"
+    )
+    assert not _layer_errors(
+        "smart_autosorter/core/x.py", "import smart_autosorter.main_helpers\n"
+    )
+    assert not _layer_errors("smart_autosorter/core/x.py", "from . import ui\n")
+    assert not _layer_errors(
+        "smart_autosorter/config.py", "import smart_autosorter.ui\n"
+    )
 
 
 def test_import_layers_have_no_docs_generator_exemption():
-    # The docs generator moved to scripts/, so app.cli gets no exemption.
-    assert _layer_errors("app/cli/generate_docs.py", "import sandbox_cli\n")
+    # The docs generator moved to scripts/, so smart_autosorter.cli gets no exemption.
+    assert _layer_errors(
+        "smart_autosorter/cli/generate_docs.py", "import sandbox_cli\n"
+    )
 
 
 @pytest.mark.parametrize(
     "source",
     [
-        "import app.ui.tui",
-        "from app.ui.tui import AutoSorterTUI",
-        "from app.ui import tui",
+        "import smart_autosorter.ui.tui",
+        "from smart_autosorter.ui.tui import AutoSorterTUI",
+        "from smart_autosorter.ui import tui",
         "def f():\n    from ...ui import tui",
         "def f():\n    from ...ui.tui import AutoSorterTUI",
     ],
 )
 def test_plugin_cannot_import_full_tui(source):
-    assert _layer_errors("app/plugins/example/views.py", source)
+    assert _layer_errors("smart_autosorter/plugins/example/views.py", source)
 
 
 def test_relative_imports_resolve_from_package_initializers():
-    assert _layer_errors("app/plugins/example/__init__.py", "from ...ui import tui")
-    assert _layer_errors("app/core/example.py", "from ..ui import notifications")
-    assert not _layer_errors("app/plugins/example/views.py", "from ...ui import a11y")
+    assert _layer_errors(
+        "smart_autosorter/plugins/example/__init__.py", "from ...ui import tui"
+    )
+    assert _layer_errors(
+        "smart_autosorter/core/example.py", "from ..ui import notifications"
+    )
     assert not _layer_errors(
-        "app/plugins/example/views.py", "from ...ui.a11y import A11yMixin"
+        "smart_autosorter/plugins/example/views.py", "from ...ui import a11y"
+    )
+    assert not _layer_errors(
+        "smart_autosorter/plugins/example/views.py", "from ...ui.a11y import A11yMixin"
     )
 
 
@@ -438,7 +463,7 @@ def _settings_key_errors(
 
     errors: list[str] = []
     ArchitectureASTVisitor(
-        "app/core/x.py", errors, declared_settings=set(declared)
+        "smart_autosorter/core/x.py", errors, declared_settings=set(declared)
     ).visit(ast.parse(source))
     return errors
 
@@ -471,7 +496,9 @@ def _global_errors(source):
     from scripts.validate_architecture import ArchitectureASTVisitor
 
     errors: list[str] = []
-    ArchitectureASTVisitor("app/core/x.py", errors).visit(ast.parse(source))
+    ArchitectureASTVisitor("smart_autosorter/core/x.py", errors).visit(
+        ast.parse(source)
+    )
     return errors
 
 
@@ -507,7 +534,9 @@ def _detection_errors(source):
     from scripts.validate_architecture import ArchitectureASTVisitor
 
     errors: list[str] = []
-    ArchitectureASTVisitor("app/core/x.py", errors).visit(ast.parse(source))
+    ArchitectureASTVisitor("smart_autosorter/core/x.py", errors).visit(
+        ast.parse(source)
+    )
     return errors
 
 
@@ -536,7 +565,7 @@ def test_app_has_no_test_detection(parsed_app_files):
     assert errors == []
 
 
-def _ml_errors(source, filepath="app/core/example.py"):
+def _ml_errors(source, filepath="smart_autosorter/core/example.py"):
     import ast
 
     from scripts.validate_architecture import ArchitectureASTVisitor
@@ -560,13 +589,13 @@ def _ml_errors(source, filepath="app/core/example.py"):
 def test_lazy_ml_imports_flag_top_level_packages(pkg):
     errors_import = _ml_errors(f"import {pkg}\n")
     assert len(errors_import) == 1
-    assert "app/core/example.py:1" in errors_import[0]
+    assert "smart_autosorter/core/example.py:1" in errors_import[0]
     assert pkg in errors_import[0]
     assert "lazily imported" in errors_import[0]
 
     errors_from = _ml_errors(f"from {pkg} import helper\n")
     assert len(errors_from) == 1
-    assert "app/core/example.py:1" in errors_from[0]
+    assert "smart_autosorter/core/example.py:1" in errors_from[0]
     assert pkg in errors_from[0]
 
 
@@ -699,13 +728,13 @@ def test_validate_architecture_incremental_ml_violation(monkeypatch, tmp_path):
     bad_file = tmp_path / "bad_ml_module.py"
     bad_file.write_text("import torch\n", encoding="utf-8")
 
-    rel_path = f"app/{bad_file.name}"
+    rel_path = f"smart_autosorter/{bad_file.name}"
     real_bad_path = tmp_path / rel_path
     real_bad_path.parent.mkdir(parents=True, exist_ok=True)
     real_bad_path.write_text("import torch\n", encoding="utf-8")
 
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "app").mkdir(exist_ok=True)
+    (tmp_path / "smart_autosorter").mkdir(exist_ok=True)
 
     monkeypatch.setattr(sys, "argv", ["validate_architecture.py", rel_path])
     with pytest.raises(SystemExit) as exc_info:
@@ -718,7 +747,7 @@ def test_validate_architecture_incremental_ml_violation(monkeypatch, tmp_path):
     [
         "DBWorker()",
         "def f():\n    db_worker.DBWorker()",
-        "from app.core.db_worker import DBWorker as Writer\nWriter()",
+        "from smart_autosorter.core.db_worker import DBWorker as Writer\nWriter()",
     ],
 )
 def test_writer_construction_requires_composition_root(source):
@@ -727,29 +756,33 @@ def test_writer_construction_requires_composition_root(source):
     from scripts.validate_architecture import ArchitectureASTVisitor
 
     errors: list[str] = []
-    ArchitectureASTVisitor("app/ui/example.py", errors).visit(ast.parse(source))
+    ArchitectureASTVisitor("smart_autosorter/ui/example.py", errors).visit(
+        ast.parse(source)
+    )
     assert errors
     errors = []
-    ArchitectureASTVisitor("app/core/services.py", errors).visit(ast.parse(source))
+    ArchitectureASTVisitor("smart_autosorter/core/services.py", errors).visit(
+        ast.parse(source)
+    )
     assert not errors
 
 
 def test_validate_architecture_single_app_walk_and_zero_deepcopy(monkeypatch, tmp_path):
-    """Verify full validate_architecture scan walks app/ once, parses each app file once, and skips copy.deepcopy."""
+    """Verify full validate_architecture scan walks smart_autosorter/ once, parses each app file once, and skips copy.deepcopy."""
     import ast
     import copy
     import os
 
     from scripts.diagram_schema import SYSTEM_DIAGRAM_SPECS
 
-    core_dir = tmp_path / "app" / "core"
-    modals_dir = tmp_path / "app" / "ui" / "modals"
+    core_dir = tmp_path / "smart_autosorter" / "core"
+    modals_dir = tmp_path / "smart_autosorter" / "ui" / "modals"
     diagrams_dir = tmp_path / "docs" / "assets" / "diagrams"
     core_dir.mkdir(parents=True)
     modals_dir.mkdir(parents=True)
     diagrams_dir.mkdir(parents=True)
 
-    (tmp_path / "app" / "config.py").write_text(
+    (tmp_path / "smart_autosorter" / "config.py").write_text(
         "class Settings:\n    MAX_DEPTH: int = 3\n",
         encoding="utf-8",
     )
@@ -760,7 +793,7 @@ def test_validate_architecture_single_app_walk_and_zero_deepcopy(monkeypatch, tm
         encoding="utf-8",
     )
     (modals_dir / "sample_modal.py").write_text(
-        "from app.ui.layout import ResponsiveModalScreen\n\n"
+        "from smart_autosorter.ui.layout import ResponsiveModalScreen\n\n"
         "class SampleModal(ResponsiveModalScreen[bool]):\n"
         '    MODAL_CSS = "SampleModal { &.compact .modal-box { max-width: 60; } }"\n\n'
         "    def format_summary(self, count: int) -> str:\n"
@@ -781,7 +814,7 @@ def test_validate_architecture_single_app_walk_and_zero_deepcopy(monkeypatch, tm
 
     def counting_walk(top, *args, **kwargs):
         nonlocal app_walk_calls
-        if str(top) == "app":
+        if str(top) == "smart_autosorter":
             app_walk_calls += 1
         return real_walk(top, *args, **kwargs)
 
@@ -789,7 +822,9 @@ def test_validate_architecture_single_app_walk_and_zero_deepcopy(monkeypatch, tm
     parsed_files: list[str] = []
 
     def counting_parse(source, filename="<unknown>", *args, **kwargs):
-        if isinstance(filename, str) and filename.replace("\\", "/").startswith("app/"):
+        if isinstance(filename, str) and filename.replace("\\", "/").startswith(
+            "smart_autosorter/"
+        ):
             parsed_files.append(filename.replace("\\", "/"))
         return real_parse(source, filename, *args, **kwargs)
 
@@ -815,7 +850,7 @@ def test_validate_architecture_single_app_walk_and_zero_deepcopy(monkeypatch, tm
 def test_validate_architecture_full_scan_visits_each_ast_once_without_ast_walk(
     monkeypatch,
 ):
-    """Verify full scan visits each parsed app/ Module AST once and never calls ast.walk."""
+    """Verify full scan visits each parsed smart_autosorter/ Module AST once and never calls ast.walk."""
     import ast
 
     real_parse = ast.parse
@@ -850,7 +885,9 @@ def test_validate_architecture_full_scan_visits_each_ast_once_without_ast_walk(
         with pytest.raises(SystemExit) as exc_info:
             main()
     assert exc_info.value.code == 0
-    app_parses = [p for p in parsed_paths if p.startswith("app/") or "/app/" in p]
+    app_parses = [
+        p for p in parsed_paths if p.startswith("smart_autosorter/") or "/app/" in p
+    ]
     script_parses = [
         p for p in parsed_paths if p.startswith("scripts/") or "/scripts/" in p
     ]
@@ -901,7 +938,7 @@ def test_validate_architecture_drifted_diagram_inputs_fail_without_parsing_app(
     )
 
     monkeypatch.chdir(tmp_path)
-    guard_msg = "app/ ASTs must not be parsed for diagram-only inputs"
+    guard_msg = "smart_autosorter/ ASTs must not be parsed for diagram-only inputs"
     _forbid_app_ast_parse(monkeypatch, guard_msg)
 
     for cli_arg in (
@@ -925,7 +962,8 @@ def test_validate_architecture_targeted_diagram_hydrates_single_spec(monkeypatch
     diagram_schema._INSTANTIATED_SPECS.clear()
     try:
         _forbid_app_ast_parse(
-            monkeypatch, "app/ ASTs must not be parsed for diagram asset checks"
+            monkeypatch,
+            "smart_autosorter/ ASTs must not be parsed for diagram asset checks",
         )
         monkeypatch.setattr(
             sys,
@@ -942,9 +980,11 @@ def test_validate_architecture_targeted_diagram_hydrates_single_spec(monkeypatch
 
 
 def test_validate_architecture_non_core_edit_defers_diagram_schema_import(monkeypatch):
-    """Non-core app/ edits do not import scripts.diagram_schema."""
+    """Non-core smart_autosorter/ edits do not import scripts.diagram_schema."""
     monkeypatch.setitem(sys.modules, "scripts.diagram_schema", None)
-    monkeypatch.setattr(sys, "argv", ["validate_architecture.py", "app/main.py"])
+    monkeypatch.setattr(
+        sys, "argv", ["validate_architecture.py", "smart_autosorter/main.py"]
+    )
     with pytest.raises(SystemExit) as exc_info:
         main()
     assert exc_info.value.code == 0
@@ -953,12 +993,12 @@ def test_validate_architecture_non_core_edit_defers_diagram_schema_import(monkey
 def test_validate_architecture_config_and_pyproject_escalate_to_full_scan(
     monkeypatch, tmp_path
 ):
-    """Passing pyproject.toml or app/config.py runs full Settings and architecture validation."""
+    """Passing pyproject.toml or smart_autosorter/config.py runs full Settings and architecture validation."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / "pyproject.toml").write_text(
         "[project]\nname = 'test'\n", encoding="utf-8"
     )
-    app_dir = tmp_path / "app"
+    app_dir = tmp_path / "smart_autosorter"
     app_dir.mkdir()
     (app_dir / "config.py").write_text(
         "class Settings:\n    DECLARED_KEY: int = 1\n", encoding="utf-8"
@@ -967,7 +1007,7 @@ def test_validate_architecture_config_and_pyproject_escalate_to_full_scan(
         'val = getattr(settings, "UNDECLARED_KEY", 0)\n', encoding="utf-8"
     )
 
-    for trigger in ("pyproject.toml", "app/config.py"):
+    for trigger in ("pyproject.toml", "smart_autosorter/config.py"):
         monkeypatch.setattr(sys, "argv", ["validate_architecture.py", trigger])
         with pytest.raises(SystemExit) as exc_info:
             main()
@@ -1000,9 +1040,11 @@ def test_writer_construction_catches_alias_imported_after_call():
 
     from scripts.validate_architecture import ArchitectureASTVisitor
 
-    source = "def build():\n    return Writer()\n\nfrom app.core.db_worker import DBWorker as Writer\n"
+    source = "def build():\n    return Writer()\n\nfrom smart_autosorter.core.db_worker import DBWorker as Writer\n"
     errors: list[str] = []
-    ArchitectureASTVisitor("app/ui/example.py", errors).visit(ast.parse(source))
+    ArchitectureASTVisitor("smart_autosorter/ui/example.py", errors).visit(
+        ast.parse(source)
+    )
     assert len(errors) == 1
     assert "DBWorker" in errors[0]
 
@@ -1010,15 +1052,15 @@ def test_writer_construction_catches_alias_imported_after_call():
 def test_validate_architecture_ast_cache_detects_duplicate_against_cached_file(
     monkeypatch, tmp_path
 ):
-    """Verify warm AST cache skips reparsing unchanged app/ files while still catching cross-file duplicates and failing closed on corruption."""
+    """Verify warm AST cache skips reparsing unchanged smart_autosorter/ files while still catching cross-file duplicates and failing closed on corruption."""
     import ast
 
     import scripts.validate_architecture as va
 
     monkeypatch.chdir(tmp_path)
-    core_dir = tmp_path / "app" / "core"
+    core_dir = tmp_path / "smart_autosorter" / "core"
     core_dir.mkdir(parents=True, exist_ok=True)
-    (tmp_path / "app" / "config.py").write_text(
+    (tmp_path / "smart_autosorter" / "config.py").write_text(
         "class Settings:\n    DEBUG: bool = False\n", encoding="utf-8"
     )
     (core_dir / "original.py").write_text(
@@ -1066,18 +1108,18 @@ def test_validate_architecture_ast_cache_detects_duplicate_against_cached_file(
     scoped_errors: list[str] = []
     va._run_ast_validation(
         scoped_errors,
-        target_files={"app/core/staged.py"},
+        target_files={"smart_autosorter/core/staged.py"},
         use_cache=True,
         cache_path=cache_path,
     )
     assert any(
         "Duplicate function body found for 'compute_score_copy'" in err
-        and "app/core/original.py" in err
+        and "smart_autosorter/core/original.py" in err
         for err in scoped_errors
     )
-    assert "app/core/staged.py" in parsed_filenames
-    assert "app/core/original.py" not in parsed_filenames, (
-        "Unchanged cached app/ files should reuse cached function hashes without ast.parse"
+    assert "smart_autosorter/core/staged.py" in parsed_filenames
+    assert "smart_autosorter/core/original.py" not in parsed_filenames, (
+        "Unchanged cached smart_autosorter/ files should reuse cached function hashes without ast.parse"
     )
 
     # 3. Corrupt cache fails closed and reparses original.py
@@ -1086,11 +1128,11 @@ def test_validate_architecture_ast_cache_detects_duplicate_against_cached_file(
     corrupt_errors: list[str] = []
     va._run_ast_validation(
         corrupt_errors,
-        target_files={"app/core/staged.py"},
+        target_files={"smart_autosorter/core/staged.py"},
         use_cache=True,
         cache_path=cache_path,
     )
-    assert "app/core/original.py" in parsed_filenames
+    assert "smart_autosorter/core/original.py" in parsed_filenames
     assert any("compute_score_copy" in err for err in corrupt_errors)
 
     # 4. use_cache=False (--no-cache) reparses original.py
@@ -1098,11 +1140,11 @@ def test_validate_architecture_ast_cache_detects_duplicate_against_cached_file(
     nocache_errors: list[str] = []
     va._run_ast_validation(
         nocache_errors,
-        target_files={"app/core/staged.py"},
+        target_files={"smart_autosorter/core/staged.py"},
         use_cache=False,
         cache_path=cache_path,
     )
-    assert "app/core/original.py" in parsed_filenames
+    assert "smart_autosorter/core/original.py" in parsed_filenames
     assert any("compute_score_copy" in err for err in nocache_errors)
 
 
@@ -1170,7 +1212,7 @@ def test_validate_architecture_enforces_canonical_registry_on_scripts_without_ap
     # Script using app/-only forbidden patterns (Settings, DBWorker, ModalScreen, sys.frozen) must pass
     (scripts_dir / "tooling.py").write_text(
         "import sys\n"
-        "from app.core.db_worker import DBWorker\n"
+        "from smart_autosorter.core.db_worker import DBWorker\n"
         "from textual.screen import ModalScreen\n\n"
         "class FakeModal(ModalScreen):\n"
         "    CSS = 'FakeModal { align: center middle; }'\n\n"
@@ -1226,7 +1268,7 @@ def test_validate_architecture_flags_duplicated_test_isolation_and_session_fixtu
         "import pytest\n\n"
         "@pytest.fixture(autouse=True)\n"
         "def suppress_abandoned_sessions(monkeypatch):\n"
-        "    monkeypatch.setattr('app.core.session_catalog.find_abandoned_sessions', lambda *a, **k: [])\n\n"
+        "    monkeypatch.setattr('smart_autosorter.core.session_catalog.find_abandoned_sessions', lambda *a, **k: [])\n\n"
         "@pytest.fixture\n"
         "def isolated_app_dir(monkeypatch, tmp_path):\n"
         "    monkeypatch.setenv('AUTOSORTER_APP_DIR', str(tmp_path))\n"
@@ -1241,7 +1283,7 @@ def test_validate_architecture_flags_duplicated_test_isolation_and_session_fixtu
         "def custom_env(isolated_app_dir):\n"
         "    return isolated_app_dir\n\n"
         "def test_inline_override(monkeypatch, custom_env):\n"
-        "    monkeypatch.setattr('app.core.session_catalog.find_abandoned_sessions', lambda *a, **k: ['x'])\n"
+        "    monkeypatch.setattr('smart_autosorter.core.session_catalog.find_abandoned_sessions', lambda *a, **k: ['x'])\n"
         "    monkeypatch.setenv('AUTOSORTER_APP_DIR', str(custom_env))\n",
         encoding="utf-8",
     )
@@ -1260,7 +1302,7 @@ def test_validate_architecture_flags_duplicated_test_isolation_and_session_fixtu
         "import pytest\n\n"
         "@pytest.fixture(autouse=True)\n"
         "def mock_find_abandoned_sessions(monkeypatch):\n"
-        "    monkeypatch.setattr('app.core.session_catalog.find_abandoned_sessions', lambda *a, **k: [])\n\n"
+        "    monkeypatch.setattr('smart_autosorter.core.session_catalog.find_abandoned_sessions', lambda *a, **k: [])\n\n"
         "@pytest.fixture(autouse=True)\n"
         "def local_isolated_dir(monkeypatch, tmp_path):\n"
         "    monkeypatch.setenv('AUTOSORTER_APP_DIR', str(tmp_path))\n",

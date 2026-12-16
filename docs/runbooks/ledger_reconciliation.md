@@ -33,9 +33,9 @@ When headless sorting jobs or background daemon tasks are interrupted—due to s
 
 Sortify implements an append-only canonical move ledger (`moves` table, ADR 0006) in the unified application store (`sortify.db`, ADR 0008) to guarantee filesystem integrity and prevent data loss during moves:
 
-- **Unified Application Store**: By default, the `moves` table lives inside `~/.autosorter/sortify.db` (or `$AUTOSORTER_APP_DIR/sortify.db`). Existing historical records from older `step_ledger`, `transaction_ledger`, and sidecar `transaction_ledger.db` stores are automatically imported into `moves` during store migrations (`app/core/store.py`, `app/core/moves.py`).
+- **Unified Application Store**: By default, the `moves` table lives inside `~/.autosorter/sortify.db` (or `$AUTOSORTER_APP_DIR/sortify.db`). Existing historical records from older `step_ledger`, `transaction_ledger`, and sidecar `transaction_ledger.db` stores are automatically imported into `moves` during store migrations (`smart_autosorter/core/store.py`, `smart_autosorter/core/moves.py`).
 - **Two-Phase Commit**:
-  1. **Intent Logging**: Before moving any physical bytes on disk, Sortify commits an `intent` row (reported by CLI status as `PENDING`) via `MoveLedger.record_intent` in `app/core/moves.py`.
+  1. **Intent Logging**: Before moving any physical bytes on disk, Sortify commits an `intent` row (reported by CLI status as `PENDING`) via `MoveLedger.record_intent` in `smart_autosorter/core/moves.py`.
   2. **Physical Move & Verification**: Any preexisting destination file is safely displaced before overwrite (ADR 0005), the file is moved on disk, and the row transitions to `done` and `verified` once content hashes match.
   3. **Failure & Interruption Handling**: If a process crashes while a row is in `intent` (`PENDING`), the next startup or operator `ledger reconcile` command evaluates physical disk state against the recorded SHA-256 hash to roll forward (`done`) or record a structured terminal failure (`ABORTED`, `FAILED_CONFLICT`, or `FAILED_MISSING`).
 
@@ -43,7 +43,7 @@ Sortify implements an append-only canonical move ledger (`moves` table, ADR 0006
 
 ## Transaction Lifecycle and State Transitions
 
-Defined in `app/core/moves.py`, `MoveLedger` persists four canonical states (`intent`, `done`, `verified`, `failed`) and surfaces operator-facing status codes in `smart-autosorter ledger`:
+Defined in `smart_autosorter/core/moves.py`, `MoveLedger` persists four canonical states (`intent`, `done`, `verified`, `failed`) and surfaces operator-facing status codes in `smart-autosorter ledger`:
 
 ```
                   +-------------------------+
@@ -76,7 +76,7 @@ Defined in `app/core/moves.py`, `MoveLedger` persists four canonical states (`in
 
 ### Allowed State Transitions
 
-Transitions are strictly validated by `_ALLOWED_FROM` in `app/core/moves.py`:
+Transitions are strictly validated by `_ALLOWED_FROM` in `smart_autosorter/core/moves.py`:
 
 - **From `intent` (`PENDING`)**: Allowed to transition to `done` (including reconciled roll-forward) or `failed` (`ABORTED`, `FAILED_CONFLICT`, `FAILED_MISSING`, or move error).
 - **From `done`**: Allowed to transition to `verified` once destination SHA-256 matches `src_sha256`.
@@ -86,7 +86,7 @@ Transitions are strictly validated by `_ALLOWED_FROM` in `app/core/moves.py`:
 
 ## CLI Reference and Practical Invocations
 
-The `smart-autosorter ledger` command group is defined in `app/cli/ledger_cli.py`. Operators use these subcommands for non-interactive maintenance and batch session recovery.
+The `smart-autosorter ledger` command group is defined in `smart_autosorter/cli/ledger_cli.py`. Operators use these subcommands for non-interactive maintenance and batch session recovery.
 
 ### Common Flags
 
@@ -435,7 +435,7 @@ Background directory watching daemons (`smart-autosorter daemon start`) manage a
 
 ### Lock Mechanics & File Locations
 
-Referencing `app/core/ipc.py:L83-L110`:
+Referencing `smart_autosorter/core/ipc.py:L83-L110`:
 - **Lock Files**:
   - `.autosorter.pid`: Written to the base directory of the watched folder. Contains a JSON payload with `pid`, `socket_path`, `auth_token`, and creation timestamp.
   - `.autosorter.sock`: Unix domain socket file created in the base directory (on Linux/macOS) or a loopback TCP listener on `127.0.0.1` (on Windows).
@@ -515,7 +515,7 @@ rm -f /data/staging/.autosorter.sock
 rm -f /data/staging/.autosorter.pid
 ```
 
-*(Note: Starting the daemon via `smart-autosorter daemon start /data/staging` also checks process liveness automatically using `is_process_alive()` in `app/core/ipc.py:L20-L53` and will automatically clean stale lock files if the previous process is dead).*
+*(Note: Starting the daemon via `smart-autosorter daemon start /data/staging` also checks process liveness automatically using `is_process_alive()` in `smart_autosorter/core/ipc.py:L20-L53` and will automatically clean stale lock files if the previous process is dead).*
 
 ---
 
@@ -523,7 +523,7 @@ rm -f /data/staging/.autosorter.pid
 
 - **Interactive Session Recovery Guide**: [Troubleshooting Guide](../troubleshooting.md#session-recovery)
 - **Configuration & Maintenance Reference**: [Administrator Guide](../admin_guide.md)
-- **Canonical Move Ledger Implementation**: `app/core/moves.py`
-- **Key Lifecycle Audit Ledger**: `app/core/ledger.py`
-- **CLI Ledger Command Implementation**: `app/cli/ledger_cli.py`
-- **IPC Server & Lock Management**: `app/core/ipc.py`
+- **Canonical Move Ledger Implementation**: `smart_autosorter/core/moves.py`
+- **Key Lifecycle Audit Ledger**: `smart_autosorter/core/ledger.py`
+- **CLI Ledger Command Implementation**: `smart_autosorter/cli/ledger_cli.py`
+- **IPC Server & Lock Management**: `smart_autosorter/core/ipc.py`

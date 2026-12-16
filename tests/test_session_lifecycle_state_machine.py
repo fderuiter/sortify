@@ -9,10 +9,10 @@ from unittest.mock import patch
 
 import pytest
 
-from app.core.db import DBWorker
-from app.core.db_conn import clear_connection_cache, get_db_connection
-from app.core.exceptions import InvalidStateTransitionError
-from app.core.history import (
+from smart_autosorter.core.db import DBWorker
+from smart_autosorter.core.db_conn import clear_connection_cache, get_db_connection
+from smart_autosorter.core.exceptions import InvalidStateTransitionError
+from smart_autosorter.core.history import (
     ACTIVE,
     COMPLETED,
     FAILED_STATUS,
@@ -20,8 +20,11 @@ from app.core.history import (
     ROLLED_BACK,
     SessionStateMachine,
 )
-from app.core.session_catalog import find_abandoned_sessions, mark_session_abandoned
-from app.core.store import open_store
+from smart_autosorter.core.session_catalog import (
+    find_abandoned_sessions,
+    mark_session_abandoned,
+)
+from smart_autosorter.core.store import open_store
 
 
 @pytest.fixture
@@ -155,7 +158,7 @@ def test_step_unwind_failure_transitions_to_failed_in_db(lifecycle_env):
 
     # 2. Trigger unwind with resilient_move raising PermissionError (file locked)
     with patch(
-        "app.core.resilient_file_ops.resilient_move",
+        "smart_autosorter.core.resilient_file_ops.resilient_move",
         side_effect=PermissionError("File locked by external process"),
     ):
         with pytest.raises(PermissionError) as exc_info:
@@ -204,7 +207,7 @@ def test_move_replay_failure_transitions_to_failed_in_db(lifecycle_env):
 
     # Mock resilient_move to raise PermissionError
     with patch(
-        "app.core.resilient_file_ops.resilient_move",
+        "smart_autosorter.core.resilient_file_ops.resilient_move",
         side_effect=PermissionError("Locked destination"),
     ):
         with pytest.raises((PermissionError, ValueError)):
@@ -455,7 +458,7 @@ def test_blocking_parent_failure_transitions_to_failed_in_db(lifecycle_env):
     moves = history.moves.list_moves(session_id)
 
     with patch(
-        "app.core.history._move_aside_blocking_parents",
+        "smart_autosorter.core.history._move_aside_blocking_parents",
         side_effect=PermissionError("Permission denied during step reversal"),
     ):
         with pytest.raises(PermissionError) as exc_info:

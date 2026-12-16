@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from app.config import AppSettings
-from app.core.pipeline import SortPipeline, drop_scope
-from app.core.session import AppSession
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.pipeline import SortPipeline, drop_scope
+from smart_autosorter.core.session import AppSession
 
 
 def _write_corpus(base: Path) -> None:
@@ -101,7 +101,7 @@ def test_run_moves_the_planned_files(session):
 
 
 def test_result_sorts_audit_records_into_buckets():
-    from app.core.pipeline import SortResult
+    from smart_autosorter.core.pipeline import SortResult
 
     summary = {
         "cancelled": False,
@@ -143,7 +143,7 @@ def test_result_sorts_audit_records_into_buckets():
 
 
 def test_cancelled_result_says_so():
-    from app.core.pipeline import SortResult
+    from smart_autosorter.core.pipeline import SortResult
 
     result = SortResult.from_summary({"cancelled": True}, "_Compliance_Quarantine")
 
@@ -203,7 +203,7 @@ def test_plan_fast_path_and_bypassed_items_options(tmp_path):
     """SortPipeline.plan supports fast_path_only, target_paths, run_metadata_pass, and bypassed_items."""
     from unittest import mock
 
-    from app.core.pipeline import PipelineLifecycleState
+    from smart_autosorter.core.pipeline import PipelineLifecycleState
 
     src = tmp_path / "src"
     src.mkdir()
@@ -221,7 +221,7 @@ def test_plan_fast_path_and_bypassed_items_options(tmp_path):
         pipeline.add_state_change_hook(lambda _old, new, _ctx=None: states.append(new))
 
         with mock.patch(
-            "app.core.extractor.build_corpus_generator"
+            "smart_autosorter.core.extractor.build_corpus_generator"
         ) as mock_build_corpus:
             fast_plan = pipeline.plan(
                 ["invoice_q1.txt", "notes.txt"],
@@ -289,7 +289,7 @@ def test_execute_move_context_wraps_execute_moves(session):
 
 def test_reroot_plan_and_validate_drop_paths(tmp_path):
     """reroot_plan and validate_drop_paths share consistent path handling."""
-    from app.core.pipeline import reroot_plan, validate_drop_paths
+    from smart_autosorter.core.pipeline import reroot_plan, validate_drop_paths
 
     valid_file = tmp_path / "valid.txt"
     valid_file.write_text("hello")
@@ -337,11 +337,11 @@ async def test_ipc_drop_validates_paths_once_and_daemon_emits_pipeline_telemetry
     import threading
     from unittest import mock
 
-    import app.core.daemon as daemon_mod
-    import app.core.pipeline as pipeline_mod
-    from app.core.daemon import ContinuousWatchdogDaemon, DaemonState
-    from app.core.db_conn import clear_connection_cache
-    from app.core.ipc import DaemonIPCServer
+    import smart_autosorter.core.daemon as daemon_mod
+    import smart_autosorter.core.pipeline as pipeline_mod
+    from smart_autosorter.core.daemon import ContinuousWatchdogDaemon, DaemonState
+    from smart_autosorter.core.db_conn import clear_connection_cache
+    from smart_autosorter.core.ipc import DaemonIPCServer
 
     monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_dir"))
     src = tmp_path / "watched"
@@ -426,7 +426,7 @@ def test_handle_scan_command_applies_config_overrides_once(
     """handle_scan_command applies CLI overrides once and exports simulation reports via shared helper."""
     import argparse
 
-    import app.main as main_mod
+    import smart_autosorter.main as main_mod
 
     target = tmp_path / "scan_dir"
     target.mkdir()
@@ -470,10 +470,10 @@ def test_daemon_process_dropped_items_and_reload_settings(tmp_path, monkeypatch)
     """ContinuousWatchdogDaemon.process_dropped_items and _reload_settings cover shared validation and timer flushing."""
     from unittest import mock
 
-    import app.core.daemon as daemon_mod
-    import app.core.pipeline as pipeline_mod
-    from app.core.daemon import ContinuousWatchdogDaemon
-    from app.core.db_conn import clear_connection_cache
+    import smart_autosorter.core.daemon as daemon_mod
+    import smart_autosorter.core.pipeline as pipeline_mod
+    from smart_autosorter.core.daemon import ContinuousWatchdogDaemon
+    from smart_autosorter.core.db_conn import clear_connection_cache
 
     monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_dir"))
     watched = tmp_path / "watched"
@@ -579,7 +579,7 @@ def test_daemon_process_dropped_items_and_reload_settings(tmp_path, monkeypatch)
 
 def test_plan_relativizes_dropped_file_items_under_base_dir(tmp_path, monkeypatch):
     """SortPipeline.plan relativizes absolute dropped file paths (POSIX and Windows drive paths) under base_dir."""
-    from app.core.pipeline import _relativize_items_to_base
+    from smart_autosorter.core.pipeline import _relativize_items_to_base
 
     monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_dir"))
     drop_dir = tmp_path / "drop_src"
@@ -622,8 +622,8 @@ def test_reroot_plan_binds_sources_and_executes_nested_drop_into_dest(
     tmp_path, monkeypatch
 ):
     """reroot_plan binds absolute source_path on nested leaves and executes into dest_dir."""
-    from app.core.pipeline import reroot_plan
-    from app.main import _reroot_plan
+    from smart_autosorter.core.pipeline import reroot_plan
+    from smart_autosorter.main import _reroot_plan
 
     assert _reroot_plan is reroot_plan
 
@@ -661,7 +661,7 @@ def test_reroot_plan_binds_sources_and_executes_nested_drop_into_dest(
 
 def test_plan_scoped_single_file_does_not_sweep_cached_siblings(tmp_path, monkeypatch):
     """Dropping one file into an already-scanned folder plans and moves only that file."""
-    from app.core.pipeline import DropBatchCoordinator
+    from smart_autosorter.core.pipeline import DropBatchCoordinator
 
     monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_dir"))
     downloads = tmp_path / "Downloads"
@@ -710,8 +710,8 @@ def test_scan_filter_root_segments_and_drop_coordinator_bundle_quarantine_misc(
     """Root .app bundles and quarantine folders are blocked while .sketch/.fig route to Miscellaneous."""
     import os
 
-    from app.core.pipeline import DropBatchCoordinator, validate_drop_paths
-    from app.core.scanner import ScanFilter
+    from smart_autosorter.core.pipeline import DropBatchCoordinator, validate_drop_paths
+    from smart_autosorter.core.scanner import ScanFilter
 
     monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_dir"))
     workspace = tmp_path / "workspace"
@@ -786,7 +786,7 @@ def test_drop_batch_coordinator_priority_overrides_overwrite_and_multi_folder_un
     tmp_path, monkeypatch
 ):
     """Queue priority, folder/exclusion/conflict overrides, displaced overwrite restore, and single-session undo."""
-    from app.core.pipeline import DropBatchCoordinator
+    from smart_autosorter.core.pipeline import DropBatchCoordinator
 
     monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_dir"))
     settings = AppSettings()
@@ -903,7 +903,7 @@ def test_app_session_lock_folders_sorted_canonical_order(tmp_path, monkeypatch):
     """AppSession.lock_folders acquires unique canonical FolderLocks in ascending order."""
     import os
 
-    from app.core.folder_lock import FolderLock
+    from smart_autosorter.core.folder_lock import FolderLock
 
     z_dir = tmp_path / "zzz_folder"
     a_dir = tmp_path / "aaa_folder"
@@ -926,7 +926,7 @@ def test_app_session_lock_folders_sorted_canonical_order(tmp_path, monkeypatch):
 
 def test_reroot_plan_create_dest_dir_flag_and_nested_merge_source_path(tmp_path):
     """reroot_plan(create_dest_dir=False) avoids mkdir on disk and _merge_rerooted_plans_into_dest reads source_path before ../ relative_source."""
-    from app.core.pipeline import (
+    from smart_autosorter.core.pipeline import (
         DropBatchGroupPlan,
         _merge_rerooted_plans_into_dest,
         reroot_plan,
@@ -984,7 +984,7 @@ def test_drop_batch_coordinator_dry_run_diagnostics_trash_policy_and_rule_tags(
     tmp_path, monkeypatch
 ):
     """DropBatchCoordinator dry_run sets moved_count=0, counts skip collisions, preserves missing dest_dir, and emits [POLICY: trash] + [RULE: ...]."""
-    from app.core.pipeline import DropBatchCoordinator
+    from smart_autosorter.core.pipeline import DropBatchCoordinator
 
     monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_dir_dry"))
     settings = AppSettings()

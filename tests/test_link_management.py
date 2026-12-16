@@ -4,13 +4,13 @@ from unittest.mock import ANY, MagicMock, patch
 
 import pytest
 
-from app.core.cache import CacheManager
-from app.core.db import Database
-from app.core.db_worker import DBWorker
-from app.core.history import HistoryManager
-from app.core.link_manager import LinkManager
-from app.core.mover import _resolve_pending_links, execute_moves
-from app.core.scanner import get_files_recursively
+from smart_autosorter.core.cache import CacheManager
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.history import HistoryManager
+from smart_autosorter.core.link_manager import LinkManager
+from smart_autosorter.core.mover import _resolve_pending_links, execute_moves
+from smart_autosorter.core.scanner import get_files_recursively
 
 pytestmark = pytest.mark.cross_platform
 
@@ -116,13 +116,13 @@ def test_windows_shortcut_update_mocked(test_history_env: HistoryEnv):
     original_remove = os.remove
 
     with (
-        patch("app.core.link_manager.pylnk3", mock_pylnk3),
-        patch("app.core.mover.pylnk3", mock_pylnk3),
-        patch("app.core.mover.os.path.exists") as mock_exists,
-        patch("app.core.mover.os.path.lexists") as mock_lexists,
-        patch("app.core.mover.os.remove") as mock_remove,
+        patch("smart_autosorter.core.link_manager.pylnk3", mock_pylnk3),
+        patch("smart_autosorter.core.mover.pylnk3", mock_pylnk3),
+        patch("smart_autosorter.core.mover.os.path.exists") as mock_exists,
+        patch("smart_autosorter.core.mover.os.path.lexists") as mock_lexists,
+        patch("smart_autosorter.core.mover.os.remove") as mock_remove,
         patch(
-            "app.core.resilient_file_ops.resilient_move",
+            "smart_autosorter.core.resilient_file_ops.resilient_move",
             side_effect=lambda src, dst: dst,
         ) as mock_move,
     ):
@@ -230,16 +230,16 @@ def test_windows_shortcut_update_in_place_mocked(test_history_env: HistoryEnv):
     original_remove = os.remove
 
     with (
-        patch("app.core.link_manager.pylnk3", mock_pylnk3),
-        patch("app.core.mover.pylnk3", mock_pylnk3),
-        patch("app.core.mover.os.path.exists") as mock_exists,
-        patch("app.core.mover.os.path.lexists") as mock_lexists,
-        patch("app.core.mover.os.path.samefile") as mock_samefile,
+        patch("smart_autosorter.core.link_manager.pylnk3", mock_pylnk3),
+        patch("smart_autosorter.core.mover.pylnk3", mock_pylnk3),
+        patch("smart_autosorter.core.mover.os.path.exists") as mock_exists,
+        patch("smart_autosorter.core.mover.os.path.lexists") as mock_lexists,
+        patch("smart_autosorter.core.mover.os.path.samefile") as mock_samefile,
         patch(
-            "app.core.resilient_file_ops.resilient_move",
+            "smart_autosorter.core.resilient_file_ops.resilient_move",
             side_effect=lambda src, dst: dst,
         ),
-        patch("app.core.mover.os.remove") as mock_remove,
+        patch("smart_autosorter.core.mover.os.remove") as mock_remove,
     ):
 
         def side_effect_exists(path):
@@ -331,16 +331,16 @@ def test_windows_shortcut_update_exception(test_history_env: HistoryEnv, caplog)
     original_remove = os.remove
 
     with (
-        patch("app.core.link_manager.pylnk3", mock_pylnk3),
-        patch("app.core.mover.pylnk3", mock_pylnk3),
-        patch("app.core.mover.os.path.exists") as mock_exists,
-        patch("app.core.mover.os.path.lexists") as mock_lexists,
-        patch("app.core.mover.os.path.samefile") as mock_samefile,
+        patch("smart_autosorter.core.link_manager.pylnk3", mock_pylnk3),
+        patch("smart_autosorter.core.mover.pylnk3", mock_pylnk3),
+        patch("smart_autosorter.core.mover.os.path.exists") as mock_exists,
+        patch("smart_autosorter.core.mover.os.path.lexists") as mock_lexists,
+        patch("smart_autosorter.core.mover.os.path.samefile") as mock_samefile,
         patch(
-            "app.core.resilient_file_ops.resilient_move",
+            "smart_autosorter.core.resilient_file_ops.resilient_move",
             side_effect=lambda src, dst: dst,
         ),
-        patch("app.core.mover.os.remove") as mock_remove,
+        patch("smart_autosorter.core.mover.os.remove") as mock_remove,
     ):
 
         def side_effect_exists(path):
@@ -413,7 +413,7 @@ def test_symlink_rollback_cleans_up_shadow_and_distinct_dest(tmp_path, caplog):
 
     with (
         patch(
-            "app.core.mover._safe_replace_link",
+            "smart_autosorter.core.mover._safe_replace_link",
             side_effect=OSError("simulated symlink replace failure"),
         ),
         pytest.raises(OSError, match="simulated symlink replace failure"),
@@ -453,7 +453,7 @@ def test_symlink_rollback_preserves_in_place_dest(tmp_path, caplog):
 
     with (
         patch(
-            "app.core.mover._safe_replace_link",
+            "smart_autosorter.core.mover._safe_replace_link",
             side_effect=OSError("simulated in-place symlink failure"),
         ),
         pytest.raises(OSError, match="simulated in-place symlink failure"),
@@ -497,11 +497,17 @@ def test_windows_shortcut_parse_and_replace_rollback_cleans_up_distinct_dest(
 
     removed_on_parse_fail: list[str] = []
     with (
-        patch("app.core.mover.pylnk3", mock_pylnk3_parse_fail),
-        patch("app.core.mover.os.path.exists", side_effect=exists_for_parse_fail),
-        patch("app.core.mover.os.path.lexists", side_effect=exists_for_parse_fail),
+        patch("smart_autosorter.core.mover.pylnk3", mock_pylnk3_parse_fail),
         patch(
-            "app.core.resilient_file_ops.resilient_remove",
+            "smart_autosorter.core.mover.os.path.exists",
+            side_effect=exists_for_parse_fail,
+        ),
+        patch(
+            "smart_autosorter.core.mover.os.path.lexists",
+            side_effect=exists_for_parse_fail,
+        ),
+        patch(
+            "smart_autosorter.core.resilient_file_ops.resilient_remove",
             side_effect=removed_on_parse_fail.append,
         ),
         pytest.raises(ValueError, match="corrupt shortcut"),
@@ -531,15 +537,21 @@ def test_windows_shortcut_parse_and_replace_rollback_cleans_up_distinct_dest(
 
     removed_on_replace_fail: list[str] = []
     with (
-        patch("app.core.mover.pylnk3", mock_pylnk3_replace_fail),
-        patch("app.core.mover.os.path.exists", side_effect=exists_for_replace_fail),
-        patch("app.core.mover.os.path.lexists", side_effect=exists_for_replace_fail),
+        patch("smart_autosorter.core.mover.pylnk3", mock_pylnk3_replace_fail),
         patch(
-            "app.core.mover._safe_replace_link",
+            "smart_autosorter.core.mover.os.path.exists",
+            side_effect=exists_for_replace_fail,
+        ),
+        patch(
+            "smart_autosorter.core.mover.os.path.lexists",
+            side_effect=exists_for_replace_fail,
+        ),
+        patch(
+            "smart_autosorter.core.mover._safe_replace_link",
             side_effect=OSError("simulated shortcut replace failure"),
         ),
         patch(
-            "app.core.resilient_file_ops.resilient_remove",
+            "smart_autosorter.core.resilient_file_ops.resilient_remove",
             side_effect=removed_on_replace_fail.append,
         ),
         pytest.raises(OSError, match="simulated shortcut replace failure"),

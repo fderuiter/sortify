@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.core.shared_registry import (
+from smart_autosorter.core.shared_registry import (
     SharedModelRegistry,
     SharedWorkerPool,
 )
@@ -150,7 +150,7 @@ def test_session_db_and_cache_isolation():
 
 def test_socket_sandbox_blocking_of_external_and_allow_localhost(socket_mock):
     """Verify that socket sandboxing blocks external domains while allowing localhost/loopback."""
-    from app.core.shared_registry import (
+    from smart_autosorter.core.shared_registry import (
         apply_global_socket_sandbox,
         block_external_network,
         safe_connect,
@@ -202,7 +202,7 @@ def test_socket_sandbox_blocking_of_external_and_allow_localhost(socket_mock):
 
 def test_socket_sandbox_inactive_allows_external_connections(socket_mock):
     """Verify that when block_external_network is not active, external connections are allowed."""
-    from app.core.shared_registry import safe_connect, safe_connect_ex
+    from smart_autosorter.core.shared_registry import safe_connect, safe_connect_ex
 
     mock_connect, mock_connect_ex = socket_mock
 
@@ -223,7 +223,7 @@ def test_socket_sandbox_inactive_allows_external_connections(socket_mock):
 
 def test_socket_sandbox_case_insensitivity_and_local_suffixes(socket_mock):
     """Verify that the socket sandbox is case-insensitive and permits .local/.localhost suffixes."""
-    from app.core.shared_registry import (
+    from smart_autosorter.core.shared_registry import (
         _is_local_address,
         block_external_network,
         safe_connect,
@@ -259,23 +259,23 @@ def test_socket_sandbox_case_insensitivity_and_local_suffixes(socket_mock):
 def test_check_ai_status_corrupt_or_missing(tmp_path, monkeypatch):
     """Verify check_ai_status correctly warns when models are corrupt/missing."""
     monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path))
-    from app.config import AppSettings
-    from app.core.verifier import check_ai_status
+    from smart_autosorter.config import AppSettings
+    from smart_autosorter.core.verifier import check_ai_status
 
     settings = AppSettings()
     settings.AI_CONSENT_GRANTED = True
     settings.AI_ASSISTED_NAMING = True
 
     # Case 1: missing/uninstalled dependencies -> mock is_ml_available returning False
-    with patch("app.core.verifier.is_ml_available", return_value=False):
+    with patch("smart_autosorter.core.verifier.is_ml_available", return_value=False):
         is_healthy, warn_msg = check_ai_status(settings)
         assert not is_healthy
         assert "dependencies" in warn_msg
 
     # Case 2: ML is available but files are missing
     with (
-        patch("app.core.verifier.is_ml_available", return_value=True),
-        patch("app.core.verifier.os.path.exists", return_value=False),
+        patch("smart_autosorter.core.verifier.is_ml_available", return_value=True),
+        patch("smart_autosorter.core.verifier.os.path.exists", return_value=False),
     ):
         is_healthy, warn_msg = check_ai_status(settings)
         assert not is_healthy
@@ -284,7 +284,7 @@ def test_check_ai_status_corrupt_or_missing(tmp_path, monkeypatch):
 
 def test_is_local_address_dynamic_resolution():
     """Verify that _is_local_address dynamically resolves hostname to identify local IP."""
-    from app.core.shared_registry import _is_local_address
+    from smart_autosorter.core.shared_registry import _is_local_address
 
     # Mock getaddrinfo to return a private IP for a custom local hostname
     with patch(
@@ -302,7 +302,10 @@ def test_is_local_address_dynamic_resolution():
 
 def test_is_local_address_bypasses_dns_when_sandboxed():
     """Verify that _is_local_address completely bypasses getaddrinfo calls when sandboxed."""
-    from app.core.shared_registry import _is_local_address, block_external_network
+    from smart_autosorter.core.shared_registry import (
+        _is_local_address,
+        block_external_network,
+    )
 
     with patch("socket.getaddrinfo") as mock_getaddrinfo:
         with block_external_network(reason="test offline bypass"):
@@ -336,7 +339,7 @@ def test_onnx_thread_limits_application(monkeypatch):
 
     # Case 1: default settings (MODEL_THREADS = 2)
     registry._cached_settings = None  # read the patched settings afresh
-    with patch("app.config.AppSettings") as mock_settings_cls:
+    with patch("smart_autosorter.config.AppSettings") as mock_settings_cls:
         mock_settings = MagicMock()
         mock_settings.MODEL_THREADS = 2
         mock_settings_cls.return_value = mock_settings
@@ -347,7 +350,7 @@ def test_onnx_thread_limits_application(monkeypatch):
 
     # Case 2: custom settings (MODEL_THREADS = 4)
     registry._cached_settings = None  # read the patched settings afresh
-    with patch("app.config.AppSettings") as mock_settings_cls:
+    with patch("smart_autosorter.config.AppSettings") as mock_settings_cls:
         mock_settings = MagicMock()
         mock_settings.MODEL_THREADS = 4
         mock_settings_cls.return_value = mock_settings
@@ -358,7 +361,7 @@ def test_onnx_thread_limits_application(monkeypatch):
 
     # Case 3: out-of-bounds fallback (MODEL_THREADS = 100 -> fallback to 2)
     registry._cached_settings = None  # read the patched settings afresh
-    with patch("app.config.AppSettings") as mock_settings_cls:
+    with patch("smart_autosorter.config.AppSettings") as mock_settings_cls:
         mock_settings = MagicMock()
         mock_settings.MODEL_THREADS = 100
         mock_settings_cls.return_value = mock_settings
@@ -383,7 +386,7 @@ def test_pytorch_thread_limits_selection(monkeypatch):
 
     # Case 1: default settings (MODEL_THREADS = 2)
     registry._cached_settings = None  # read the patched settings afresh
-    with patch("app.config.AppSettings") as mock_settings_cls:
+    with patch("smart_autosorter.config.AppSettings") as mock_settings_cls:
         mock_settings = MagicMock()
         mock_settings.MODEL_THREADS = 2
         mock_settings_cls.return_value = mock_settings
@@ -393,7 +396,7 @@ def test_pytorch_thread_limits_selection(monkeypatch):
 
     # Case 2: custom settings (MODEL_THREADS = 4)
     registry._cached_settings = None  # read the patched settings afresh
-    with patch("app.config.AppSettings") as mock_settings_cls:
+    with patch("smart_autosorter.config.AppSettings") as mock_settings_cls:
         mock_settings = MagicMock()
         mock_settings.MODEL_THREADS = 4
         mock_settings_cls.return_value = mock_settings
@@ -413,7 +416,7 @@ def test_no_dns_during_import():
         "-c",
         "import socket, unittest.mock as mock; "
         "socket.gethostname = mock.MagicMock(side_effect=RuntimeError('socket.gethostname should not be called at import time')); "
-        "import app.core.shared_registry",
+        "import smart_autosorter.core.shared_registry",
     ]
     res = subprocess.run(cmd, capture_output=True, text=True)
     assert res.returncode == 0, f"Import triggered DNS / socket call:\n{res.stderr}"
@@ -421,7 +424,7 @@ def test_no_dns_during_import():
 
 def test_sandbox_address_resolution_blocks_external():
     """Verify that name resolution functions raise standard socket address errors on external domains inside sandbox."""
-    from app.core.shared_registry import block_external_network
+    from smart_autosorter.core.shared_registry import block_external_network
 
     with block_external_network():
         # 1. getaddrinfo
@@ -455,7 +458,7 @@ def test_sandbox_address_resolution_blocks_external():
 
 def test_sandbox_address_resolution_allows_local():
     """Verify that localhost and loopback queries are unblocked inside sandboxed execution."""
-    from app.core.shared_registry import block_external_network
+    from smart_autosorter.core.shared_registry import block_external_network
 
     mock_gai = MagicMock(
         return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 80))]
@@ -467,12 +470,12 @@ def test_sandbox_address_resolution_allows_local():
     mock_gfq = MagicMock(return_value="localhost")
 
     with (
-        patch("app.core.network_guard._real_getaddrinfo", mock_gai),
-        patch("app.core.network_guard._real_gethostbyname", mock_ghn),
-        patch("app.core.network_guard._real_gethostbyname_ex", mock_ghne),
-        patch("app.core.network_guard._real_gethostbyaddr", mock_gha),
-        patch("app.core.network_guard._real_getnameinfo", mock_gni),
-        patch("app.core.network_guard._real_getfqdn", mock_gfq),
+        patch("smart_autosorter.core.network_guard._real_getaddrinfo", mock_gai),
+        patch("smart_autosorter.core.network_guard._real_gethostbyname", mock_ghn),
+        patch("smart_autosorter.core.network_guard._real_gethostbyname_ex", mock_ghne),
+        patch("smart_autosorter.core.network_guard._real_gethostbyaddr", mock_gha),
+        patch("smart_autosorter.core.network_guard._real_getnameinfo", mock_gni),
+        patch("smart_autosorter.core.network_guard._real_getfqdn", mock_gfq),
         block_external_network(),
     ):
         # 1. getaddrinfo
@@ -508,15 +511,15 @@ def test_sandbox_address_resolution_allows_local():
 
 def test_sandbox_address_resolution_inactive_allows_all():
     """Verify that external lookups are permitted and call original methods when block is inactive."""
-    from app.core.network_guard import install
+    from smart_autosorter.core.network_guard import install
 
     install()
     mock_gai = MagicMock(return_value=[])
     mock_ghn = MagicMock(return_value="93.184.216.34")
 
     with (
-        patch("app.core.network_guard._real_getaddrinfo", mock_gai),
-        patch("app.core.network_guard._real_gethostbyname", mock_ghn),
+        patch("smart_autosorter.core.network_guard._real_getaddrinfo", mock_gai),
+        patch("smart_autosorter.core.network_guard._real_gethostbyname", mock_ghn),
     ):
         res1 = socket.getaddrinfo("example.com", 80)
         assert res1 == []
@@ -536,7 +539,7 @@ def test_import_does_not_patch_socket():
         sys.executable,
         "-c",
         "import socket; real = socket.getaddrinfo, socket.socket.connect; "
-        "import app.core.shared_registry, app.core.network_guard; "
+        "import smart_autosorter.core.shared_registry, smart_autosorter.core.network_guard; "
         "assert (socket.getaddrinfo, socket.socket.connect) == real",
     ]
     res = subprocess.run(cmd, capture_output=True, text=True)
@@ -545,7 +548,7 @@ def test_import_does_not_patch_socket():
 
 def test_network_guard_install_is_idempotent():
     """Installing twice keeps the wrappers and uninstall restores the originals."""
-    from app.core import network_guard
+    from smart_autosorter.core import network_guard
 
     was_installed = network_guard.is_installed()
     network_guard.install()
@@ -565,7 +568,7 @@ def test_hardware_helpers():
     """Test environment helper hardware check functions."""
     import sys
 
-    from app.core.env_helper import is_cuda_available, is_mps_available
+    from smart_autosorter.core.env_helper import is_cuda_available, is_mps_available
 
     mock_torch = MagicMock()
     with patch.dict(sys.modules, {"torch": mock_torch}):
@@ -596,15 +599,19 @@ def test_get_ocr_reader_dynamic_config(monkeypatch):
     registry = SharedModelRegistry.get_instance()
 
     # Dynamic settings test
-    with patch("app.config.AppSettings") as mock_settings_cls:
+    with patch("smart_autosorter.config.AppSettings") as mock_settings_cls:
         mock_settings = MagicMock()
         mock_settings.OCR_LANGUAGES = "en,de"
         mock_settings.OCR_GPU_ENABLED = True
         mock_settings_cls.return_value = mock_settings
 
         with (
-            patch("app.core.env_helper.is_cuda_available", return_value=True),
-            patch("app.core.env_helper.is_mps_available", return_value=False),
+            patch(
+                "smart_autosorter.core.env_helper.is_cuda_available", return_value=True
+            ),
+            patch(
+                "smart_autosorter.core.env_helper.is_mps_available", return_value=False
+            ),
         ):
             registry.get_ocr_reader()
 
@@ -635,7 +642,7 @@ def test_get_ocr_reader_fallback(monkeypatch):
     SharedModelRegistry._instance = None
     registry = SharedModelRegistry.get_instance()
 
-    with patch("app.config.AppSettings") as mock_settings_cls:
+    with patch("smart_autosorter.config.AppSettings") as mock_settings_cls:
         mock_settings = MagicMock()
         mock_settings.OCR_LANGUAGES = "unsupported_lang"
         mock_settings.OCR_GPU_ENABLED = True
@@ -659,9 +666,9 @@ def test_get_ocr_reader_fallback(monkeypatch):
 def test_check_ai_status_local_offline_bundle(tmp_path, monkeypatch):
     """Verify that check_ai_status and get_ocr_reader can locate and verify easyocr and model files in the offline_bundle directory."""
     monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path))
-    from app.config import AppSettings
-    from app.core.shared_registry import SharedModelRegistry
-    from app.core.verifier import check_ai_status
+    from smart_autosorter.config import AppSettings
+    from smart_autosorter.core.shared_registry import SharedModelRegistry
+    from smart_autosorter.core.verifier import check_ai_status
 
     settings = AppSettings()
     settings.AI_CONSENT_GRANTED = True
@@ -683,7 +690,8 @@ def test_check_ai_status_local_offline_bundle(tmp_path, monkeypatch):
 
     # Mock get_base_path to point to our tmp_path base_dir
     monkeypatch.setattr(
-        "app.core.path_utils.get_base_path", lambda *args, **kwargs: str(base_dir)
+        "smart_autosorter.core.path_utils.get_base_path",
+        lambda *args, **kwargs: str(base_dir),
     )
     monkeypatch.setattr("os.getcwd", lambda: str(base_dir))
 
@@ -697,9 +705,9 @@ def test_check_ai_status_local_offline_bundle(tmp_path, monkeypatch):
 
     # Mock is_ml_available to True
     with (
-        patch("app.core.verifier.is_ml_available", return_value=True),
+        patch("smart_autosorter.core.verifier.is_ml_available", return_value=True),
         patch(
-            "app.core.shared_registry.SharedModelRegistry.verify_integrity",
+            "smart_autosorter.core.shared_registry.SharedModelRegistry.verify_integrity",
             return_value=True,
         ) as mock_verify,
     ):
@@ -782,7 +790,7 @@ def test_verify_integrity_runs_outside_global_lock(tmp_path):
 
     lock_state_during_hash = None
 
-    from app.core import resilient_file_ops
+    from smart_autosorter.core import resilient_file_ops
 
     orig_hash_fn = resilient_file_ops.resilient_file_hash
 
@@ -794,7 +802,8 @@ def test_verify_integrity_runs_outside_global_lock(tmp_path):
         return orig_hash_fn(path)
 
     with patch(
-        "app.core.resilient_file_ops.resilient_file_hash", side_effect=mock_file_hash
+        "smart_autosorter.core.resilient_file_ops.resilient_file_hash",
+        side_effect=mock_file_hash,
     ):
         assert registry.verify_integrity("test_model", str(tmp_path)) is True
 
@@ -816,8 +825,13 @@ def test_parallel_model_initialization():
         return MagicMock()
 
     with (
-        patch("app.core.jev_classifier.JevClassifierEngine", side_effect=init_jev),
-        patch("app.core.offline_loader.Florence2VisualProcessor") as mock_florence_cls,
+        patch(
+            "smart_autosorter.core.jev_classifier.JevClassifierEngine",
+            side_effect=init_jev,
+        ),
+        patch(
+            "smart_autosorter.core.offline_loader.Florence2VisualProcessor"
+        ) as mock_florence_cls,
     ):
         mock_proc = MagicMock()
         mock_proc.load.side_effect = lambda: time.sleep(0.01)
@@ -845,7 +859,10 @@ def test_per_model_lock_cleanup_on_unload():
     SharedModelRegistry._instance = None
     registry = SharedModelRegistry.get_instance()
 
-    with patch("app.core.jev_classifier.JevClassifierEngine", return_value=MagicMock()):
+    with patch(
+        "smart_autosorter.core.jev_classifier.JevClassifierEngine",
+        return_value=MagicMock(),
+    ):
         registry.get_jev_classifier()
         assert "jev_classifier" in registry._models
         assert "jev_classifier" in registry._per_model_locks
@@ -911,7 +928,7 @@ def test_cached_file_hash_reuses_digest_invalidates_on_change_and_honors_patch(
     """Verify _get_cached_file_hash caches by path/size/mtime/callable and invalidates on disk edits."""
     import os
 
-    from app.core import resilient_file_ops
+    from smart_autosorter.core import resilient_file_ops
 
     SharedModelRegistry._instance = None
     registry = SharedModelRegistry.get_instance()
@@ -927,7 +944,8 @@ def test_cached_file_hash_reuses_digest_invalidates_on_change_and_honors_patch(
         return orig_hash(path)
 
     with patch(
-        "app.core.resilient_file_ops.resilient_file_hash", side_effect=counting_hash
+        "smart_autosorter.core.resilient_file_ops.resilient_file_hash",
+        side_effect=counting_hash,
     ):
         digest1 = registry._get_cached_file_hash(str(weight_file))
         digest2 = registry._get_cached_file_hash(str(weight_file))
@@ -949,7 +967,7 @@ def test_cached_file_hash_reuses_digest_invalidates_on_change_and_honors_patch(
 
     # Distinct patched callable reference must not return stale cached digest
     with patch(
-        "app.core.resilient_file_ops.resilient_file_hash",
+        "smart_autosorter.core.resilient_file_ops.resilient_file_hash",
         return_value="patched-digest-value",
     ):
         assert (

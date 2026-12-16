@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from app.core.daemon import ContinuousWatchdogDaemon
+from smart_autosorter.core.daemon import ContinuousWatchdogDaemon
 
 pytestmark = pytest.mark.cross_platform
 

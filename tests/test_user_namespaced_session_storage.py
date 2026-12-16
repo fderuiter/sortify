@@ -6,13 +6,13 @@ from unittest import mock
 
 import pytest
 
-from app.core.path_utils import (
+from smart_autosorter.core.path_utils import (
     get_sanitized_username,
     get_session_base_dir,
     setup_session_directory,
 )
-from app.core.session_catalog import find_abandoned_sessions
-from app.core.store import open_store
+from smart_autosorter.core.session_catalog import find_abandoned_sessions
+from smart_autosorter.core.store import open_store
 
 pytestmark = pytest.mark.cross_platform
 
@@ -67,7 +67,8 @@ def test_get_session_base_dir_creates_user_namespaced_directory(monkeypatch, tmp
     monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
 
     with mock.patch(
-        "app.core.path_utils.get_sanitized_username", return_value="test_user"
+        "smart_autosorter.core.path_utils.get_sanitized_username",
+        return_value="test_user",
     ):
         base_dir = get_session_base_dir()
         assert base_dir == tmp_path / "autosorter_sessions_test_user"
@@ -80,7 +81,9 @@ def test_setup_session_directory_isolated(monkeypatch, tmp_path):
     monkeypatch.delenv("AUTOSORTER_APP_DIR", raising=False)
     monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
 
-    with mock.patch("app.core.path_utils.get_sanitized_username", return_value="alice"):
+    with mock.patch(
+        "smart_autosorter.core.path_utils.get_sanitized_username", return_value="alice"
+    ):
         session_id, session_dir = setup_session_directory("session_123")
         assert session_id == "session_123"
         assert session_dir == tmp_path / "autosorter_sessions_alice" / "session_123"
@@ -106,7 +109,9 @@ def test_multi_user_isolation_startup_no_crash(monkeypatch, tmp_path):
             pass
 
     # Now User B launches application
-    with mock.patch("app.core.path_utils.get_sanitized_username", return_value="userb"):
+    with mock.patch(
+        "smart_autosorter.core.path_utils.get_sanitized_username", return_value="userb"
+    ):
         session_id, session_dir = setup_session_directory()
         assert "autosorter_sessions_userb" in str(session_dir)
         assert session_dir.exists()
@@ -130,8 +135,8 @@ async def test_session_recovery_scans_only_active_user_root(monkeypatch, tmp_pat
     import sqlite3
     from contextlib import closing
 
-    from app.core.history import HISTORY_DB_MIGRATIONS
-    from app.core.migrations import migrate
+    from smart_autosorter.core.history import HISTORY_DB_MIGRATIONS
+    from smart_autosorter.core.migrations import migrate
 
     def _seed_abandoned_db(session_dir, sid, bdir):
         session_dir.mkdir(parents=True, exist_ok=True)
@@ -167,7 +172,8 @@ async def test_session_recovery_scans_only_active_user_root(monkeypatch, tmp_pat
     try:
         # Run session recovery scan as User B
         with mock.patch(
-            "app.core.path_utils.get_sanitized_username", return_value="userb"
+            "smart_autosorter.core.path_utils.get_sanitized_username",
+            return_value="userb",
         ):
             abandoned = find_abandoned_sessions(open_store(tmp_path / "app"))
 
@@ -189,7 +195,8 @@ def test_get_session_base_dir_posix_permissions(monkeypatch, tmp_path):
     monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
 
     with mock.patch(
-        "app.core.path_utils.get_sanitized_username", return_value="posix_user"
+        "smart_autosorter.core.path_utils.get_sanitized_username",
+        return_value="posix_user",
     ):
         base_dir = get_session_base_dir()
         assert base_dir.is_dir()
@@ -227,7 +234,8 @@ def test_setup_session_directory_posix_permissions(monkeypatch, tmp_path):
     monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
 
     with mock.patch(
-        "app.core.path_utils.get_sanitized_username", return_value="posix_user"
+        "smart_autosorter.core.path_utils.get_sanitized_username",
+        return_value="posix_user",
     ):
         sid, sdir = setup_session_directory("session_test_perm")
         assert sid == "session_test_perm"
@@ -252,7 +260,8 @@ def test_session_directory_chmod_failure_handled_gracefully(monkeypatch, tmp_pat
 
     with mock.patch("os.chmod", side_effect=OSError("Permission denied on chmod")):
         with mock.patch(
-            "app.core.path_utils.get_sanitized_username", return_value="fallback_user"
+            "smart_autosorter.core.path_utils.get_sanitized_username",
+            return_value="fallback_user",
         ):
             base_dir = get_session_base_dir()
             assert base_dir.exists()

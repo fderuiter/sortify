@@ -11,7 +11,7 @@ from unittest.mock import patch
 import pytest
 from sklearn.feature_extraction.text import TfidfVectorizer
 
-from app.core.analyzer_strategies import (
+from smart_autosorter.core.analyzer_strategies import (
     RecursiveKMeansStrategy,
     _DocumentTermCountIndex,
 )
@@ -84,7 +84,7 @@ def test_imputed_vector_fallback_partial_missing():
         )
 
         # Verify a valid plan was generated
-        from app.core.analyzer import SortingPlan
+        from smart_autosorter.core.analyzer import SortingPlan
 
         assert plan is not None
         assert isinstance(plan, (SortingPlan, dict))

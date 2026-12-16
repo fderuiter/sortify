@@ -13,21 +13,21 @@ from unittest import mock
 import pytest
 from textual.widgets import Button, DataTable, Input, Label, Select
 
-from app.config import AppSettings, PolicyRule
-from app.core.db_conn import clear_connection_cache, get_db_connection
-from app.core.db_worker import DBWorker
-from app.core.mover import DUPLICATE_STAGING_DIR
-from app.core.moves import (
+from smart_autosorter.config import AppSettings, PolicyRule
+from smart_autosorter.core.db_conn import clear_connection_cache, get_db_connection
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.mover import DUPLICATE_STAGING_DIR
+from smart_autosorter.core.moves import (
     EXPORTED_TO_TRASH,
     VERIFIED,
     session_summary_dicts,
 )
-from app.core.pipeline import (
+from smart_autosorter.core.pipeline import (
     DropBatchCoordinator,
     PipelineLifecycleState,
     SortPipeline,
 )
-from app.core.plan_format import (
+from smart_autosorter.core.plan_format import (
     count_plan_actions,
     format_plan_tree,
     format_session_rollback_outcome,
@@ -36,21 +36,21 @@ from app.core.plan_format import (
     normalize_duplicate_mode,
     validate_duplicate_mode_for_headless,
 )
-from app.core.resilient_file_ops import DETECT_ORIGINAL_BY_MODES
-from app.core.session import AppSession
-from app.core.session_catalog import list_sessions
-from app.core.store import STORE_MIGRATIONS, open_store
-from app.main import (
+from smart_autosorter.core.resilient_file_ops import DETECT_ORIGINAL_BY_MODES
+from smart_autosorter.core.session import AppSession
+from smart_autosorter.core.session_catalog import list_sessions
+from smart_autosorter.core.store import STORE_MIGRATIONS, open_store
+from smart_autosorter.main import (
     _validate_headless_duplicate_mode,
     apply_config_overrides,
     build_parser,
 )
-from app.ui.modals.drop_zone import DropPlanConfirmModal, DropZoneModal
-from app.ui.modals.edit import DuplicateReviewModal
-from app.ui.modals.rules import ActiveRuleManagerModal, RuleEditModal
-from app.ui.modals.session import HistoryModal, RollbackConfirmModal
-from app.ui.modals.settings import SettingsModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.ui.modals.drop_zone import DropPlanConfirmModal, DropZoneModal
+from smart_autosorter.ui.modals.edit import DuplicateReviewModal
+from smart_autosorter.ui.modals.rules import ActiveRuleManagerModal, RuleEditModal
+from smart_autosorter.ui.modals.session import HistoryModal, RollbackConfirmModal
+from smart_autosorter.ui.modals.settings import SettingsModal
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 
 def _find_plan_file_node(plan: dict, filename: str) -> dict | None:
@@ -680,7 +680,7 @@ def test_cli_duplicates_review_validation_and_drop_flush_trash(
         [
             sys.executable,
             "-m",
-            "app.main",
+            "smart_autosorter.main",
             "sort",
             str(tmp_path),
             "--duplicates",
@@ -1067,7 +1067,7 @@ def test_cli_sort_and_undo_separate_counts_surface_trash_errors_and_omit_zero_re
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """CLI sort separates moved/staged/trashed counts, surfaces OS Trash errors, omits undo hint when 0 moves are reversible, and undo warns on trashed copies."""
-    import app.main as main_mod
+    import smart_autosorter.main as main_mod
 
     store_dir = tmp_path / "cli_store"
     ws = tmp_path / "cli_ws"
@@ -1232,10 +1232,13 @@ def test_session_summaries_preserve_failed_step_counts_while_separating_exported
     tmp_path: Path,
 ) -> None:
     """session_summary_dicts and list_sessions count failed moves in step_count/file_count while separating exported_to_trash and keeping failed sessions non-undoable."""
-    from app.core.history import open_session_history
-    from app.core.moves import FAILED, VERIFIED
-    from app.core.session_catalog import has_remaining_undo_moves, list_sessions
-    from app.core.store import open_store
+    from smart_autosorter.core.history import open_session_history
+    from smart_autosorter.core.moves import FAILED, VERIFIED
+    from smart_autosorter.core.session_catalog import (
+        has_remaining_undo_moves,
+        list_sessions,
+    )
+    from smart_autosorter.core.store import open_store
 
     store_dir = tmp_path / "summary_store"
     ws = tmp_path / "summary_ws"
@@ -1309,9 +1312,9 @@ def test_unencrypted_legacy_store_upgrade_to_v4_and_worker_rollback_preserves_wa
     """Upgrading an unencrypted stdlib-sqlite3 v2 store to v4 on MainThread and probing via HistoryManager DBWorker must not corrupt WAL -shm locks across threads."""
     import sqlite3 as stdlib_sqlite3
 
-    from app.core.db_conn import get_db_connection
-    from app.core.history import open_session_history
-    from app.core.store import _store_initial, open_store
+    from smart_autosorter.core.db_conn import get_db_connection
+    from smart_autosorter.core.history import open_session_history
+    from smart_autosorter.core.store import _store_initial, open_store
 
     app_dir = tmp_path / "legacy_unencrypted_app"
     app_dir.mkdir()
@@ -1401,10 +1404,10 @@ def test_flush_staged_duplicates_batches_move_ledger_and_key_audit_writes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """flush_staged_duplicates uses 1 MoveLedger.complete_moves commit and 1 batched KeyAuditLedger commit per session."""
-    from app.core.history import open_session_history
-    from app.core.ledger import KeyAuditLedger
-    from app.core.moves import EXPORTED_TO_TRASH, VERIFIED
-    from app.core.store import open_store
+    from smart_autosorter.core.history import open_session_history
+    from smart_autosorter.core.ledger import KeyAuditLedger
+    from smart_autosorter.core.moves import EXPORTED_TO_TRASH, VERIFIED
+    from smart_autosorter.core.store import open_store
 
     app_dir = tmp_path / "batched_flush_app"
     app_dir.mkdir()

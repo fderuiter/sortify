@@ -73,7 +73,7 @@ CODE_EXACT_PATHS = frozenset(
 )
 
 CODE_GLOBS: tuple[str, ...] = (
-    "app/**",
+    "smart_autosorter/**",
     "scripts/**",
     ".github/workflows/**",
     ".github/actions/**",
@@ -89,10 +89,10 @@ ML_OR_PACKAGING_EXACT_PATHS = frozenset(
         ".github/workflows/ci.yml",
         ".github/workflows/maintenance.yml",
         ".python-version",
-        "app/core/analyzer.py",
-        "app/core/classifier.py",
-        "app/core/ocr.py",
-        "app/core/verifier.py",
+        "smart_autosorter/core/analyzer.py",
+        "smart_autosorter/core/classifier.py",
+        "smart_autosorter/core/ocr.py",
+        "smart_autosorter/core/verifier.py",
         "pyproject.toml",
         "scripts/install_offline.py",
         "scripts/prepare_offline.py",
@@ -102,12 +102,12 @@ ML_OR_PACKAGING_EXACT_PATHS = frozenset(
 ML_OR_PACKAGING_GLOBS: tuple[str, ...] = (
     *RELEASE_PACKAGING_GLOBS,
     ".github/actions/**",
-    "app/core/ml_*.py",
-    "app/core/model_*.py",
-    "app/core/onnx*.py",
-    "app/core/llm*.py",
-    "app/core/embeddings*.py",
-    "app/core/clustering*.py",
+    "smart_autosorter/core/ml_*.py",
+    "smart_autosorter/core/model_*.py",
+    "smart_autosorter/core/onnx*.py",
+    "smart_autosorter/core/llm*.py",
+    "smart_autosorter/core/embeddings*.py",
+    "smart_autosorter/core/clustering*.py",
     "tests/test_ml*.py",
     "tests/test_offline*.py",
     "tests/test_build*.py",
@@ -122,14 +122,14 @@ ML_OR_PACKAGING_GLOBS: tuple[str, ...] = (
 
 CLI_EXACT_PATHS = frozenset(
     {
-        "app/frozen_runtime.py",
-        "app/main.py",
+        "smart_autosorter/frozen_runtime.py",
+        "smart_autosorter/main.py",
         "sandbox_cli.py",
         "scripts/test_cli.py",
     }
 )
 
-CLI_GLOBS: tuple[str, ...] = ("app/cli/**",)
+CLI_GLOBS: tuple[str, ...] = ("smart_autosorter/cli/**",)
 
 README_EXACT_PATHS = frozenset(
     {

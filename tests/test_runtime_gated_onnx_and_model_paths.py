@@ -16,27 +16,27 @@ import pytest
 from pydantic import ValidationError
 from textual.widgets import Button, Checkbox, Input, Label, Static, Switch
 
-from app.cli.model_cli import (
+from smart_autosorter.cli.model_cli import (
     handle_model_command,
     maybe_provision_model_for_cli_consent,
 )
-from app.config import AppSettings, Settings, get_app_dir
-from app.core.downloader import (
+from smart_autosorter.config import AppSettings, Settings, get_app_dir
+from smart_autosorter.core.downloader import (
     _VERIFICATION_CACHE,
     DownloadManager,
     get_ai_runtime_state,
     inspect_generative_runtime_state,
 )
-from app.core.model_registry import (
+from smart_autosorter.core.model_registry import (
     inspect_easyocr_runtime_state,
     inspect_whisper_runtime_state,
     resolve_easyocr_model_dir,
 )
-from app.core.shared_registry import SharedModelRegistry
-from app.main import build_parser
-from app.ui.modals.models import ModelManagerModal
-from app.ui.modals.wizard import WizardModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.core.shared_registry import SharedModelRegistry
+from smart_autosorter.main import build_parser
+from smart_autosorter.ui.modals.models import ModelManagerModal
+from smart_autosorter.ui.modals.wizard import WizardModal
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 pytestmark = pytest.mark.xdist_group(name="tui_onboarding_models")
 
@@ -104,7 +104,8 @@ def test_wizard_skips_download_without_onnxruntime_and_shows_install_guidance(
         )
         async with app.run_test(size=(100, 32)) as pilot:
             with patch(
-                "app.core.downloader.is_onnxruntime_available", return_value=False
+                "smart_autosorter.core.downloader.is_onnxruntime_available",
+                return_value=False,
             ):
                 modal = WizardModal(settings, current_dir=str(workspace))
                 app.push_screen(modal)
@@ -153,7 +154,8 @@ def test_wizard_passes_settings_to_start_download_when_onnxruntime_present(
         )
         async with app.run_test(size=(100, 32)) as pilot:
             with patch(
-                "app.core.downloader.is_onnxruntime_available", return_value=True
+                "smart_autosorter.core.downloader.is_onnxruntime_available",
+                return_value=True,
             ):
                 modal = WizardModal(settings, current_dir=str(workspace))
                 app.push_screen(modal)
@@ -188,8 +190,11 @@ def test_cli_model_download_skips_without_onnxruntime_unless_prefetch_flag(
     parser = build_parser()
 
     with (
-        patch("app.cli.model_cli.is_onnxruntime_available", return_value=False),
-        patch("app.cli.model_cli.provision_model_cli") as mock_prov,
+        patch(
+            "smart_autosorter.cli.model_cli.is_onnxruntime_available",
+            return_value=False,
+        ),
+        patch("smart_autosorter.cli.model_cli.provision_model_cli") as mock_prov,
     ):
         # Human output: exits 0, skips download, prints install guidance
         args_human = parser.parse_args(["model", "download"])
@@ -238,8 +243,11 @@ def test_cli_consent_provisioning_skips_without_onnxruntime_unless_prefetch(
     parser = build_parser()
 
     with (
-        patch("app.cli.model_cli.is_onnxruntime_available", return_value=False),
-        patch("app.core.downloader.provision_model_cli") as mock_prov,
+        patch(
+            "smart_autosorter.cli.model_cli.is_onnxruntime_available",
+            return_value=False,
+        ),
+        patch("smart_autosorter.core.downloader.provision_model_cli") as mock_prov,
     ):
         args_skip = parser.parse_args(["sort", str(tmp_path), "--accept-ai-consent"])
         maybe_provision_model_for_cli_consent(args_skip, settings)
@@ -276,7 +284,8 @@ def test_model_manager_initial_focus_consent_toggle_and_download_gating(
         app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
         async with app.run_test(size=(100, 34)) as pilot:
             with patch(
-                "app.core.downloader.is_onnxruntime_available", return_value=False
+                "smart_autosorter.core.downloader.is_onnxruntime_available",
+                return_value=False,
             ):
                 app.action_open_model_manager()
                 await pilot.pause(0.1)
@@ -337,7 +346,8 @@ def test_model_manager_initial_focus_consent_toggle_and_download_gating(
             # With verified weights + onnxruntime present -> [AI: Active]
             _populate_verified_onnx_bundle(get_app_dir() / "model")
             with patch(
-                "app.core.downloader.is_onnxruntime_available", return_value=True
+                "smart_autosorter.core.downloader.is_onnxruntime_available",
+                return_value=True,
             ):
                 rt = get_ai_runtime_state(settings=settings)
                 assert rt["badge"] == "[AI: Active]"

@@ -14,8 +14,8 @@ from rich.text import Text
 from textual.widgets import Tree
 from textual.widgets._tree import TreeNode
 
-from app.config import AppSettings
-from app.ui.tui import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.ui.tui import (
     AutoSorterTUI,
     _diff_highlight_paths,
 )

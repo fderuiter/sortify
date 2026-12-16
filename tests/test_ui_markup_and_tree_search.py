@@ -1,18 +1,18 @@
-"""Unit tests for app.ui.markup_utils and app.ui.tree_search helpers."""
+"""Unit tests for smart_autosorter.ui.markup_utils and smart_autosorter.ui.tree_search helpers."""
 
 from typing import Any
 
 from textual.content import Content
 from textual.widgets import Tree
 
-from app.ui.markup_utils import (
+from smart_autosorter.ui.markup_utils import (
     escape_textual_markup,
     format_file_inspector_lines,
     format_folder_inspector_lines,
     format_labeled_markup_line,
     literal_content,
 )
-from app.ui.tree_search import find_first_selectable_tree_node
+from smart_autosorter.ui.tree_search import find_first_selectable_tree_node
 
 
 def test_markup_utils_escapes_brackets_and_wraps_literal_content() -> None:

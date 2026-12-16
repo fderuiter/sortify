@@ -15,27 +15,48 @@ def _report(**percents):
 
 
 def test_module_at_or_above_its_floor_passes():
-    report = _report(**{"app/core/mover.py": 74.0, "app/core/ledger.py": 90.0})
+    report = _report(
+        **{
+            "smart_autosorter/core/mover.py": 74.0,
+            "smart_autosorter/core/ledger.py": 90.0,
+        }
+    )
 
-    assert check(report, {"app/core/mover.py": 74, "app/core/ledger.py": 84}) == []
+    assert (
+        check(
+            report,
+            {
+                "smart_autosorter/core/mover.py": 74,
+                "smart_autosorter/core/ledger.py": 84,
+            },
+        )
+        == []
+    )
 
 
 def test_module_below_its_floor_fails():
-    failures = check(_report(**{"app/core/mover.py": 73.9}), {"app/core/mover.py": 74})
+    failures = check(
+        _report(**{"smart_autosorter/core/mover.py": 73.9}),
+        {"smart_autosorter/core/mover.py": 74},
+    )
 
-    assert failures == ["app/core/mover.py: 73.9% is below its floor of 74%"]
+    assert failures == [
+        "smart_autosorter/core/mover.py: 73.9% is below its floor of 74%"
+    ]
 
 
 def test_module_missing_from_the_report_fails():
-    failures = check(_report(), {"app/core/mover.py": 74})
+    failures = check(_report(), {"smart_autosorter/core/mover.py": 74})
 
-    assert failures == ["app/core/mover.py: not in the coverage report (floor 74%)"]
+    assert failures == [
+        "smart_autosorter/core/mover.py: not in the coverage report (floor 74%)"
+    ]
 
 
 def test_windows_report_paths_match():
-    report = _report(**{"app\\core\\mover.py": 80.0})
+    report = _report(**{"smart_autosorter\\core\\mover.py": 80.0})
 
-    assert check(report, {"app/core/mover.py": 74}) == []
+    assert check(report, {"smart_autosorter/core/mover.py": 74}) == []
 
 
 def test_every_configured_floor_names_a_real_module():

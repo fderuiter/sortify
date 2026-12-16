@@ -4,10 +4,10 @@ import asyncio
 
 import pytest
 
-from app.config import AppSettings
-from app.plugins.clinical_compliance.tui_views import CROForensicModal
-from app.ui.heading import Heading, SemanticHeading, create_heading
-from app.ui.tui import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.plugins.clinical_compliance.tui_views import CROForensicModal
+from smart_autosorter.ui.heading import Heading, SemanticHeading, create_heading
+from smart_autosorter.ui.tui import (
     AutoSorterTUI,
     DirectorySelectModal,
     DropZoneModal,
@@ -75,9 +75,9 @@ def test_heading_reactivity():
 @pytest.fixture
 def test_app_settings(tmp_path, monkeypatch):
     """Fixture providing isolated AppSettings."""
-    import app.config
+    import smart_autosorter.config
 
-    monkeypatch.setattr(app.config, "get_app_dir", lambda: tmp_path)
+    monkeypatch.setattr(smart_autosorter.config, "get_app_dir", lambda: tmp_path)
     settings = AppSettings()
     settings._settings_model.AI_CONSENT_GRANTED = True
     return settings
@@ -167,7 +167,7 @@ def test_audit_a11y_compliance_missing_root_h1():
     from textual.app import App, ComposeResult
     from textual.widgets import Label
 
-    from app.ui.a11y import A11yMixin
+    from smart_autosorter.ui.a11y import A11yMixin
 
     class MissingRootH1App(A11yMixin, App):
         def compose(self) -> ComposeResult:

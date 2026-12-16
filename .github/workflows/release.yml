@@ -15,10 +15,10 @@ on:
       - '.github/actions/setup-python-uv/**'
       - '.github/workflows/release.yml'
       - 'LICENSE'
-      - 'app/core/hashes_registry.py'
-      - 'app/core/path_utils.py'
-      - 'app/core/resilient_file_ops.py'
-      - 'app/frozen_runtime.py'
+      - 'smart_autosorter/core/hashes_registry.py'
+      - 'smart_autosorter/core/path_utils.py'
+      - 'smart_autosorter/core/resilient_file_ops.py'
+      - 'smart_autosorter/frozen_runtime.py'
       - 'pyproject.toml'
       - 'scripts/build.py'
       - 'scripts/check_release_changes.py'
@@ -117,7 +117,7 @@ jobs:
             ~/.cache/huggingface
           # No restore-keys: weights saved for another manifest must not be
           # restored and shipped as if they were the pinned ones.
-          key: model-weights-${{ runner.os }}-${{ hashFiles('app/core/hashes_registry.py', 'scripts/build.py') }}
+          key: model-weights-${{ runner.os }}-${{ hashFiles('smart_autosorter/core/hashes_registry.py', 'scripts/build.py') }}
 
       - name: Build executable
         run: |

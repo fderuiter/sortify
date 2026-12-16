@@ -17,7 +17,7 @@ import os
 import tempfile
 
 # Core Smart AutoSorter imports
-from app.core.verifier import VerificationEngine
+from smart_autosorter.core.verifier import VerificationEngine
 ```
 
 ## 2. Sandbox Setup

@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.core.native_dialog import (
+from smart_autosorter.core.native_dialog import (
     RULE_IMPORT_EXTENSIONS,
     NativeDialogError,
     decode_base64_to_path,
@@ -49,7 +49,8 @@ def test_select_native_directory_powershell_success():
     mock_res.stderr = ""
 
     with patch(
-        "app.core.native_dialog.run_background_process", return_value=mock_res
+        "smart_autosorter.core.native_dialog.run_background_process",
+        return_value=mock_res,
     ) as mock_run:
         result = select_native_directory_powershell(
             initial_dir="C:\\Users\\User\\Downloads"
@@ -75,7 +76,10 @@ def test_select_native_directory_powershell_cancelled():
     mock_res.stdout = "\n"
     mock_res.stderr = ""
 
-    with patch("app.core.native_dialog.run_background_process", return_value=mock_res):
+    with patch(
+        "smart_autosorter.core.native_dialog.run_background_process",
+        return_value=mock_res,
+    ):
         result = select_native_directory_powershell()
         assert result is None
 
@@ -87,7 +91,10 @@ def test_select_native_directory_powershell_failure_raises_native_dialog_error()
     mock_res.stdout = ""
     mock_res.stderr = "PowerShell Execution Policy Restricted"
 
-    with patch("app.core.native_dialog.run_background_process", return_value=mock_res):
+    with patch(
+        "smart_autosorter.core.native_dialog.run_background_process",
+        return_value=mock_res,
+    ):
         with pytest.raises(NativeDialogError) as exc_info:
             select_native_directory_powershell()
         assert "PowerShell folder dialog failed" in str(exc_info.value)
@@ -97,7 +104,7 @@ def test_select_native_directory_platform_dispatch():
     """Test platform dispatch for select_native_directory."""
     with patch("sys.platform", "win32"):
         with patch(
-            "app.core.native_dialog.select_native_directory_powershell",
+            "smart_autosorter.core.native_dialog.select_native_directory_powershell",
             return_value="C:\\DecodedPath",
         ) as mock_ps:
             res = select_native_directory()
@@ -127,7 +134,8 @@ def test_select_native_file_powershell_success_cancel_and_error():
 
     mock_ok = MagicMock(returncode=0, stdout=f"{b64_file}\n", stderr="")
     with patch(
-        "app.core.native_dialog.run_background_process", return_value=mock_ok
+        "smart_autosorter.core.native_dialog.run_background_process",
+        return_value=mock_ok,
     ) as mock_run:
         res = select_native_file_powershell(
             initial_dir="C:\\Users\\Alice\\Downloads",
@@ -151,12 +159,16 @@ def test_select_native_file_powershell_success_cancel_and_error():
 
     mock_cancel = MagicMock(returncode=0, stdout="\n", stderr="")
     with patch(
-        "app.core.native_dialog.run_background_process", return_value=mock_cancel
+        "smart_autosorter.core.native_dialog.run_background_process",
+        return_value=mock_cancel,
     ):
         assert select_native_file_powershell() is None
 
     mock_fail = MagicMock(returncode=1, stdout="", stderr="STA thread unavailable")
-    with patch("app.core.native_dialog.run_background_process", return_value=mock_fail):
+    with patch(
+        "smart_autosorter.core.native_dialog.run_background_process",
+        return_value=mock_fail,
+    ):
         with pytest.raises(NativeDialogError, match="PowerShell file dialog failed"):
             select_native_file_powershell()
 
@@ -165,7 +177,7 @@ def test_select_native_file_platform_dispatch():
     """Verify cross-platform native file picker dispatch across Windows, macOS, Linux, and unsupported OS."""
     with patch("sys.platform", "win32"):
         with patch(
-            "app.core.native_dialog.select_native_file_powershell",
+            "smart_autosorter.core.native_dialog.select_native_file_powershell",
             return_value="C:\\Rules\\profile.ini",
         ) as mock_ps:
             assert select_native_file() == "C:\\Rules\\profile.ini"
@@ -176,7 +188,8 @@ def test_select_native_file_platform_dispatch():
             returncode=0, stdout="/Users/alice/Exported.hazelrules\n", stderr=""
         )
         with patch(
-            "app.core.native_dialog.run_background_process", return_value=mock_mac_ok
+            "smart_autosorter.core.native_dialog.run_background_process",
+            return_value=mock_mac_ok,
         ):
             assert select_native_file() == "/Users/alice/Exported.hazelrules"
 
@@ -184,14 +197,15 @@ def test_select_native_file_platform_dispatch():
             returncode=1, stdout="", stderr="User canceled (-128)"
         )
         with patch(
-            "app.core.native_dialog.run_background_process",
+            "smart_autosorter.core.native_dialog.run_background_process",
             return_value=mock_mac_cancel,
         ):
             assert select_native_file() is None
 
         mock_mac_err = MagicMock(returncode=1, stdout="", stderr="WindowServer error")
         with patch(
-            "app.core.native_dialog.run_background_process", return_value=mock_mac_err
+            "smart_autosorter.core.native_dialog.run_background_process",
+            return_value=mock_mac_err,
         ):
             with pytest.raises(
                 NativeDialogError, match="macOS native file dialog failed"
@@ -203,19 +217,20 @@ def test_select_native_file_platform_dispatch():
             returncode=0, stdout="/home/alice/profile.ini\n", stderr=""
         )
         with patch(
-            "app.core.native_dialog.run_background_process", return_value=mock_lin_ok
+            "smart_autosorter.core.native_dialog.run_background_process",
+            return_value=mock_lin_ok,
         ):
             assert select_native_file() == "/home/alice/profile.ini"
 
         mock_lin_cancel = MagicMock(returncode=1, stdout="", stderr="")
         with patch(
-            "app.core.native_dialog.run_background_process",
+            "smart_autosorter.core.native_dialog.run_background_process",
             return_value=mock_lin_cancel,
         ):
             assert select_native_file() is None
 
         with patch(
-            "app.core.native_dialog.run_background_process",
+            "smart_autosorter.core.native_dialog.run_background_process",
             side_effect=FileNotFoundError("zenity not installed"),
         ):
             with pytest.raises(
@@ -244,11 +259,12 @@ def test_select_native_directory_macos_success_cancel_error_and_initial_dir(
         mock_ok = MagicMock(returncode=0, stdout="/Users/alice/Projects/\n", stderr="")
         with (
             patch(
-                "app.core.native_dialog.os.path.isdir",
+                "smart_autosorter.core.native_dialog.os.path.isdir",
                 side_effect=lambda p: p == quoted_dir or real_isdir(p),
             ),
             patch(
-                "app.core.native_dialog.run_background_process", return_value=mock_ok
+                "smart_autosorter.core.native_dialog.run_background_process",
+                return_value=mock_ok,
             ) as mock_run,
         ):
             assert select_native_directory(quoted_dir) == "/Users/alice/Projects/"
@@ -263,7 +279,8 @@ def test_select_native_directory_macos_success_cancel_error_and_initial_dir(
 
         # Non-existent initial_dir should be omitted from osascript command
         with patch(
-            "app.core.native_dialog.run_background_process", return_value=mock_ok
+            "smart_autosorter.core.native_dialog.run_background_process",
+            return_value=mock_ok,
         ) as mock_run:
             assert select_native_directory(str(tmp_path / "missing_dir")) == (
                 "/Users/alice/Projects/"
@@ -280,7 +297,7 @@ def test_select_native_directory_macos_success_cancel_error_and_initial_dir(
         for cancel_stderr in ("User canceled.", "execution error: (-128)"):
             mock_cancel = MagicMock(returncode=1, stdout="", stderr=cancel_stderr)
             with patch(
-                "app.core.native_dialog.run_background_process",
+                "smart_autosorter.core.native_dialog.run_background_process",
                 return_value=mock_cancel,
             ):
                 assert select_native_directory() is None
@@ -290,7 +307,8 @@ def test_select_native_directory_macos_success_cancel_error_and_initial_dir(
             returncode=1, stdout="", stderr="WindowServer session unavailable"
         )
         with patch(
-            "app.core.native_dialog.run_background_process", return_value=mock_err
+            "smart_autosorter.core.native_dialog.run_background_process",
+            return_value=mock_err,
         ):
             with pytest.raises(
                 NativeDialogError,
@@ -301,7 +319,8 @@ def test_select_native_directory_macos_success_cancel_error_and_initial_dir(
         # Non-zero exit with empty stderr includes exit code
         mock_err_empty = MagicMock(returncode=2, stdout="", stderr="")
         with patch(
-            "app.core.native_dialog.run_background_process", return_value=mock_err_empty
+            "smart_autosorter.core.native_dialog.run_background_process",
+            return_value=mock_err_empty,
         ):
             with pytest.raises(
                 NativeDialogError,
@@ -321,7 +340,8 @@ def test_select_native_directory_linux_success_cancel_error_and_initial_dir(
     with patch("sys.platform", "linux"):
         mock_ok = MagicMock(returncode=0, stdout="/home/alice/Sorted\n", stderr="")
         with patch(
-            "app.core.native_dialog.run_background_process", return_value=mock_ok
+            "smart_autosorter.core.native_dialog.run_background_process",
+            return_value=mock_ok,
         ) as mock_run:
             assert select_native_directory(str(start_dir)) == "/home/alice/Sorted"
             cmd = mock_run.call_args.args[0]
@@ -340,7 +360,8 @@ def test_select_native_directory_linux_success_cancel_error_and_initial_dir(
 
         # Non-existent initial_dir should not be forwarded to zenity
         with patch(
-            "app.core.native_dialog.run_background_process", return_value=mock_ok
+            "smart_autosorter.core.native_dialog.run_background_process",
+            return_value=mock_ok,
         ) as mock_run:
             assert select_native_directory(str(tmp_path / "does_not_exist")) == (
                 "/home/alice/Sorted"
@@ -352,7 +373,8 @@ def test_select_native_directory_linux_success_cancel_error_and_initial_dir(
         # Exit code 1 without display error is user cancellation
         mock_cancel = MagicMock(returncode=1, stdout="", stderr="")
         with patch(
-            "app.core.native_dialog.run_background_process", return_value=mock_cancel
+            "smart_autosorter.core.native_dialog.run_background_process",
+            return_value=mock_cancel,
         ):
             assert select_native_directory() is None
 
@@ -363,7 +385,7 @@ def test_select_native_directory_linux_success_cancel_error_and_initial_dir(
             stderr="Gtk-WARNING **: cannot open display: :0",
         )
         with patch(
-            "app.core.native_dialog.run_background_process",
+            "smart_autosorter.core.native_dialog.run_background_process",
             return_value=mock_display_err,
         ):
             with pytest.raises(
@@ -375,7 +397,8 @@ def test_select_native_directory_linux_success_cancel_error_and_initial_dir(
         # Other non-zero exit codes raise NativeDialogError
         mock_crash = MagicMock(returncode=255, stdout="", stderr="")
         with patch(
-            "app.core.native_dialog.run_background_process", return_value=mock_crash
+            "smart_autosorter.core.native_dialog.run_background_process",
+            return_value=mock_crash,
         ):
             with pytest.raises(
                 NativeDialogError,
@@ -385,7 +408,7 @@ def test_select_native_directory_linux_success_cancel_error_and_initial_dir(
 
         # Missing zenity binary raises NativeDialogError
         with patch(
-            "app.core.native_dialog.run_background_process",
+            "smart_autosorter.core.native_dialog.run_background_process",
             side_effect=FileNotFoundError("zenity not found"),
         ):
             with pytest.raises(
@@ -406,14 +429,15 @@ def test_rule_import_extensions_includes_yaml():
 
 def test_select_native_save_file_powershell_success_cancel_and_error():
     """Verify PowerShell SaveFileDialog returns UTF-8 path, handles cancel, and raises on error."""
-    from app.core.native_dialog import select_native_save_file_powershell
+    from smart_autosorter.core.native_dialog import select_native_save_file_powershell
 
     target_file = "C:\\Users\\Alice\\Données\\exported_rules.json"
     b64_file = base64.b64encode(target_file.encode("utf-8")).decode("ascii")
 
     mock_ok = MagicMock(returncode=0, stdout=f"{b64_file}\n", stderr="")
     with patch(
-        "app.core.native_dialog.run_background_process", return_value=mock_ok
+        "smart_autosorter.core.native_dialog.run_background_process",
+        return_value=mock_ok,
     ) as mock_run:
         res = select_native_save_file_powershell(
             initial_dir="C:\\Users\\Alice\\Workspace",
@@ -428,23 +452,27 @@ def test_select_native_save_file_powershell_success_cancel_and_error():
 
     mock_cancel = MagicMock(returncode=0, stdout="\n", stderr="")
     with patch(
-        "app.core.native_dialog.run_background_process", return_value=mock_cancel
+        "smart_autosorter.core.native_dialog.run_background_process",
+        return_value=mock_cancel,
     ):
         assert select_native_save_file_powershell() is None
 
     mock_fail = MagicMock(returncode=1, stdout="", stderr="STA thread unavailable")
-    with patch("app.core.native_dialog.run_background_process", return_value=mock_fail):
+    with patch(
+        "smart_autosorter.core.native_dialog.run_background_process",
+        return_value=mock_fail,
+    ):
         with pytest.raises(NativeDialogError, match="PowerShell save dialog failed"):
             select_native_save_file_powershell()
 
 
 def test_select_native_save_file_platform_dispatch(tmp_path):
     """Verify select_native_save_file dispatches cleanly across Windows, macOS, Linux, and unsupported OS."""
-    from app.core.native_dialog import select_native_save_file
+    from smart_autosorter.core.native_dialog import select_native_save_file
 
     with patch("sys.platform", "win32"):
         with patch(
-            "app.core.native_dialog.select_native_save_file_powershell",
+            "smart_autosorter.core.native_dialog.select_native_save_file_powershell",
             return_value="C:\\Rules\\exported_rules.json",
         ) as mock_ps:
             assert (
@@ -462,7 +490,8 @@ def test_select_native_save_file_platform_dispatch(tmp_path):
             returncode=0, stdout="/Users/alice/exported_rules.json\n", stderr=""
         )
         with patch(
-            "app.core.native_dialog.run_background_process", return_value=mock_mac_ok
+            "smart_autosorter.core.native_dialog.run_background_process",
+            return_value=mock_mac_ok,
         ) as mock_run:
             assert (
                 select_native_save_file(
@@ -480,7 +509,7 @@ def test_select_native_save_file_platform_dispatch(tmp_path):
             returncode=1, stdout="", stderr="User canceled (-128)"
         )
         with patch(
-            "app.core.native_dialog.run_background_process",
+            "smart_autosorter.core.native_dialog.run_background_process",
             return_value=mock_mac_cancel,
         ):
             assert select_native_save_file() is None
@@ -490,7 +519,8 @@ def test_select_native_save_file_platform_dispatch(tmp_path):
             returncode=0, stdout="/home/alice/exported_rules.json\n", stderr=""
         )
         with patch(
-            "app.core.native_dialog.run_background_process", return_value=mock_lin_ok
+            "smart_autosorter.core.native_dialog.run_background_process",
+            return_value=mock_lin_ok,
         ) as mock_run:
             assert (
                 select_native_save_file(
@@ -508,13 +538,13 @@ def test_select_native_save_file_platform_dispatch(tmp_path):
 
         mock_lin_cancel = MagicMock(returncode=1, stdout="", stderr="")
         with patch(
-            "app.core.native_dialog.run_background_process",
+            "smart_autosorter.core.native_dialog.run_background_process",
             return_value=mock_lin_cancel,
         ):
             assert select_native_save_file() is None
 
         with patch(
-            "app.core.native_dialog.run_background_process",
+            "smart_autosorter.core.native_dialog.run_background_process",
             side_effect=FileNotFoundError("zenity not installed"),
         ):
             with pytest.raises(

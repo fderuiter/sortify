@@ -2,12 +2,12 @@ import threading
 
 import pytest
 
-from app.core.analyzer_strategies import (
+from smart_autosorter.core.analyzer_strategies import (
     GenerativeNamingStrategy,
     RecursiveKMeansStrategy,
     clustering_registry,
 )
-from app.core.shared_registry import (
+from smart_autosorter.core.shared_registry import (
     ContextPropagatingThread,
     ContextPropagatingThreadPoolExecutor,
 )
@@ -196,7 +196,7 @@ def test_strategy_automatic_cleanup():
     # Let's mock a simple database and analyzer to test generate_sorting_plan cleanup
     from unittest.mock import MagicMock
 
-    from app.core.analyzer import IncrementalAnalyzer
+    from smart_autosorter.core.analyzer import IncrementalAnalyzer
 
     mock_db = MagicMock()
     mock_db.get_all_documents.return_value = [

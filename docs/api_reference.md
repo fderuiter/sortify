@@ -6,365 +6,365 @@ This document is automatically generated. Do not edit manually.
 
 ![Core Architecture Diagram](assets/diagrams/core_architecture.svg)
 
-<a id="appcoresanitizer"></a>
+<a id="smart_autosortercoresanitizer"></a>
 
-## `app.cli`
+## `smart_autosorter.cli`
 
-::: app.cli
+::: smart_autosorter.cli
 
-## `app.cli.batch_outcome`
+## `smart_autosorter.cli.batch_outcome`
 
-::: app.cli.batch_outcome
+::: smart_autosorter.cli.batch_outcome
 
-## `app.cli.confirmation`
+## `smart_autosorter.cli.confirmation`
 
-::: app.cli.confirmation
+::: smart_autosorter.cli.confirmation
 
-## `app.cli.diagnostics_cli`
+## `smart_autosorter.cli.diagnostics_cli`
 
-::: app.cli.diagnostics_cli
+::: smart_autosorter.cli.diagnostics_cli
 
-## `app.cli.error_emitter`
+## `smart_autosorter.cli.error_emitter`
 
-::: app.cli.error_emitter
+::: smart_autosorter.cli.error_emitter
 
-## `app.cli.ledger_cli`
+## `smart_autosorter.cli.ledger_cli`
 
-::: app.cli.ledger_cli
+::: smart_autosorter.cli.ledger_cli
 
-## `app.cli.model_cli`
+## `smart_autosorter.cli.model_cli`
 
-::: app.cli.model_cli
+::: smart_autosorter.cli.model_cli
 
-## `app.cli.quarantine_cli`
+## `smart_autosorter.cli.quarantine_cli`
 
-::: app.cli.quarantine_cli
+::: smart_autosorter.cli.quarantine_cli
 
-## `app.cli.rules_cli`
+## `smart_autosorter.cli.rules_cli`
 
-::: app.cli.rules_cli
+::: smart_autosorter.cli.rules_cli
 
-## `app.cli.rules_crud`
+## `smart_autosorter.cli.rules_crud`
 
-::: app.cli.rules_crud
+::: smart_autosorter.cli.rules_crud
 
-## `app.cli.settings_args`
+## `smart_autosorter.cli.settings_args`
 
-::: app.cli.settings_args
+::: smart_autosorter.cli.settings_args
 
-## `app.cli.undo_cli`
+## `smart_autosorter.cli.undo_cli`
 
-::: app.cli.undo_cli
+::: smart_autosorter.cli.undo_cli
 
-## `app.config`
+## `smart_autosorter.config`
 
-::: app.config
+::: smart_autosorter.config
 
-## `app.core.accessible_html`
+## `smart_autosorter.core.accessible_html`
 
-::: app.core.accessible_html
+::: smart_autosorter.core.accessible_html
 
-## `app.core.analyzer`
+## `smart_autosorter.core.analyzer`
 
-::: app.core.analyzer
+::: smart_autosorter.core.analyzer
 
-## `app.core.analyzer_strategies`
+## `smart_autosorter.core.analyzer_strategies`
 
-::: app.core.analyzer_strategies
+::: smart_autosorter.core.analyzer_strategies
 
-## `app.core.audit_reporter`
+## `smart_autosorter.core.audit_reporter`
 
-::: app.core.audit_reporter
+::: smart_autosorter.core.audit_reporter
 
-## `app.core.cache`
+## `smart_autosorter.core.cache`
 
-::: app.core.cache
+::: smart_autosorter.core.cache
 
-## `app.core.concurrency`
+## `smart_autosorter.core.concurrency`
 
-::: app.core.concurrency
+::: smart_autosorter.core.concurrency
 
-## `app.core.crypto`
+## `smart_autosorter.core.crypto`
 
-::: app.core.crypto
+::: smart_autosorter.core.crypto
 
-## `app.core.daemon`
+## `smart_autosorter.core.daemon`
 
-::: app.core.daemon
+::: smart_autosorter.core.daemon
 
-## `app.core.db`
+## `smart_autosorter.core.db`
 
-::: app.core.db
+::: smart_autosorter.core.db
 
-## `app.core.db_conn`
+## `smart_autosorter.core.db_conn`
 
-::: app.core.db_conn
+::: smart_autosorter.core.db_conn
 
-## `app.core.db_worker`
+## `smart_autosorter.core.db_worker`
 
-::: app.core.db_worker
+::: smart_autosorter.core.db_worker
 
-## `app.core.diagnostics`
+## `smart_autosorter.core.diagnostics`
 
-::: app.core.diagnostics
+::: smart_autosorter.core.diagnostics
 
-## `app.core.domain_contracts`
+## `smart_autosorter.core.domain_contracts`
 
-::: app.core.domain_contracts
+::: smart_autosorter.core.domain_contracts
 
-## `app.core.downloader`
+## `smart_autosorter.core.downloader`
 
-::: app.core.downloader
+::: smart_autosorter.core.downloader
 
-## `app.core.env_helper`
+## `smart_autosorter.core.env_helper`
 
-::: app.core.env_helper
+::: smart_autosorter.core.env_helper
 
-## `app.core.exceptions`
+## `smart_autosorter.core.exceptions`
 
-::: app.core.exceptions
+::: smart_autosorter.core.exceptions
 
-## `app.core.extractor`
+## `smart_autosorter.core.extractor`
 
-::: app.core.extractor
+::: smart_autosorter.core.extractor
 
-## `app.core.extractor_strategies`
+## `smart_autosorter.core.extractor_strategies`
 
-::: app.core.extractor_strategies
+::: smart_autosorter.core.extractor_strategies
 
-## `app.core.file_renamer`
+## `smart_autosorter.core.file_renamer`
 
-::: app.core.file_renamer
+::: smart_autosorter.core.file_renamer
 
-## `app.core.folder_lock`
+## `smart_autosorter.core.folder_lock`
 
-::: app.core.folder_lock
+::: smart_autosorter.core.folder_lock
 
-## `app.core.forensic_scanner`
+## `smart_autosorter.core.forensic_scanner`
 
-::: app.core.forensic_scanner
+::: smart_autosorter.core.forensic_scanner
 
-## `app.core.hashes_registry`
+## `smart_autosorter.core.hashes_registry`
 
-::: app.core.hashes_registry
+::: smart_autosorter.core.hashes_registry
 
-## `app.core.history`
+## `smart_autosorter.core.history`
 
-::: app.core.history
+::: smart_autosorter.core.history
 
-## `app.core.ipc`
+## `smart_autosorter.core.ipc`
 
-::: app.core.ipc
+::: smart_autosorter.core.ipc
 
-## `app.core.jev_classifier`
+## `smart_autosorter.core.jev_classifier`
 
-::: app.core.jev_classifier
+::: smart_autosorter.core.jev_classifier
 
-## `app.core.ledger`
+## `smart_autosorter.core.ledger`
 
-::: app.core.ledger
+::: smart_autosorter.core.ledger
 
-## `app.core.lifecycle`
+## `smart_autosorter.core.lifecycle`
 
-::: app.core.lifecycle
+::: smart_autosorter.core.lifecycle
 
-## `app.core.link_manager`
+## `smart_autosorter.core.link_manager`
 
-::: app.core.link_manager
+::: smart_autosorter.core.link_manager
 
-## `app.core.metadata`
+## `smart_autosorter.core.metadata`
 
-::: app.core.metadata
+::: smart_autosorter.core.metadata
 
-## `app.core.migrations`
+## `smart_autosorter.core.migrations`
 
-::: app.core.migrations
+::: smart_autosorter.core.migrations
 
-## `app.core.model_registry`
+## `smart_autosorter.core.model_registry`
 
-::: app.core.model_registry
+::: smart_autosorter.core.model_registry
 
-## `app.core.move_retry`
+## `smart_autosorter.core.move_retry`
 
-::: app.core.move_retry
+::: smart_autosorter.core.move_retry
 
-## `app.core.mover`
+## `smart_autosorter.core.mover`
 
-::: app.core.mover
+::: smart_autosorter.core.mover
 
-## `app.core.moves`
+## `smart_autosorter.core.moves`
 
-::: app.core.moves
+::: smart_autosorter.core.moves
 
-## `app.core.native_dialog`
+## `smart_autosorter.core.native_dialog`
 
-::: app.core.native_dialog
+::: smart_autosorter.core.native_dialog
 
-## `app.core.network_guard`
+## `smart_autosorter.core.network_guard`
 
-::: app.core.network_guard
+::: smart_autosorter.core.network_guard
 
-## `app.core.offline_loader`
+## `smart_autosorter.core.offline_loader`
 
-::: app.core.offline_loader
+::: smart_autosorter.core.offline_loader
 
-## `app.core.os_launcher`
+## `smart_autosorter.core.os_launcher`
 
-::: app.core.os_launcher
+::: smart_autosorter.core.os_launcher
 
-## `app.core.os_scheduler`
+## `smart_autosorter.core.os_scheduler`
 
-::: app.core.os_scheduler
+::: smart_autosorter.core.os_scheduler
 
-## `app.core.path_utils`
+## `smart_autosorter.core.path_utils`
 
-::: app.core.path_utils
+::: smart_autosorter.core.path_utils
 
-## `app.core.pattern_formatter`
+## `smart_autosorter.core.pattern_formatter`
 
-::: app.core.pattern_formatter
+::: smart_autosorter.core.pattern_formatter
 
-## `app.core.pipeline`
+## `smart_autosorter.core.pipeline`
 
-::: app.core.pipeline
+::: smart_autosorter.core.pipeline
 
-## `app.core.plan_format`
+## `smart_autosorter.core.plan_format`
 
-::: app.core.plan_format
+::: smart_autosorter.core.plan_format
 
-## `app.core.plugin_registry`
+## `smart_autosorter.core.plugin_registry`
 
-::: app.core.plugin_registry
+::: smart_autosorter.core.plugin_registry
 
-## `app.core.policy_engine`
+## `smart_autosorter.core.policy_engine`
 
-::: app.core.policy_engine
+::: smart_autosorter.core.policy_engine
 
-## `app.core.progress`
+## `smart_autosorter.core.progress`
 
-::: app.core.progress
+::: smart_autosorter.core.progress
 
-## `app.core.quarantine_interceptor`
+## `smart_autosorter.core.quarantine_interceptor`
 
-::: app.core.quarantine_interceptor
+::: smart_autosorter.core.quarantine_interceptor
 
-## `app.core.resilient_file_ops`
+## `smart_autosorter.core.resilient_file_ops`
 
-::: app.core.resilient_file_ops
+::: smart_autosorter.core.resilient_file_ops
 
-## `app.core.rule_importers`
+## `smart_autosorter.core.rule_importers`
 
-::: app.core.rule_importers
+::: smart_autosorter.core.rule_importers
 
-## `app.core.rule_scopes`
+## `smart_autosorter.core.rule_scopes`
 
-::: app.core.rule_scopes
+::: smart_autosorter.core.rule_scopes
 
-## `app.core.rule_templates`
+## `smart_autosorter.core.rule_templates`
 
-::: app.core.rule_templates
+::: smart_autosorter.core.rule_templates
 
-## `app.core.sample_corpus`
+## `smart_autosorter.core.sample_corpus`
 
-::: app.core.sample_corpus
+::: smart_autosorter.core.sample_corpus
 
-## `app.core.scanner`
+## `smart_autosorter.core.scanner`
 
-::: app.core.scanner
+::: smart_autosorter.core.scanner
 
-## `app.core.security_advisory`
+## `smart_autosorter.core.security_advisory`
 
-::: app.core.security_advisory
+::: smart_autosorter.core.security_advisory
 
-## `app.core.semantic_embeddings`
+## `smart_autosorter.core.semantic_embeddings`
 
-::: app.core.semantic_embeddings
+::: smart_autosorter.core.semantic_embeddings
 
-## `app.core.services`
+## `smart_autosorter.core.services`
 
-::: app.core.services
+::: smart_autosorter.core.services
 
-## `app.core.session`
+## `smart_autosorter.core.session`
 
-::: app.core.session
+::: smart_autosorter.core.session
 
-## `app.core.session_catalog`
+## `smart_autosorter.core.session_catalog`
 
-::: app.core.session_catalog
+::: smart_autosorter.core.session_catalog
 
-## `app.core.shared_registry`
+## `smart_autosorter.core.shared_registry`
 
-::: app.core.shared_registry
+::: smart_autosorter.core.shared_registry
 
-## `app.core.simulation_exporter`
+## `smart_autosorter.core.simulation_exporter`
 
-::: app.core.simulation_exporter
+::: smart_autosorter.core.simulation_exporter
 
-## `app.core.store`
+## `smart_autosorter.core.store`
 
-::: app.core.store
+::: smart_autosorter.core.store
 
-## `app.core.text_utils`
+## `smart_autosorter.core.text_utils`
 
-::: app.core.text_utils
+::: smart_autosorter.core.text_utils
 
-## `app.core.verifier`
+## `smart_autosorter.core.verifier`
 
-::: app.core.verifier
+::: smart_autosorter.core.verifier
 
-## `app.core.worker_pool`
+## `smart_autosorter.core.worker_pool`
 
-::: app.core.worker_pool
+::: smart_autosorter.core.worker_pool
 
-## `app.demo`
+## `smart_autosorter.demo`
 
-::: app.demo
+::: smart_autosorter.demo
 
-## `app.frozen_runtime`
+## `smart_autosorter.frozen_runtime`
 
-::: app.frozen_runtime
+::: smart_autosorter.frozen_runtime
 
-## `app.log_filter`
+## `smart_autosorter.log_filter`
 
-::: app.log_filter
+::: smart_autosorter.log_filter
 
-## `app.main`
+## `smart_autosorter.main`
 
-::: app.main
+::: smart_autosorter.main
 
-## `app.plugins.clinical_compliance`
+## `smart_autosorter.plugins.clinical_compliance`
 
-::: app.plugins.clinical_compliance
+::: smart_autosorter.plugins.clinical_compliance
 
-## `app.plugins.clinical_compliance.clinical_compliance`
+## `smart_autosorter.plugins.clinical_compliance.clinical_compliance`
 
-::: app.plugins.clinical_compliance.clinical_compliance
+::: smart_autosorter.plugins.clinical_compliance.clinical_compliance
 
-## `app.plugins.clinical_compliance.clinical_renamer`
+## `smart_autosorter.plugins.clinical_compliance.clinical_renamer`
 
-::: app.plugins.clinical_compliance.clinical_renamer
+::: smart_autosorter.plugins.clinical_compliance.clinical_renamer
 
-## `app.plugins.clinical_compliance.clinical_strategy`
+## `smart_autosorter.plugins.clinical_compliance.clinical_strategy`
 
-::: app.plugins.clinical_compliance.clinical_strategy
+::: smart_autosorter.plugins.clinical_compliance.clinical_strategy
 
-## `app.plugins.clinical_compliance.clinical_taxonomy`
+## `smart_autosorter.plugins.clinical_compliance.clinical_taxonomy`
 
-::: app.plugins.clinical_compliance.clinical_taxonomy
+::: smart_autosorter.plugins.clinical_compliance.clinical_taxonomy
 
-## `app.plugins.clinical_compliance.cro_multi_study_pipeline`
+## `smart_autosorter.plugins.clinical_compliance.cro_multi_study_pipeline`
 
-::: app.plugins.clinical_compliance.cro_multi_study_pipeline
+::: smart_autosorter.plugins.clinical_compliance.cro_multi_study_pipeline
 
-## `app.plugins.clinical_compliance.plugin`
+## `smart_autosorter.plugins.clinical_compliance.plugin`
 
-::: app.plugins.clinical_compliance.plugin
+::: smart_autosorter.plugins.clinical_compliance.plugin
 
-## `app.plugins.clinical_compliance.study_disambiguator`
+## `smart_autosorter.plugins.clinical_compliance.study_disambiguator`
 
-::: app.plugins.clinical_compliance.study_disambiguator
+::: smart_autosorter.plugins.clinical_compliance.study_disambiguator
 
-## `app.plugins.clinical_compliance.tui_views`
+## `smart_autosorter.plugins.clinical_compliance.tui_views`
 
-::: app.plugins.clinical_compliance.tui_views
+::: smart_autosorter.plugins.clinical_compliance.tui_views
 

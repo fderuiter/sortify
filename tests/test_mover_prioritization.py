@@ -2,12 +2,12 @@ import os
 import time
 from unittest.mock import patch
 
-from app.core.mover import _collect_move_items, execute_moves
+from smart_autosorter.core.mover import _collect_move_items, execute_moves
 
 
 def _executed_order(base_dir, plan, db, history_manager):
     """Run the real mover with one worker and return source names in move order."""
-    import app.core.resilient_file_ops as rfo
+    import smart_autosorter.core.resilient_file_ops as rfo
 
     real_move = rfo.resilient_move
     order = []
@@ -152,7 +152,7 @@ def test_collect_move_items_age_tier_sorting(tmp_path):
 
 
 def test_async_move_engine_executes_priority_chunks_first(test_history_env):
-    from app.core.mover import AsyncMoveEngine
+    from smart_autosorter.core.mover import AsyncMoveEngine
 
     base_dir, db, cache, history_manager, db_worker = test_history_env
     now = time.time()

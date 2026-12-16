@@ -7,14 +7,14 @@ from unittest import mock
 import pytest
 from watchdog.events import FileCreatedEvent, FileModifiedEvent, FileMovedEvent
 
-from app.config import AppSettings, Settings
-from app.core.daemon import (
+from smart_autosorter.config import AppSettings, Settings
+from smart_autosorter.core.daemon import (
     ContinuousWatchdogDaemon,
     DaemonFolderHandler,
     DaemonState,
     FileChangeEvent,
 )
-from app.core.scanner import (
+from smart_autosorter.core.scanner import (
     DEFAULT_IGNORED_EXTENSIONS,
     ScanFilter,
     get_files_recursively,
@@ -191,12 +191,13 @@ def test_scanning_stage_filters_out_transient_files(tmp_path):
     ]
 
     with (
-        mock.patch("app.core.daemon.AppSession", mock_app_session_class),
+        mock.patch("smart_autosorter.core.daemon.AppSession", mock_app_session_class),
         mock.patch(
-            "app.core.daemon.get_files_recursively", return_value=scanned_files
+            "smart_autosorter.core.daemon.get_files_recursively",
+            return_value=scanned_files,
         ) as mock_scan,
         mock.patch(
-            "app.core.metadata.MetadataPass.run", return_value=[]
+            "smart_autosorter.core.metadata.MetadataPass.run", return_value=[]
         ) as mock_meta_run,
     ):
         mock_app_session_inst.generate_sorting_plan.return_value = {}
@@ -297,9 +298,9 @@ def test_observer_thread_non_blocking_during_events(tmp_path):
 
 def test_scan_filter_blocks_safari_bundles_and_locks_without_hiding_tmp_root(tmp_path):
     """Verify ScanFilter blocks *.download/ bundles and ~$* locks even at depth >= 1 while keeping /tmp/foo.tmp/ roots valid."""
-    from app.core.mover import execute_moves
-    from app.core.pipeline import SortPipeline, validate_drop_paths
-    from app.core.session import AppSession
+    from smart_autosorter.core.mover import execute_moves
+    from smart_autosorter.core.pipeline import SortPipeline, validate_drop_paths
+    from smart_autosorter.core.session import AppSession
 
     ws = tmp_path / "foo.tmp"
     ws.mkdir()
@@ -447,7 +448,7 @@ def test_daemon_defers_open_zero_byte_stream_and_sorts_closed_zero_byte_file(
     tmp_path, monkeypatch
 ):
     """Open 0-byte streams stay in place until written and closed; closed 0-byte files proceed after DEBOUNCE_DELAY."""
-    from app.core.db_conn import clear_connection_cache
+    from smart_autosorter.core.db_conn import clear_connection_cache
 
     settings = _make_live_daemon_settings(tmp_path, monkeypatch)
     ws = tmp_path / "watched_downloads"
@@ -504,7 +505,7 @@ def test_daemon_firefox_part_rename_and_safari_bundle_and_office_lock(
     tmp_path, monkeypatch
 ):
     """Firefox .part renames, Office ~$* locks, and Safari *.download/ bundles sort cleanly only after completion."""
-    from app.core.db_conn import clear_connection_cache
+    from smart_autosorter.core.db_conn import clear_connection_cache
 
     settings = _make_live_daemon_settings(tmp_path, monkeypatch)
     settings.DEDUP_WINDOW = 2.0
@@ -590,7 +591,7 @@ def test_daemon_firefox_part_rename_and_safari_bundle_and_office_lock(
 @pytest.mark.anyio
 async def test_stat_instability_and_capped_quiescence_retries(tmp_path, monkeypatch):
     """Stat instability and capped loop.call_later retries prevent premature moves and endless loops."""
-    from app.core.db_conn import clear_connection_cache
+    from smart_autosorter.core.db_conn import clear_connection_cache
 
     settings = AppSettings(filepath=str(tmp_path / "settings.json"))
     settings.DEBOUNCE_DELAY = 0.05

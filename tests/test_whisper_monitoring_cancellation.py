@@ -2,7 +2,10 @@ import sys
 import time
 from unittest.mock import MagicMock
 
-from app.core.extractor_strategies import AudioExtractor, get_audio_duration
+from smart_autosorter.core.extractor_strategies import (
+    AudioExtractor,
+    get_audio_duration,
+)
 
 
 def test_get_audio_duration_fallbacks(tmp_path):
@@ -57,8 +60,8 @@ print("[00:15.000 --> 00:20.000] Hello segment 4", flush=True)
 
     from unittest.mock import patch
 
-    from app.core.env_helper import run_background_process as real_run
-    from app.core.env_helper import spawn_background_process as real_spawn
+    from smart_autosorter.core.env_helper import run_background_process as real_run
+    from smart_autosorter.core.env_helper import spawn_background_process as real_spawn
 
     def mock_spawn(cmd, *args, **kwargs):
         kwargs["sandbox"] = False
@@ -70,8 +73,14 @@ print("[00:15.000 --> 00:20.000] Hello segment 4", flush=True)
 
     # Let's run transcription and verify we get real-time progress updates!
     with (
-        patch("app.core.env_helper.spawn_background_process", side_effect=mock_spawn),
-        patch("app.core.env_helper.run_background_process", side_effect=mock_run),
+        patch(
+            "smart_autosorter.core.env_helper.spawn_background_process",
+            side_effect=mock_spawn,
+        ),
+        patch(
+            "smart_autosorter.core.env_helper.run_background_process",
+            side_effect=mock_run,
+        ),
     ):
         text = extractor.extract(
             str(dummy_wav),
@@ -136,8 +145,8 @@ print("[00:05.000 --> 00:10.000] Hello segment 2", flush=True)
 
     from unittest.mock import patch
 
-    from app.core.env_helper import run_background_process as real_run
-    from app.core.env_helper import spawn_background_process as real_spawn
+    from smart_autosorter.core.env_helper import run_background_process as real_run
+    from smart_autosorter.core.env_helper import spawn_background_process as real_spawn
 
     def mock_spawn(cmd, *args, **kwargs):
         kwargs["sandbox"] = False
@@ -149,8 +158,14 @@ print("[00:05.000 --> 00:10.000] Hello segment 2", flush=True)
 
     start_time = time.time()
     with (
-        patch("app.core.env_helper.spawn_background_process", side_effect=mock_spawn),
-        patch("app.core.env_helper.run_background_process", side_effect=mock_run),
+        patch(
+            "smart_autosorter.core.env_helper.spawn_background_process",
+            side_effect=mock_spawn,
+        ),
+        patch(
+            "smart_autosorter.core.env_helper.run_background_process",
+            side_effect=mock_run,
+        ),
     ):
         text = extractor.extract(
             str(dummy_wav),
@@ -197,9 +212,9 @@ def test_audio_extractor_gpu_device_and_fallback(tmp_path):
     mock_spawn.side_effect = [Exception("GPU Spawn Fail"), mock_process]
 
     with (
-        patch("app.core.env_helper.is_cuda_available", return_value=True),
-        patch("app.core.env_helper.is_mps_available", return_value=False),
-        patch("app.core.env_helper.spawn_background_process", mock_spawn),
+        patch("smart_autosorter.core.env_helper.is_cuda_available", return_value=True),
+        patch("smart_autosorter.core.env_helper.is_mps_available", return_value=False),
+        patch("smart_autosorter.core.env_helper.spawn_background_process", mock_spawn),
     ):
         text = extractor.extract(str(dummy_wav), settings=settings)
 

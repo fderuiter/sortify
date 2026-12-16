@@ -11,15 +11,15 @@ from unittest import mock
 
 import pytest
 
-from app.config import AppSettings
-from app.core.daemon import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.daemon import (
     ContinuousWatchdogDaemon,
     DaemonFolderHandler,
     DaemonState,
     FileChangeEvent,
 )
-from app.core.ipc import DaemonIPCServer
-from app.core.scanner import ScanFilter
+from smart_autosorter.core.ipc import DaemonIPCServer
+from smart_autosorter.core.scanner import ScanFilter
 
 
 def _make_settings(tmp_path: Path) -> AppSettings:
@@ -65,7 +65,7 @@ async def test_single_created_file_event_builds_scan_filter_at_most_once(
         mock.patch.object(daemon, "_is_file_actively_written", return_value=False),
         mock.patch.object(daemon, "_load_jev_classifier", return_value=None),
         mock.patch(
-            "app.core.daemon.QuarantineInterceptorService"
+            "smart_autosorter.core.daemon.QuarantineInterceptorService"
         ) as mock_interceptor_cls,
         mock.patch.object(
             daemon,
@@ -309,12 +309,14 @@ async def test_triage_file_path_runs_blocking_io_off_event_loop_thread(tmp_path:
         mock.patch.object(
             daemon, "_reload_settings_if_needed", side_effect=_wrapped_reload
         ),
-        mock.patch("app.core.daemon.resilient_remove", side_effect=_wrapped_remove),
+        mock.patch(
+            "smart_autosorter.core.daemon.resilient_remove", side_effect=_wrapped_remove
+        ),
         mock.patch.object(daemon, "_get_or_create_session", return_value=mock_session),
         mock.patch.object(daemon, "_is_file_actively_written", return_value=False),
         mock.patch.object(daemon, "_load_jev_classifier", return_value=None),
         mock.patch(
-            "app.core.daemon.QuarantineInterceptorService"
+            "smart_autosorter.core.daemon.QuarantineInterceptorService"
         ) as mock_interceptor_cls,
     ):
         mock_interceptor = mock_interceptor_cls.return_value
@@ -655,7 +657,8 @@ async def test_slow_spawn_sorting_process_does_not_block_telemetry_and_clears_fl
             return _FakeProc()
 
     monkeypatch.setattr(
-        "app.core.daemon.multiprocessing.get_context", lambda _mode: _FakeContext()
+        "smart_autosorter.core.daemon.multiprocessing.get_context",
+        lambda _mode: _FakeContext(),
     )
 
     spawn_task = asyncio.create_task(
@@ -702,7 +705,8 @@ async def test_slow_spawn_sorting_process_does_not_block_telemetry_and_clears_fl
             return _FailingProc()
 
     monkeypatch.setattr(
-        "app.core.daemon.multiprocessing.get_context", lambda _mode: _FailingContext()
+        "smart_autosorter.core.daemon.multiprocessing.get_context",
+        lambda _mode: _FailingContext(),
     )
     with pytest.raises(OSError, match="simulated spawn failure"):
         daemon._spawn_sorting_process()
@@ -787,7 +791,8 @@ def test_concurrent_stop_during_spawn_terminates_joins_and_closes_process(
             return p
 
     monkeypatch.setattr(
-        "app.core.daemon.multiprocessing.get_context", lambda _mode: _FakeContext()
+        "smart_autosorter.core.daemon.multiprocessing.get_context",
+        lambda _mode: _FakeContext(),
     )
 
     spawn_thread = threading.Thread(target=daemon._spawn_sorting_process)

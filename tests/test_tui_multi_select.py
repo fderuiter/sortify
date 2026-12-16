@@ -6,8 +6,8 @@ import time
 import pytest
 from textual.widgets import Tree
 
-from app.core.verifier import VerificationEngine
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.core.verifier import VerificationEngine
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 
 class MockSettings:

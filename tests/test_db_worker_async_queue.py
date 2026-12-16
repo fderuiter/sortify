@@ -10,7 +10,7 @@ import threading
 
 import pytest
 
-from app.core.mover import execute_moves
+from smart_autosorter.core.mover import execute_moves
 
 pytestmark = pytest.mark.real_db_worker
 

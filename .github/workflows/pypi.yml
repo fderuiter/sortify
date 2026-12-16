@@ -97,7 +97,27 @@ jobs:
             cd "$RUNNER_TEMP"
             "${smoke_venv}/bin/smart-autosorter" --help >/dev/null
             "${smoke_venv}/bin/sortify" --help >/dev/null
-            "${smoke_venv}/bin/python" -c "import app, pathlib, sys; assert pathlib.Path(app.__file__).resolve().is_relative_to(pathlib.Path(sys.prefix).resolve())"
+            "${smoke_venv}/bin/python" - "$wheel_path" <<'PY'
+          import pathlib
+          import sys
+          import zipfile
+          import smart_autosorter
+
+          pkg_path = pathlib.Path(smart_autosorter.__file__).resolve()
+          assert pkg_path.is_relative_to(pathlib.Path(sys.prefix).resolve()), (
+              f"Expected smart_autosorter inside {sys.prefix}, got {pkg_path}"
+          )
+          wheel_path = pathlib.Path(sys.argv[1])
+          with zipfile.ZipFile(wheel_path) as zf:
+              top_levels = {name.split("/", 1)[0] for name in zf.namelist() if name}
+          assert "app" not in top_levels, f"Unexpected top-level 'app' entry in wheel: {sorted(top_levels)}"
+          assert "smart_autosorter" in top_levels, f"Missing 'smart_autosorter' in wheel: {sorted(top_levels)}"
+          unexpected = [
+              entry for entry in sorted(top_levels)
+              if entry != "smart_autosorter" and not entry.endswith(".dist-info")
+          ]
+          assert not unexpected, f"Unexpected top-level wheel entries: {unexpected}"
+          PY
           )
 
       - name: Upload distribution artifacts

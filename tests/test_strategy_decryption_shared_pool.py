@@ -5,11 +5,14 @@ import time
 
 import pytest
 
-from app.core.analyzer_strategies import (
+from smart_autosorter.core.analyzer_strategies import (
     IsolatedStrategyMixin,
     get_decryption_executor,
 )
-from app.core.shared_registry import SharedWorkerPool, block_external_network
+from smart_autosorter.core.shared_registry import (
+    SharedWorkerPool,
+    block_external_network,
+)
 
 
 class DummyStrategy(IsolatedStrategyMixin):
@@ -21,7 +24,7 @@ class DummyStrategy(IsolatedStrategyMixin):
 
 def test_get_decryption_executor_delegates_to_shared_worker_pool():
     """Verify that get_decryption_executor returns the singleton SharedWorkerPool instance."""
-    from app.core.shared_registry import SharedWorkerPool
+    from smart_autosorter.core.shared_registry import SharedWorkerPool
 
     executor = get_decryption_executor()
     pool = SharedWorkerPool.get_instance()
@@ -31,7 +34,7 @@ def test_get_decryption_executor_delegates_to_shared_worker_pool():
 
 def test_strategy_context_variable_propagation_in_background_worker():
     """Verify that thread-isolated strategy attributes (contextvars) are preserved in worker threads."""
-    from app.core.shared_registry import SharedWorkerPool
+    from smart_autosorter.core.shared_registry import SharedWorkerPool
 
     strategy = DummyStrategy()
     strategy.stop_words = {"test_word_1", "test_word_2"}
@@ -64,7 +67,7 @@ def test_strategy_context_variable_propagation_in_background_worker():
 
 def test_shared_worker_pool_map_enforces_socket_sandboxing(socket_mock):
     """Verify network socket sandboxing guardrails are enforced on all worker threads in pool.map."""
-    from app.core.shared_registry import SharedWorkerPool
+    from smart_autosorter.core.shared_registry import SharedWorkerPool
 
     mock_connect, _ = socket_mock
     pool = SharedWorkerPool.get_instance()
@@ -87,7 +90,7 @@ def test_shared_worker_pool_map_enforces_socket_sandboxing(socket_mock):
 
 def test_global_thread_count_strictly_bounded():
     """Verify that background decryption task execution stays within configured SharedWorkerPool thread limits."""
-    from app.core.shared_registry import SharedWorkerPool
+    from smart_autosorter.core.shared_registry import SharedWorkerPool
 
     pool = SharedWorkerPool.get_instance(max_workers=3)
     max_workers = pool.max_workers
@@ -116,8 +119,8 @@ def test_global_thread_count_strictly_bounded():
 
 def test_db_decryption_uses_shared_worker_pool(tmp_path):
     """Verify db decryption operations utilize SharedWorkerPool."""
-    from app.core.db import Database
-    from app.core.db_worker import DBWorker
+    from smart_autosorter.core.db import Database
+    from smart_autosorter.core.db_worker import DBWorker
 
     db_worker = DBWorker()
     try:
@@ -164,7 +167,7 @@ def test_reentrant_submit_and_map_prevent_deadlock():
 
 def test_db_worker_reentrant_shared_worker_pool_deadlock_prevention():
     """Verify DBWorker tasks executing on behalf of SharedWorkerPool worker threads execute nested pool operations inline without deadlocking."""
-    from app.core.db_worker import DBWorker
+    from smart_autosorter.core.db_worker import DBWorker
 
     pool = SharedWorkerPool.get_instance(max_workers=2)
     db_worker = DBWorker()

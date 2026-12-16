@@ -8,19 +8,25 @@ from pathlib import Path
 import pytest
 from textual.widgets import Button, DataTable, Input, OptionList, Select, Static
 
-from app.config import AppSettings
-from app.core.rule_scopes import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.rule_scopes import (
     ScopedSettingsView,
     list_profile_names,
     normalize_folder_scope_key,
     resolve_profile_display_label,
     resolve_profile_settings_path,
 )
-from app.ui.modals.command_palette import DEFAULT_COMMAND_CATALOG, CommandPaletteModal
-from app.ui.modals.edit import DirectorySelectModal, UnsavedWorkspaceSwitchModal
-from app.ui.modals.profile import ProfileSwitcherModal
-from app.ui.modals.rules import ActiveRuleManagerModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.ui.modals.command_palette import (
+    DEFAULT_COMMAND_CATALOG,
+    CommandPaletteModal,
+)
+from smart_autosorter.ui.modals.edit import (
+    DirectorySelectModal,
+    UnsavedWorkspaceSwitchModal,
+)
+from smart_autosorter.ui.modals.profile import ProfileSwitcherModal
+from smart_autosorter.ui.modals.rules import ActiveRuleManagerModal
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 pytestmark = [
     pytest.mark.xdist_group(name="tui_modals_rules"),
@@ -425,7 +431,7 @@ async def test_profile_switcher_clone_rename_and_delete_atomic_and_in_place(
     """Requirement 2 & AC 2: Clone, Rename, and Delete update ~/.autosorter/profiles/ atomically without closing modal."""
     import json
 
-    from app.ui.modals.profile import (
+    from smart_autosorter.ui.modals.profile import (
         ProfileDeleteConfirmModal,
         ProfileNamePromptModal,
     )
@@ -530,8 +536,8 @@ def test_singleton_rebind_settings_model_registry_and_download_manager(
     """Requirement 3 & AC 3: SharedModelRegistry and DownloadManager rebind settings, unload models, and swap PROXY observer."""
     from unittest.mock import MagicMock
 
-    from app.core.downloader import DownloadManager
-    from app.core.model_registry import SharedModelRegistry
+    from smart_autosorter.core.downloader import DownloadManager
+    from smart_autosorter.core.model_registry import SharedModelRegistry
 
     old_settings = AppSettings(filepath=str(tmp_path / "old.json"))
     old_settings._settings_model.AI_CONSENT_GRANTED = True
@@ -572,9 +578,9 @@ async def test_tui_profile_switch_rebinds_singletons_and_warns_about_active_daem
     """Requirement 4 & AC 3, AC 4: Switching profiles rebinds singletons, shows amber daemon warning banner, and announces active daemons."""
     from unittest.mock import MagicMock
 
-    from app.core.downloader import DownloadManager
-    from app.core.model_registry import SharedModelRegistry
-    from app.ui.modals.daemon import DaemonWatchManagerModal
+    from smart_autosorter.core.downloader import DownloadManager
+    from smart_autosorter.core.model_registry import SharedModelRegistry
+    from smart_autosorter.ui.modals.daemon import DaemonWatchManagerModal
 
     workspace = tmp_path / "watched_inbox"
     workspace.mkdir()
@@ -727,7 +733,7 @@ async def test_active_rule_manager_folder_scope_preview_passes_scoped_workspace(
     tmp_path: Path,
 ) -> None:
     """Requirement 7 & AC 6: RuleEditModal scans the selected folder scope instead of app.base_dir."""
-    from app.ui.modals.rules import RuleEditModal
+    from smart_autosorter.ui.modals.rules import RuleEditModal
 
     folder_a = tmp_path / "FolderA"
     folder_b = tmp_path / "FolderB"

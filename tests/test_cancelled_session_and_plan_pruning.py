@@ -13,12 +13,12 @@ from unittest.mock import patch
 import pytest
 from textual.widgets import Button, DataTable, Select
 
-from app.cli.undo_cli import execute_undo_command
-from app.config import AppSettings
-from app.core.db import DBWorker
-from app.core.db_conn import clear_connection_cache, get_db_connection
-from app.core.exceptions import InvalidStateTransitionError
-from app.core.history import (
+from smart_autosorter.cli.undo_cli import execute_undo_command
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.db import DBWorker
+from smart_autosorter.core.db_conn import clear_connection_cache, get_db_connection
+from smart_autosorter.core.exceptions import InvalidStateTransitionError
+from smart_autosorter.core.history import (
     ABANDONED,
     ACTIVE,
     CANCELLED,
@@ -28,15 +28,15 @@ from app.core.history import (
     ROLLED_BACK,
     SessionStateMachine,
 )
-from app.core.mover import AsyncMoveEngine, MoveEngineState
-from app.core.pipeline import (
+from smart_autosorter.core.mover import AsyncMoveEngine, MoveEngineState
+from smart_autosorter.core.pipeline import (
     DropBatchCoordinator,
     DropBatchGroupPlan,
     DropBatchPlan,
     DropBatchPlanItem,
     SortPipeline,
 )
-from app.core.session_catalog import (
+from smart_autosorter.core.session_catalog import (
     UNDOABLE_SESSION_STATUSES,
     UNFINISHED_STATUSES,
     find_abandoned_sessions,
@@ -44,9 +44,9 @@ from app.core.session_catalog import (
     list_sessions,
     select_latest_undoable_session,
 )
-from app.core.store import open_store
-from app.ui.modals.session import HistoryModal, RollbackConfirmModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.core.store import open_store
+from smart_autosorter.ui.modals.session import HistoryModal, RollbackConfirmModal
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 
 @pytest.fixture
@@ -420,7 +420,7 @@ def test_latest_undo_selector_and_cli_prefer_newer_cancelled_over_older_complete
     )
     with (
         patch(
-            "app.core.session_catalog.get_session_moves",
+            "smart_autosorter.core.session_catalog.get_session_moves",
             return_value=[
                 {"step_id": 1, "source_path": "new.txt", "target_path": "Docs/new.txt"}
             ],
@@ -476,11 +476,11 @@ def test_tui_ctrl_z_selects_newer_cancelled_and_history_modal_filters_cancelled(
             await pilot.pause()
             with (
                 patch(
-                    "app.core.session_catalog.list_sessions",
+                    "smart_autosorter.core.session_catalog.list_sessions",
                     return_value=sessions_fixture,
                 ),
                 patch(
-                    "app.core.session_catalog.get_session_moves",
+                    "smart_autosorter.core.session_catalog.get_session_moves",
                     return_value=[],
                 ),
             ):

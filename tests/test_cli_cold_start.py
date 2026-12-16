@@ -42,11 +42,11 @@ def test_cli_help_does_not_import_heavy_modules(cli_args: list[str]) -> None:
     probe_script = (
         "import contextlib, io, json, sys\n"
         f"sys.argv = ['smart-autosorter', *{cli_args!r}]\n"
-        "import app.main\n"
+        "import smart_autosorter.main\n"
         "buf = io.StringIO()\n"
         "try:\n"
         "    with contextlib.redirect_stdout(buf):\n"
-        "        app.main.main()\n"
+        "        smart_autosorter.main.main()\n"
         "except SystemExit as exc:\n"
         "    if exc.code != 0:\n"
         "        raise\n"
@@ -67,9 +67,9 @@ def test_cli_help_does_not_import_heavy_modules(cli_args: list[str]) -> None:
 
 
 def test_python_m_app_main_help_importtime_excludes_heavy_modules() -> None:
-    """``python -X importtime -m app.main --help`` must exit 0 with zero heavy imports."""
+    """``python -X importtime -m smart_autosorter.main --help`` must exit 0 with zero heavy imports."""
     proc = subprocess.run(
-        [sys.executable, "-X", "importtime", "-m", "app.main", "--help"],
+        [sys.executable, "-X", "importtime", "-m", "smart_autosorter.main", "--help"],
         capture_output=True,
         text=True,
         check=True,
@@ -90,13 +90,13 @@ def test_python_m_app_main_help_importtime_excludes_heavy_modules() -> None:
 
 
 def test_app_settings_non_interactive_works_without_importing_main() -> None:
-    """AppSettings.NON_INTERACTIVE must live on app.config.AppSettings directly."""
+    """AppSettings.NON_INTERACTIVE must live on smart_autosorter.config.AppSettings directly."""
     probe_script = (
         "import json, os, sys, tempfile\n"
         "from pathlib import Path\n"
         "os.environ.pop('NON_INTERACTIVE', None)\n"
-        "from app.config import AppSettings\n"
-        "assert 'app.main' not in sys.modules\n"
+        "from smart_autosorter.config import AppSettings\n"
+        "assert 'smart_autosorter.main' not in sys.modules\n"
         "with tempfile.TemporaryDirectory() as tmp:\n"
         "    s = AppSettings(filepath=str(Path(tmp) / 'settings.json'))\n"
         "    initial = s.NON_INTERACTIVE\n"
@@ -118,11 +118,11 @@ def test_app_settings_non_interactive_works_without_importing_main() -> None:
 
 
 def test_cli_lazy_exports_remain_accessible() -> None:
-    """Backward-compatible exports on app.cli, app.main, and subcommand modules remain resolvable."""
-    import app.cli as cli_pkg
-    import app.cli.model_cli as model_cli
-    import app.cli.quarantine_cli as quarantine_cli
-    import app.main as main_mod
+    """Backward-compatible exports on smart_autosorter.cli, smart_autosorter.main, and subcommand modules remain resolvable."""
+    import smart_autosorter.cli as cli_pkg
+    import smart_autosorter.cli.model_cli as model_cli
+    import smart_autosorter.cli.quarantine_cli as quarantine_cli
+    import smart_autosorter.main as main_mod
 
     assert set(cli_pkg.__all__) == {
         "BatchOutcome",
@@ -152,10 +152,10 @@ def test_cli_lazy_exports_remain_accessible() -> None:
 
 def test_pruned_cli_lazy_exports_raise_attribute_error() -> None:
     """Removed unused lazy exports raise AttributeError while active seams remain intact."""
-    import app.cli.ledger_cli as ledger_cli
-    import app.cli.model_cli as model_cli
-    import app.cli.quarantine_cli as quarantine_cli
-    import app.cli.rules_cli as rules_cli
+    import smart_autosorter.cli.ledger_cli as ledger_cli
+    import smart_autosorter.cli.model_cli as model_cli
+    import smart_autosorter.cli.quarantine_cli as quarantine_cli
+    import smart_autosorter.cli.rules_cli as rules_cli
 
     assert not hasattr(rules_cli, "__getattr__")
     assert not hasattr(ledger_cli, "__getattr__")

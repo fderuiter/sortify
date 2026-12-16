@@ -16,5 +16,5 @@ docs/keyboard_shortcuts.md linguist-generated=true
 docs/ui.md linguist-generated=true
 docs/assets/diagrams/*.mmd linguist-generated=true
 docs/assets/diagrams/*.svg linguist-generated=true
-app/config_schema.json linguist-generated=true
+smart_autosorter/config_schema.json linguist-generated=true
 uv.lock linguist-generated=true

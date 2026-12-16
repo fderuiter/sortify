@@ -6,7 +6,7 @@ from unittest.mock import patch
 import pytest
 from pydantic import ValidationError
 
-from app.config import AppSettings, Settings
+from smart_autosorter.config import AppSettings, Settings
 
 
 def test_valid_relative_paths():
@@ -904,7 +904,11 @@ def test_all_settings_fields_have_descriptions():
             isinstance(field_info.description, str) and field_info.description.strip()
         ), f"Missing description on Settings.{field_name}"
 
-    schema_path = Path(__file__).resolve().parent.parent / "app" / "config_schema.json"
+    schema_path = (
+        Path(__file__).resolve().parent.parent
+        / "smart_autosorter"
+        / "config_schema.json"
+    )
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
     properties = schema["properties"]
     assert set(properties.keys()) == set(Settings.model_fields.keys())
@@ -1014,7 +1018,11 @@ def test_validate_schema_completeness_enforces_descriptions_and_policies():
 
     from scripts.validate_config import validate_schema_completeness
 
-    schema_path = Path(__file__).resolve().parent.parent / "app" / "config_schema.json"
+    schema_path = (
+        Path(__file__).resolve().parent.parent
+        / "smart_autosorter"
+        / "config_schema.json"
+    )
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
     assert validate_schema_completeness(schema) is None
 
@@ -1059,9 +1067,9 @@ def test_validate_config_cli_check_and_sync_flags(tmp_path, monkeypatch, capsys)
     import scripts.validate_config as vc
 
     fake_root = tmp_path / "repo"
-    (fake_root / "app").mkdir(parents=True)
+    (fake_root / "smart_autosorter").mkdir(parents=True)
     shutil.copy2(vc.repo_root / "pyproject.toml", fake_root / "pyproject.toml")
-    schema_file = fake_root / "app" / "config_schema.json"
+    schema_file = fake_root / "smart_autosorter" / "config_schema.json"
     drifted_text = '{"stale": true}\n'
     schema_file.write_text(drifted_text, encoding="utf-8")
 
@@ -1094,7 +1102,7 @@ def test_validate_config_rejects_invalid_hatchling_bounds(tmp_path, monkeypatch)
 
 
 def test_config_import_and_env_file_defer_app_dir_creation(tmp_path):
-    """Importing app.config or calling app_env_file() must not create AUTOSORTER_APP_DIR until get_app_dir() runs."""
+    """Importing smart_autosorter.config or calling app_env_file() must not create AUTOSORTER_APP_DIR until get_app_dir() runs."""
     import os
     import subprocess
     import sys
@@ -1109,7 +1117,7 @@ def test_config_import_and_env_file_defer_app_dir_creation(tmp_path):
     probe = (
         "import os\n"
         "from pathlib import Path\n"
-        "import app.config as cfg\n"
+        "import smart_autosorter.config as cfg\n"
         "target = Path(os.environ['AUTOSORTER_APP_DIR'])\n"
         "assert not target.exists(), 'import created AUTOSORTER_APP_DIR'\n"
         "env_path = cfg.app_env_file()\n"
@@ -1177,7 +1185,7 @@ def test_main_creates_log_file_parent_dir_before_basic_config(tmp_path):
     env.setdefault("PYTHON_KEYRING_BACKEND", "keyring.backends.fail.Keyring")
 
     result = subprocess.run(
-        [sys.executable, "-m", "app.main", "config", "--show", "--json"],
+        [sys.executable, "-m", "smart_autosorter.main", "config", "--show", "--json"],
         cwd=str(repo_root),
         env=env,
         capture_output=True,
@@ -1262,7 +1270,10 @@ def test_app_settings_revalidate_fails_closed_on_schema_validator_crash(tmp_path
             def iter_errors(self, _data):
                 raise RuntimeError("schema crash")
 
-        with patch("app.config._get_schema_validator", return_value=_BrokenValidator()):
+        with patch(
+            "smart_autosorter.config._get_schema_validator",
+            return_value=_BrokenValidator(),
+        ):
             assert app_settings.revalidate() is False
             assert app_settings._has_validation_errors is True
             assert any(
@@ -1278,7 +1289,7 @@ def test_handle_config_command_redacts_proxy_credentials(tmp_path, capsys):
     """Verify config --show, --json, unrelated --set, and failed --set PROXY redact proxy credentials."""
     import argparse
 
-    from app.main import handle_config_command
+    from smart_autosorter.main import handle_config_command
 
     raw_proxy = "http://alice:proxy-pass@proxy.example.com:8080"
     redacted_proxy = "http://[REDACTED]@proxy.example.com:8080"
@@ -1348,11 +1359,11 @@ def test_handle_config_command_redacts_proxy_credentials(tmp_path, capsys):
 
 def test_download_manager_on_proxy_changed_redacts_log(caplog):
     """Verify DownloadManager._on_proxy_changed logs redacted proxy URL while storing raw runtime proxy."""
-    from app.core.downloader import DownloadManager
+    from smart_autosorter.core.downloader import DownloadManager
 
     dm = DownloadManager()
     raw_proxy = "http://alice:proxy-pass@proxy.example.com:8080"
-    with caplog.at_level(logging.INFO, logger="app.core.downloader"):
+    with caplog.at_level(logging.INFO, logger="smart_autosorter.core.downloader"):
         dm._on_proxy_changed(raw_proxy)
 
     assert "http://[REDACTED]@proxy.example.com:8080" in caplog.text
@@ -1414,9 +1425,12 @@ def test_settings_proxy_validator_rejects_malformed_urls_without_echoing_credent
 
 def test_network_guard_validate_proxy_url_and_build_opener_reexport():
     """Verify validate_proxy_url is shared across network_guard and models.py and enforced by _build_proxy_opener."""
-    from app.core.downloader import NetworkError
-    from app.core.network_guard import _build_proxy_opener, validate_proxy_url
-    from app.ui.modals.models import _validate_proxy_url
+    from smart_autosorter.core.downloader import NetworkError
+    from smart_autosorter.core.network_guard import (
+        _build_proxy_opener,
+        validate_proxy_url,
+    )
+    from smart_autosorter.ui.modals.models import _validate_proxy_url
 
     assert _validate_proxy_url is validate_proxy_url
     assert validate_proxy_url("") == ""
@@ -1439,7 +1453,7 @@ def test_network_guard_validate_proxy_url_and_build_opener_reexport():
 
 def test_daemon_restart_required_keys_and_field_descriptions():
     """DAEMON_RESTART_REQUIRED_KEYS lists startup-only daemon keys and both field descriptions document restart."""
-    from app.config import DAEMON_RESTART_REQUIRED_KEYS
+    from smart_autosorter.config import DAEMON_RESTART_REQUIRED_KEYS
 
     assert DAEMON_RESTART_REQUIRED_KEYS == frozenset(
         {"MAX_QUEUE_CAPACITY", "MAX_WORKERS"}

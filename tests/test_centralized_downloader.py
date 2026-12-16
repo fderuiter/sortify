@@ -4,7 +4,7 @@ import threading
 
 import pytest
 
-from app.core.downloader import (
+from smart_autosorter.core.downloader import (
     DownloadError,
     DownloadManager,
     ThreadSafeState,

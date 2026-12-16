@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
-from app.core.mover import execute_moves
+from smart_autosorter.core.mover import execute_moves
 
 
 def _plan(names):

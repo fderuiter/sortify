@@ -14,11 +14,11 @@ import pytest
 from textual.containers import Horizontal
 from textual.widgets import Button, Input, ProgressBar, Static, Tree
 
-from app.config import AppSettings
-from app.core.pipeline import PipelineLifecycleState, SortPipeline
-from app.ui.modals.command_palette import CommandPaletteModal
-from app.ui.notifications import NotificationManager
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.pipeline import PipelineLifecycleState, SortPipeline
+from smart_autosorter.ui.modals.command_palette import CommandPaletteModal
+from smart_autosorter.ui.notifications import NotificationManager
+from smart_autosorter.ui.tui import AutoSorterTUI
 from tests.synthetic_secrets import make_github_pat
 
 pytestmark = [
@@ -344,7 +344,7 @@ def test_scan_worker_failure_shows_sanitized_toast_and_recovery_banner_with_retr
             assert app.pipeline is not None
             assert app.pipeline.state == PipelineLifecycleState.FAILED
 
-            # Sanitized error toast emitted via app/ui/notifications.py
+            # Sanitized error toast emitted via smart_autosorter/ui/notifications.py
             error_toasts = [e for e in captured_events if e.get("type") == "error"]
             assert error_toasts
             assert leaked_secret not in error_toasts[-1]["message"]

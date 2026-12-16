@@ -7,8 +7,11 @@ from unittest.mock import MagicMock, patch
 from PIL import Image
 from reportlab.pdfgen import canvas
 
-from app.config import Settings
-from app.core.extractor_strategies import PdfExtractor, extract_text_from_image
+from smart_autosorter.config import Settings
+from smart_autosorter.core.extractor_strategies import (
+    PdfExtractor,
+    extract_text_from_image,
+)
 
 
 def create_sample_pdf_bytes(draw_func) -> bytes:
@@ -68,7 +71,10 @@ def test_pdf_minimal_text_triggers_ocr(tmp_path, caplog):
         patch.object(
             extractor, "_rasterize_page_to_pil", return_value=mock_rendered_pil
         ),
-        patch("app.core.extractor_strategies.get_ocr_reader", return_value=mock_reader),
+        patch(
+            "smart_autosorter.core.extractor_strategies.get_ocr_reader",
+            return_value=mock_reader,
+        ),
         patch("numpy.array", return_value="np_array"),
     ):
         with caplog.at_level(logging.INFO):
@@ -102,7 +108,10 @@ def test_pdf_vector_graphics_triggers_rasterization(tmp_path, caplog):
         patch.object(
             extractor, "_rasterize_page_to_pil", return_value=mock_rendered_pil
         ) as mock_rast,
-        patch("app.core.extractor_strategies.get_ocr_reader", return_value=mock_reader),
+        patch(
+            "smart_autosorter.core.extractor_strategies.get_ocr_reader",
+            return_value=mock_reader,
+        ),
         patch("numpy.array", return_value="np_array"),
     ):
         with caplog.at_level(logging.INFO):
@@ -157,7 +166,8 @@ def test_pdf_image_decoding_exception_fallback(tmp_path, caplog):
                 side_effect=ValueError("Unsupported CCITTFaxDecode codec"),
             ),
             patch(
-                "app.core.extractor_strategies.get_ocr_reader", return_value=mock_reader
+                "smart_autosorter.core.extractor_strategies.get_ocr_reader",
+                return_value=mock_reader,
             ),
             patch("numpy.array", return_value="np_array"),
         ):
@@ -180,7 +190,10 @@ def test_pdf_high_resolution_scan_downscaling(tmp_path, caplog):
     mock_reader.readtext.return_value = [("box", "Text From Downscaled Scan", 0.99)]
 
     with (
-        patch("app.core.extractor_strategies.get_ocr_reader", return_value=mock_reader),
+        patch(
+            "smart_autosorter.core.extractor_strategies.get_ocr_reader",
+            return_value=mock_reader,
+        ),
         patch("numpy.array", return_value="np_array"),
     ):
         with caplog.at_level(logging.INFO):
@@ -223,7 +236,10 @@ def test_pdf_multi_page_detailed_status_logging(tmp_path, caplog):
         patch.object(
             extractor, "_rasterize_page_to_pil", return_value=mock_rendered_pil
         ),
-        patch("app.core.extractor_strategies.get_ocr_reader", return_value=mock_reader),
+        patch(
+            "smart_autosorter.core.extractor_strategies.get_ocr_reader",
+            return_value=mock_reader,
+        ),
         patch("numpy.array", return_value="np_array"),
     ):
         with caplog.at_level(logging.INFO):

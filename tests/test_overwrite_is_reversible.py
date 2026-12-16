@@ -5,9 +5,13 @@ from unittest.mock import patch
 
 import pytest
 
-import app.core.resilient_file_ops as rfo
-from app.core.history import _purge_overwrite_backups
-from app.core.mover import OVERWRITE_BACKUP_DIR, execute_moves, overwrite_backup_dir
+import smart_autosorter.core.resilient_file_ops as rfo
+from smart_autosorter.core.history import _purge_overwrite_backups
+from smart_autosorter.core.mover import (
+    OVERWRITE_BACKUP_DIR,
+    execute_moves,
+    overwrite_backup_dir,
+)
 
 
 class OverwriteSettings:
@@ -116,7 +120,7 @@ def test_undo_matches_paths_written_with_other_separators(
     ``Docs/report.txt`` as different files and moved the wrong one back.
     A ``./`` segment gives the same mismatch on any platform.
     """
-    import app.core.scanner as scanner
+    import smart_autosorter.core.scanner as scanner
 
     base_dir, db, _cache, history_manager, _worker = test_history_env
     src, dst = _setup(base_dir)

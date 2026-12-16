@@ -10,13 +10,13 @@ from pathlib import Path
 
 import pytest
 
-from app.config import Settings
-from app.core.audit_reporter import generate_audit_report
-from app.core.history import _move_aside_blocking_parents
-from app.core.mover import _prune_emptied_dirs, is_subpath_or_equal
-from app.core.path_utils import RunScopedPathResolver, safe_relpath
-from app.core.pipeline import PipelineLifecycleState, SortPipeline
-from app.core.session import AppSession
+from smart_autosorter.config import Settings
+from smart_autosorter.core.audit_reporter import generate_audit_report
+from smart_autosorter.core.history import _move_aside_blocking_parents
+from smart_autosorter.core.mover import _prune_emptied_dirs, is_subpath_or_equal
+from smart_autosorter.core.path_utils import RunScopedPathResolver, safe_relpath
+from smart_autosorter.core.pipeline import PipelineLifecycleState, SortPipeline
+from smart_autosorter.core.session import AppSession
 
 pytestmark = pytest.mark.cross_platform
 
@@ -163,7 +163,7 @@ def test_ntfs_junction_and_windows_short_name_bypass(
 
     monkeypatch.setattr(Path, "resolve", _spy_resolve)
     monkeypatch.setattr(
-        "app.core.path_utils.is_junction_path",
+        "smart_autosorter.core.path_utils.is_junction_path",
         lambda p: os.path.normcase(p) == os.path.normcase(str(sub_dir)),
     )
 

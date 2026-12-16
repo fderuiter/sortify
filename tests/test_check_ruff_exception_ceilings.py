@@ -21,14 +21,14 @@ from scripts.check_ruff_exception_ceilings import (
 )
 
 CLEAN_PROTECTED_MODULES: tuple[str, ...] = (
-    "app/cli/ledger_cli.py",
-    "app/core/metadata.py",
-    "app/core/session.py",
-    "app/core/verifier.py",
-    "app/ui/mixins/__init__.py",
-    "app/ui/modals/__init__.py",
-    "app/ui/modals/command_palette.py",
-    "app/ui/modals/help.py",
+    "smart_autosorter/cli/ledger_cli.py",
+    "smart_autosorter/core/metadata.py",
+    "smart_autosorter/core/session.py",
+    "smart_autosorter/core/verifier.py",
+    "smart_autosorter/ui/mixins/__init__.py",
+    "smart_autosorter/ui/modals/__init__.py",
+    "smart_autosorter/ui/modals/command_palette.py",
+    "smart_autosorter/ui/modals/help.py",
     "sandbox_cli.py",
     "scripts/check_coverage_floors.py",
     "scripts/check_release_changes.py",
@@ -59,13 +59,13 @@ def _diag(
 
 def test_matching_ceilings_and_ignored_tests_pass() -> None:
     report = [
-        _diag("app/core/mover.py", code="BLE001", row=12),
-        _diag("app/core/mover.py", code="S110", row=13),
+        _diag("smart_autosorter/core/mover.py", code="BLE001", row=12),
+        _diag("smart_autosorter/core/mover.py", code="S110", row=13),
         _diag("scripts/build.py", code="SIM105", row=40),
         _diag("tests/test_sample.py", code="BLE001", row=8),
     ]
     ceilings = {
-        "app/core/mover.py": {"BLE001": 1, "S110": 1},
+        "smart_autosorter/core/mover.py": {"BLE001": 1, "S110": 1},
         "scripts/build.py": {"SIM105": 1},
     }
 
@@ -78,82 +78,87 @@ def test_empty_ceilings_and_empty_report_pass() -> None:
 
 def test_violation_in_unlisted_clean_file_fails() -> None:
     failures = check(
-        [_diag("app/ui/modals/help.py", code="S110", row=42)],
+        [_diag("smart_autosorter/ui/modals/help.py", code="S110", row=42)],
         {"scripts/build.py": {"BLE001": 1}},
     )
 
     assert any(
-        "app/ui/modals/help.py (S110): 1 violation(s) exceeds its ceiling of 0" in f
+        "smart_autosorter/ui/modals/help.py (S110): 1 violation(s) exceeds its ceiling of 0"
+        in f
         for f in failures
     )
 
 
 def test_violation_in_unlisted_rule_for_baselined_file_fails() -> None:
     report = [
-        _diag("app/ui/modals/models.py", code="BLE001", row=10),
-        _diag("app/ui/modals/models.py", code="S110", row=11),
+        _diag("smart_autosorter/ui/modals/models.py", code="BLE001", row=10),
+        _diag("smart_autosorter/ui/modals/models.py", code="S110", row=11),
     ]
-    failures = check(report, {"app/ui/modals/models.py": {"BLE001": 1}})
+    failures = check(report, {"smart_autosorter/ui/modals/models.py": {"BLE001": 1}})
 
     assert len(failures) == 1
     assert (
-        "app/ui/modals/models.py (S110): 1 violation(s) exceeds its ceiling of 0"
+        "smart_autosorter/ui/modals/models.py (S110): 1 violation(s) exceeds its ceiling of 0"
         in failures[0]
     )
 
 
 def test_violation_above_ceiling_fails() -> None:
     report = [
-        _diag("app/ui/tui.py", code="BLE001", row=10),
-        _diag("app/ui/tui.py", code="BLE001", row=15),
-        _diag("app/ui/tui.py", code="S110", row=11),
+        _diag("smart_autosorter/ui/tui.py", code="BLE001", row=10),
+        _diag("smart_autosorter/ui/tui.py", code="BLE001", row=15),
+        _diag("smart_autosorter/ui/tui.py", code="S110", row=11),
     ]
-    failures = check(report, {"app/ui/tui.py": {"BLE001": 1, "S110": 1}})
+    failures = check(report, {"smart_autosorter/ui/tui.py": {"BLE001": 1, "S110": 1}})
 
     assert len(failures) == 1
     assert (
-        "app/ui/tui.py (BLE001): 2 violation(s) exceeds its ceiling of 1" in failures[0]
+        "smart_autosorter/ui/tui.py (BLE001): 2 violation(s) exceeds its ceiling of 1"
+        in failures[0]
     )
 
 
 @pytest.mark.parametrize("replacement_rule", ["BLE001", "S110"])
 def test_rule_swap_with_same_total_fails(replacement_rule: str) -> None:
     """Replacing a SIM105 violation with BLE001 or S110 must fail even when total is unchanged."""
-    ceilings = {"app/ui/modals/rules.py": {"BLE001": 1, "S110": 1, "SIM105": 1}}
+    ceilings = {
+        "smart_autosorter/ui/modals/rules.py": {"BLE001": 1, "S110": 1, "SIM105": 1}
+    }
     report = [
-        _diag("app/ui/modals/rules.py", code="BLE001", row=10),
-        _diag("app/ui/modals/rules.py", code="S110", row=11),
-        _diag("app/ui/modals/rules.py", code=replacement_rule, row=20),
+        _diag("smart_autosorter/ui/modals/rules.py", code="BLE001", row=10),
+        _diag("smart_autosorter/ui/modals/rules.py", code="S110", row=11),
+        _diag("smart_autosorter/ui/modals/rules.py", code=replacement_rule, row=20),
     ]
     failures = check(report, ceilings)
 
     assert any(
-        f"app/ui/modals/rules.py ({replacement_rule}): 2 violation(s) exceeds its ceiling of 1"
+        f"smart_autosorter/ui/modals/rules.py ({replacement_rule}): 2 violation(s) exceeds its ceiling of 1"
         in f
         for f in failures
     )
     assert any(
-        "app/ui/modals/rules.py (SIM105): 0 violations is below its ceiling of 1" in f
+        "smart_autosorter/ui/modals/rules.py (SIM105): 0 violations is below its ceiling of 1"
+        in f
         for f in failures
     )
 
 
 def test_violation_below_ceiling_prompts_lowering() -> None:
-    report = [_diag("app/ui/tui.py", code="BLE001", row=10)]
-    failures = check(report, {"app/ui/tui.py": {"BLE001": 2}})
+    report = [_diag("smart_autosorter/ui/tui.py", code="BLE001", row=10)]
+    failures = check(report, {"smart_autosorter/ui/tui.py": {"BLE001": 2}})
 
     assert failures == [
-        "app/ui/tui.py (BLE001): 1 violation(s) is below its ceiling of 2; "
+        "smart_autosorter/ui/tui.py (BLE001): 1 violation(s) is below its ceiling of 2; "
         "lower BLE001 to 1 in [tool.sortify.ruff-exception-ceilings]"
     ]
 
 
 def test_zero_violations_prompts_removing_rule_ceiling() -> None:
-    report = [_diag("app/ui/tui.py", code="BLE001", row=10)]
-    failures = check(report, {"app/ui/tui.py": {"BLE001": 1, "SIM105": 2}})
+    report = [_diag("smart_autosorter/ui/tui.py", code="BLE001", row=10)]
+    failures = check(report, {"smart_autosorter/ui/tui.py": {"BLE001": 1, "SIM105": 2}})
 
     assert failures == [
-        "app/ui/tui.py (SIM105): 0 violations is below its ceiling of 2; "
+        "smart_autosorter/ui/tui.py (SIM105): 0 violations is below its ceiling of 2; "
         "remove SIM105 from [tool.sortify.ruff-exception-ceilings] and "
         "[tool.ruff.lint.per-file-ignores]"
     ]
@@ -162,24 +167,31 @@ def test_zero_violations_prompts_removing_rule_ceiling() -> None:
 def test_missing_file_non_positive_ceiling_and_forbidden_ceilings_fail(
     tmp_path: Path,
 ) -> None:
-    present = tmp_path / "app" / "present.py"
+    present = tmp_path / "smart_autosorter" / "present.py"
     present.parent.mkdir(parents=True)
     present.write_text("x = 1\n", encoding="utf-8")
 
     failures = check(
         [],
         {
-            "app/missing.py": {"BLE001": 2},
-            "app/present.py": {"BLE001": 0, "E501": 1},
+            "smart_autosorter/missing.py": {"BLE001": 2},
+            "smart_autosorter/present.py": {"BLE001": 0, "E501": 1},
             "tests/test_alpha.py": {"BLE001": 1},
             "scripts/*.py": {"BLE001": 1},
         },
         repo_root=tmp_path,
     )
 
-    assert any("app/missing.py: file does not exist" in f for f in failures)
-    assert any("app/present.py (BLE001): invalid ceiling 0" in f for f in failures)
-    assert any("app/present.py (E501): unknown exception rule" in f for f in failures)
+    assert any(
+        "smart_autosorter/missing.py: file does not exist" in f for f in failures
+    )
+    assert any(
+        "smart_autosorter/present.py (BLE001): invalid ceiling 0" in f for f in failures
+    )
+    assert any(
+        "smart_autosorter/present.py (E501): unknown exception rule" in f
+        for f in failures
+    )
     assert any("tests/test_alpha.py: ceilings are forbidden" in f for f in failures)
     assert any("scripts/*.py: wildcard paths are forbidden" in f for f in failures)
 
@@ -187,12 +199,12 @@ def test_missing_file_non_positive_ceiling_and_forbidden_ceilings_fail(
 @pytest.mark.parametrize(
     ("toml_entry", "expected_error"),
     [
-        ('"app/mod.py" = 3\n', "expected a per-rule ceiling table"),
-        ('"app/mod.py" = {}\n', "empty per-rule ceiling table"),
-        ('"app/mod.py" = { E501 = 1 }\n', "unknown exception rule"),
-        ('"app/mod.py" = { BLE001 = 0 }\n', "positive integer"),
-        ('"app/mod.py" = { BLE001 = -2 }\n', "positive integer"),
-        ('"app/mod.py" = { BLE001 = true }\n', "positive integer"),
+        ('"smart_autosorter/mod.py" = 3\n', "expected a per-rule ceiling table"),
+        ('"smart_autosorter/mod.py" = {}\n', "empty per-rule ceiling table"),
+        ('"smart_autosorter/mod.py" = { E501 = 1 }\n', "unknown exception rule"),
+        ('"smart_autosorter/mod.py" = { BLE001 = 0 }\n', "positive integer"),
+        ('"smart_autosorter/mod.py" = { BLE001 = -2 }\n', "positive integer"),
+        ('"smart_autosorter/mod.py" = { BLE001 = true }\n', "positive integer"),
     ],
 )
 def test_load_ceilings_rejects_invalid_entries(
@@ -211,9 +223,9 @@ def test_load_ceilings_rejects_invalid_entries(
 def test_per_file_ignores_rejects_wildcards_missing_and_stale_rule_entries(
     tmp_path: Path,
 ) -> None:
-    violating = tmp_path / "app" / "legacy.py"
-    partial = tmp_path / "app" / "partial.py"
-    clean = tmp_path / "app" / "clean.py"
+    violating = tmp_path / "smart_autosorter" / "legacy.py"
+    partial = tmp_path / "smart_autosorter" / "partial.py"
+    clean = tmp_path / "smart_autosorter" / "clean.py"
     violating.parent.mkdir(parents=True)
     violating.write_text("x = 1\n", encoding="utf-8")
     partial.write_text("x = 2\n", encoding="utf-8")
@@ -224,12 +236,12 @@ def test_per_file_ignores_rejects_wildcards_missing_and_stale_rule_entries(
         "[tool.ruff.lint.per-file-ignores]\n"
         '"tests/*" = ["D", "BLE001", "S110", "SIM105"]\n'
         '"scripts/*" = ["D"]\n'
-        '"app/legacy.py" = ["BLE001"]\n'
-        '"app/partial.py" = ["BLE001", "SIM105"]\n'
-        '"app/ui/modals/*.py" = ["BLE001", "S110"]\n'
+        '"smart_autosorter/legacy.py" = ["BLE001"]\n'
+        '"smart_autosorter/partial.py" = ["BLE001", "SIM105"]\n'
+        '"smart_autosorter/ui/modals/*.py" = ["BLE001", "S110"]\n'
         '".agents/*" = ["SIM105"]\n'
-        '"app/clean.py" = ["BLE001"]\n'
-        '"app/missing.py" = ["S110"]\n',
+        '"smart_autosorter/clean.py" = ["BLE001"]\n'
+        '"smart_autosorter/missing.py" = ["S110"]\n',
         encoding="utf-8",
     )
 
@@ -237,31 +249,41 @@ def test_per_file_ignores_rejects_wildcards_missing_and_stale_rule_entries(
         pyproject,
         repo_root=tmp_path,
         ceilings={
-            "app/legacy.py": {"BLE001": 1},
-            "app/partial.py": {"BLE001": 2},
+            "smart_autosorter/legacy.py": {"BLE001": 1},
+            "smart_autosorter/partial.py": {"BLE001": 2},
         },
     )
     assert len(failures) == 5
-    assert any("app/ui/modals/*.py: wildcard per-file-ignores" in f for f in failures)
+    assert any(
+        "smart_autosorter/ui/modals/*.py: wildcard per-file-ignores" in f
+        for f in failures
+    )
     assert any(".agents/*: wildcard per-file-ignores" in f for f in failures)
-    assert any("app/clean.py: per-file-ignores for BLE001" in f for f in failures)
-    assert any("app/partial.py: per-file-ignores for SIM105" in f for f in failures)
-    assert any("app/missing.py: file does not exist" in f for f in failures)
+    assert any(
+        "smart_autosorter/clean.py: per-file-ignores for BLE001" in f for f in failures
+    )
+    assert any(
+        "smart_autosorter/partial.py: per-file-ignores for SIM105" in f
+        for f in failures
+    )
+    assert any(
+        "smart_autosorter/missing.py: file does not exist" in f for f in failures
+    )
 
 
 def test_windows_and_repo_prefixed_paths_normalize(tmp_path: Path) -> None:
-    mod = tmp_path / "app" / "ui" / "tui.py"
+    mod = tmp_path / "smart_autosorter" / "ui" / "tui.py"
     mod.parent.mkdir(parents=True)
     mod.write_text("x = 1\n", encoding="utf-8")
 
     report = [
-        _diag("app\\ui\\tui.py", code="BLE001", row=10),
+        _diag("smart_autosorter\\ui\\tui.py", code="BLE001", row=10),
         _diag(str(mod.resolve()), code="S110", row=20),
     ]
     assert (
         check(
             report,
-            {"app/ui/tui.py": {"BLE001": 1, "S110": 1}},
+            {"smart_autosorter/ui/tui.py": {"BLE001": 1, "S110": 1}},
             repo_root=tmp_path,
         )
         == []
@@ -275,12 +297,12 @@ def test_main_report_modes_live_probe_and_github_annotations(
     pyproject.write_text(
         "[tool.ruff.lint.per-file-ignores]\n"
         '"scripts/*" = ["D"]\n'
-        '"app/mod.py" = ["BLE001", "S110", "SIM105"]\n\n'
+        '"smart_autosorter/mod.py" = ["BLE001", "S110", "SIM105"]\n\n'
         "[tool.sortify.ruff-exception-ceilings]\n"
-        '"app/mod.py" = { BLE001 = 1, S110 = 1, SIM105 = 1 }\n',
+        '"smart_autosorter/mod.py" = { BLE001 = 1, S110 = 1, SIM105 = 1 }\n',
         encoding="utf-8",
     )
-    mod = tmp_path / "app" / "mod.py"
+    mod = tmp_path / "smart_autosorter" / "mod.py"
     mod.parent.mkdir(parents=True)
     mod.write_text(
         "def run() -> None:\n"
@@ -381,7 +403,7 @@ def test_ci_and_precommit_register_ruff_exception_ceilings() -> None:
     pattern = re.compile(hook["files"])
     for path in (
         "sandbox_cli.py",
-        "app/ui/tui.py",
+        "smart_autosorter/ui/tui.py",
         "scripts/build.py",
         ".agents/skills/run-sortify/driver.py",
         "pyproject.toml",

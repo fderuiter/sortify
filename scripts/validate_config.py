@@ -181,7 +181,7 @@ def validate_schema_completeness(schema: dict) -> None:
 
 def generate_config_schema() -> dict:
     """Generate normalized JSON schema for application Settings."""
-    from app.config import Settings
+    from smart_autosorter.config import Settings
 
     saved_env = {
         key: os.environ.pop(key)
@@ -215,7 +215,7 @@ def sync_config_schema(
     schema_path: Path | None = None,
     check_only: bool = False,
 ) -> bool:
-    """Synchronize or verify app/config_schema.json against runtime Settings schema.
+    """Synchronize or verify smart_autosorter/config_schema.json against runtime Settings schema.
 
     When check_only is False (default), writes updated JSON to schema_path and returns True
     if the file was modified or newly created, False if already up to date.
@@ -223,7 +223,7 @@ def sync_config_schema(
     schema_path is missing, unreadable, or out of sync with the generated schema.
     """
     if schema_path is None:
-        schema_path = repo_root / "app" / "config_schema.json"
+        schema_path = repo_root / "smart_autosorter" / "config_schema.json"
 
     schema = generate_config_schema()
     validate_schema_completeness(schema)
@@ -255,7 +255,7 @@ def sync_config_schema(
 def main(argv: list[str] | None = None) -> int:
     """Validate configuration schema and build system requirements."""
     parser = argparse.ArgumentParser(
-        description="Validate or synchronize app/config_schema.json and build-system bounds."
+        description="Validate or synchronize smart_autosorter/config_schema.json and build-system bounds."
     )
     mode_group = parser.add_mutually_exclusive_group()
     mode_group.add_argument(
@@ -266,7 +266,7 @@ def main(argv: list[str] | None = None) -> int:
     mode_group.add_argument(
         "--sync",
         action="store_true",
-        help="Synchronize app/config_schema.json on disk with runtime Settings.",
+        help="Synchronize smart_autosorter/config_schema.json on disk with runtime Settings.",
     )
     args = parser.parse_args(argv)
     check_only = not args.sync
@@ -274,13 +274,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         validate_build_system_config()
 
-        schema_path = repo_root / "app" / "config_schema.json"
+        schema_path = repo_root / "smart_autosorter" / "config_schema.json"
         drifted_or_updated = sync_config_schema(schema_path, check_only=check_only)
 
         if check_only:
             if drifted_or_updated:
                 print(
-                    "Error: Configuration schema (app/config_schema.json) is out of sync with app/config.py. "
+                    "Error: Configuration schema (smart_autosorter/config_schema.json) is out of sync with smart_autosorter/config.py. "
                     "Run 'uv run python scripts/validate_config.py --sync' and commit the changes.",
                     file=sys.stderr,
                 )
@@ -291,7 +291,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if drifted_or_updated:
-            print("Configuration schema synchronized at app/config_schema.json.")
+            print(
+                "Configuration schema synchronized at smart_autosorter/config_schema.json."
+            )
         else:
             print(
                 "Configuration schema and build-system requirements are valid and up-to-date."

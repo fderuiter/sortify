@@ -8,9 +8,9 @@ from unittest.mock import patch
 
 import pytest
 
-from app.core import scanner as scanner_mod
-from app.core.link_manager import LinkManager
-from app.core.scanner import ScanFilter, get_files_recursively
+from smart_autosorter.core import scanner as scanner_mod
+from smart_autosorter.core.link_manager import LinkManager
+from smart_autosorter.core.scanner import ScanFilter, get_files_recursively
 
 
 def _can_create_symlink(tmp_path: Path) -> bool:
@@ -353,11 +353,11 @@ def test_recursive_scan_bypasses_open_write_snapshot_when_patched(
 
     with (
         patch(
-            "app.core.resilient_file_ops.snapshot_open_write_handles",
+            "smart_autosorter.core.resilient_file_ops.snapshot_open_write_handles",
             side_effect=AssertionError("snapshot must not be called when patched"),
         ),
         patch(
-            "app.core.resilient_file_ops.has_open_write_handle",
+            "smart_autosorter.core.resilient_file_ops.has_open_write_handle",
             side_effect=fake_has_open_write,
         ) as mock_probe,
     ):

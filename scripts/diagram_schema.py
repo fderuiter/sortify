@@ -561,7 +561,7 @@ def _create_core_architecture_spec() -> ComponentDiagramSpec:
             ),
             DiagramSubgraph(
                 id="session_orchestration",
-                title="Session Orchestration & Lifecycle (app.core)",
+                title="Session Orchestration & Lifecycle (smart_autosorter.core)",
                 nodes=[
                     "core_pipeline",
                     "core_lifecycle",
@@ -576,7 +576,7 @@ def _create_core_architecture_spec() -> ComponentDiagramSpec:
             ),
             DiagramSubgraph(
                 id="ingestion_extraction",
-                title="Ingestion & Extraction Engine (app.core)",
+                title="Ingestion & Extraction Engine (smart_autosorter.core)",
                 nodes=[
                     "core_extractor",
                     "core_extractor_strategies",
@@ -587,7 +587,7 @@ def _create_core_architecture_spec() -> ComponentDiagramSpec:
             ),
             DiagramSubgraph(
                 id="analytics_intelligence",
-                title="Analytics & Machine Learning (app.core)",
+                title="Analytics & Machine Learning (smart_autosorter.core)",
                 nodes=[
                     "core_analyzer",
                     "core_analyzer_strategies",
@@ -597,14 +597,14 @@ def _create_core_architecture_spec() -> ComponentDiagramSpec:
             ),
             DiagramSubgraph(
                 id="plugin_extensibility",
-                title="Plugin Extensibility Architecture (app.core)",
+                title="Plugin Extensibility Architecture (smart_autosorter.core)",
                 nodes=[
                     "core_plugin_registry",
                 ],
             ),
             DiagramSubgraph(
                 id="memory_cache",
-                title="Caching & Memory Layer (app.core)",
+                title="Caching & Memory Layer (smart_autosorter.core)",
                 nodes=[
                     "core_cache",
                     "core_db_conn",
@@ -614,7 +614,7 @@ def _create_core_architecture_spec() -> ComponentDiagramSpec:
             ),
             DiagramSubgraph(
                 id="concurrency_shared",
-                title="Concurrency & Shared Registry (app.core)",
+                title="Concurrency & Shared Registry (smart_autosorter.core)",
                 nodes=[
                     "core_shared_registry",
                     "core_model_registry",
@@ -626,7 +626,7 @@ def _create_core_architecture_spec() -> ComponentDiagramSpec:
             ),
             DiagramSubgraph(
                 id="storage_persistence",
-                title="Storage & Database Persistence (app.core)",
+                title="Storage & Database Persistence (smart_autosorter.core)",
                 nodes=[
                     "core_store",
                     "core_db",
@@ -639,7 +639,7 @@ def _create_core_architecture_spec() -> ComponentDiagramSpec:
             ),
             DiagramSubgraph(
                 id="execution_operations",
-                title="Policy, Validation & File Operations (app.core)",
+                title="Policy, Validation & File Operations (smart_autosorter.core)",
                 nodes=[
                     "core_policy_engine",
                     "core_rule_scopes",
@@ -663,7 +663,7 @@ def _create_core_architecture_spec() -> ComponentDiagramSpec:
             ),
             DiagramSubgraph(
                 id="utilities_security",
-                title="Security & Utilities (app.core)",
+                title="Security & Utilities (smart_autosorter.core)",
                 nodes=[
                     "core_text_utils",
                     "core_path_utils",
@@ -682,115 +682,196 @@ def _create_core_architecture_spec() -> ComponentDiagramSpec:
         nodes=[
             # Presentation
             DiagramNode(
-                id="app_main", label="app.main (CLI Entry Point)", shape="round"
+                id="app_main",
+                label="smart_autosorter.main (CLI Entry Point)",
+                shape="round",
             ),
             DiagramNode(id="app_tui", label="app.tui (Textual Terminal Interface)"),
             # Orchestration
-            DiagramNode(id="core_pipeline", label="app.core.pipeline"),
-            DiagramNode(id="core_lifecycle", label="app.core.lifecycle"),
-            DiagramNode(id="core_folder_lock", label="app.core.folder_lock"),
-            DiagramNode(id="core_session", label="app.core.session"),
-            DiagramNode(id="core_services", label="app.core.services"),
-            DiagramNode(id="core_daemon", label="app.core.daemon"),
-            DiagramNode(id="core_ipc", label="app.core.ipc"),
-            DiagramNode(id="core_os_scheduler", label="app.core.os_scheduler"),
-            DiagramNode(id="core_domain_contracts", label="app.core.domain_contracts"),
+            DiagramNode(id="core_pipeline", label="smart_autosorter.core.pipeline"),
+            DiagramNode(id="core_lifecycle", label="smart_autosorter.core.lifecycle"),
+            DiagramNode(
+                id="core_folder_lock", label="smart_autosorter.core.folder_lock"
+            ),
+            DiagramNode(id="core_session", label="smart_autosorter.core.session"),
+            DiagramNode(id="core_services", label="smart_autosorter.core.services"),
+            DiagramNode(id="core_daemon", label="smart_autosorter.core.daemon"),
+            DiagramNode(id="core_ipc", label="smart_autosorter.core.ipc"),
+            DiagramNode(
+                id="core_os_scheduler", label="smart_autosorter.core.os_scheduler"
+            ),
+            DiagramNode(
+                id="core_domain_contracts",
+                label="smart_autosorter.core.domain_contracts",
+            ),
             # Ingestion & Extraction
-            DiagramNode(id="core_extractor", label="app.core.extractor"),
+            DiagramNode(id="core_extractor", label="smart_autosorter.core.extractor"),
             DiagramNode(
-                id="core_extractor_strategies", label="app.core.extractor_strategies"
+                id="core_extractor_strategies",
+                label="smart_autosorter.core.extractor_strategies",
             ),
-            DiagramNode(id="core_forensic_scanner", label="app.core.forensic_scanner"),
-            DiagramNode(id="core_offline_loader", label="app.core.offline_loader"),
-            DiagramNode(id="core_downloader", label="app.core.downloader"),
+            DiagramNode(
+                id="core_forensic_scanner",
+                label="smart_autosorter.core.forensic_scanner",
+            ),
+            DiagramNode(
+                id="core_offline_loader", label="smart_autosorter.core.offline_loader"
+            ),
+            DiagramNode(id="core_downloader", label="smart_autosorter.core.downloader"),
             # Analytics & ML
-            DiagramNode(id="core_analyzer", label="app.core.analyzer"),
+            DiagramNode(id="core_analyzer", label="smart_autosorter.core.analyzer"),
             DiagramNode(
-                id="core_analyzer_strategies", label="app.core.analyzer_strategies"
+                id="core_analyzer_strategies",
+                label="smart_autosorter.core.analyzer_strategies",
             ),
-            DiagramNode(id="core_jev_classifier", label="app.core.jev_classifier"),
             DiagramNode(
-                id="core_semantic_embeddings", label="app.core.semantic_embeddings"
+                id="core_jev_classifier", label="smart_autosorter.core.jev_classifier"
+            ),
+            DiagramNode(
+                id="core_semantic_embeddings",
+                label="smart_autosorter.core.semantic_embeddings",
             ),
             # Plugin Registry
             DiagramNode(
                 id="core_plugin_registry",
-                label="app.core.plugin_registry",
+                label="smart_autosorter.core.plugin_registry",
             ),
             # Memory & Cache
             DiagramNode(
                 id="core_cache",
-                label="app.core.cache (BoundedMemoryCache)",
+                label="smart_autosorter.core.cache (BoundedMemoryCache)",
                 shape="database",
             ),
-            DiagramNode(id="core_db_conn", label="app.core.db_conn"),
-            DiagramNode(id="core_link_manager", label="app.core.link_manager"),
-            DiagramNode(id="core_hashes_registry", label="app.core.hashes_registry"),
+            DiagramNode(id="core_db_conn", label="smart_autosorter.core.db_conn"),
+            DiagramNode(
+                id="core_link_manager", label="smart_autosorter.core.link_manager"
+            ),
+            DiagramNode(
+                id="core_hashes_registry", label="smart_autosorter.core.hashes_registry"
+            ),
             # Concurrency & Shared
             DiagramNode(
                 id="core_shared_registry",
-                label="app.core.shared_registry (re-exports)",
+                label="smart_autosorter.core.shared_registry (re-exports)",
             ),
-            DiagramNode(id="core_model_registry", label="app.core.model_registry"),
+            DiagramNode(
+                id="core_model_registry", label="smart_autosorter.core.model_registry"
+            ),
             DiagramNode(
                 id="core_worker_pool",
-                label="app.core.worker_pool (SharedWorkerPool)",
+                label="smart_autosorter.core.worker_pool (SharedWorkerPool)",
             ),
-            DiagramNode(id="core_concurrency", label="app.core.concurrency"),
-            DiagramNode(id="core_network_guard", label="app.core.network_guard"),
-            DiagramNode(id="core_db_worker", label="app.core.db_worker"),
+            DiagramNode(
+                id="core_concurrency", label="smart_autosorter.core.concurrency"
+            ),
+            DiagramNode(
+                id="core_network_guard", label="smart_autosorter.core.network_guard"
+            ),
+            DiagramNode(id="core_db_worker", label="smart_autosorter.core.db_worker"),
             # Storage
-            DiagramNode(id="core_store", label="app.core.store", shape="database"),
-            DiagramNode(id="core_db", label="app.core.db", shape="database"),
-            DiagramNode(id="core_migrations", label="app.core.migrations"),
-            DiagramNode(id="core_moves", label="app.core.moves", shape="database"),
-            DiagramNode(id="core_ledger", label="app.core.ledger", shape="database"),
-            DiagramNode(id="core_history", label="app.core.history", shape="database"),
-            DiagramNode(id="core_session_catalog", label="app.core.session_catalog"),
+            DiagramNode(
+                id="core_store", label="smart_autosorter.core.store", shape="database"
+            ),
+            DiagramNode(
+                id="core_db", label="smart_autosorter.core.db", shape="database"
+            ),
+            DiagramNode(id="core_migrations", label="smart_autosorter.core.migrations"),
+            DiagramNode(
+                id="core_moves", label="smart_autosorter.core.moves", shape="database"
+            ),
+            DiagramNode(
+                id="core_ledger", label="smart_autosorter.core.ledger", shape="database"
+            ),
+            DiagramNode(
+                id="core_history",
+                label="smart_autosorter.core.history",
+                shape="database",
+            ),
+            DiagramNode(
+                id="core_session_catalog", label="smart_autosorter.core.session_catalog"
+            ),
             # Policy & Execution
             DiagramNode(
-                id="core_policy_engine", label="app.core.policy_engine", shape="rhombus"
+                id="core_policy_engine",
+                label="smart_autosorter.core.policy_engine",
+                shape="rhombus",
             ),
-            DiagramNode(id="core_rule_scopes", label="app.core.rule_scopes"),
-            DiagramNode(id="core_rule_templates", label="app.core.rule_templates"),
-            DiagramNode(id="core_rule_importers", label="app.core.rule_importers"),
+            DiagramNode(
+                id="core_rule_scopes", label="smart_autosorter.core.rule_scopes"
+            ),
+            DiagramNode(
+                id="core_rule_templates", label="smart_autosorter.core.rule_templates"
+            ),
+            DiagramNode(
+                id="core_rule_importers", label="smart_autosorter.core.rule_importers"
+            ),
             DiagramNode(
                 id="core_quarantine_interceptor",
-                label="app.core.quarantine_interceptor",
-            ),
-            DiagramNode(id="core_domain_contracts", label="app.core.domain_contracts"),
-            DiagramNode(id="core_verifier", label="app.core.verifier", shape="rhombus"),
-            DiagramNode(
-                id="core_simulation_exporter", label="app.core.simulation_exporter"
-            ),
-            DiagramNode(id="core_audit_reporter", label="app.core.audit_reporter"),
-            DiagramNode(id="core_diagnostics", label="app.core.diagnostics"),
-            DiagramNode(id="core_accessible_html", label="app.core.accessible_html"),
-            DiagramNode(id="core_mover", label="app.core.mover"),
-            DiagramNode(id="core_move_retry", label="app.core.move_retry"),
-            DiagramNode(id="core_file_renamer", label="app.core.file_renamer"),
-            DiagramNode(
-                id="core_pattern_formatter", label="app.core.pattern_formatter"
+                label="smart_autosorter.core.quarantine_interceptor",
             ),
             DiagramNode(
-                id="core_resilient_file_ops", label="app.core.resilient_file_ops"
+                id="core_domain_contracts",
+                label="smart_autosorter.core.domain_contracts",
             ),
-            DiagramNode(id="core_scanner", label="app.core.scanner"),
-            DiagramNode(id="core_progress", label="app.core.progress"),
-            DiagramNode(id="core_metadata", label="app.core.metadata"),
+            DiagramNode(
+                id="core_verifier",
+                label="smart_autosorter.core.verifier",
+                shape="rhombus",
+            ),
+            DiagramNode(
+                id="core_simulation_exporter",
+                label="smart_autosorter.core.simulation_exporter",
+            ),
+            DiagramNode(
+                id="core_audit_reporter", label="smart_autosorter.core.audit_reporter"
+            ),
+            DiagramNode(
+                id="core_diagnostics", label="smart_autosorter.core.diagnostics"
+            ),
+            DiagramNode(
+                id="core_accessible_html", label="smart_autosorter.core.accessible_html"
+            ),
+            DiagramNode(id="core_mover", label="smart_autosorter.core.mover"),
+            DiagramNode(id="core_move_retry", label="smart_autosorter.core.move_retry"),
+            DiagramNode(
+                id="core_file_renamer", label="smart_autosorter.core.file_renamer"
+            ),
+            DiagramNode(
+                id="core_pattern_formatter",
+                label="smart_autosorter.core.pattern_formatter",
+            ),
+            DiagramNode(
+                id="core_resilient_file_ops",
+                label="smart_autosorter.core.resilient_file_ops",
+            ),
+            DiagramNode(id="core_scanner", label="smart_autosorter.core.scanner"),
+            DiagramNode(id="core_progress", label="smart_autosorter.core.progress"),
+            DiagramNode(id="core_metadata", label="smart_autosorter.core.metadata"),
             # Utilities
-            DiagramNode(id="core_text_utils", label="app.core.text_utils"),
-            DiagramNode(id="core_path_utils", label="app.core.path_utils"),
-            DiagramNode(id="core_plan_format", label="app.core.plan_format"),
-            DiagramNode(id="core_native_dialog", label="app.core.native_dialog"),
-            DiagramNode(id="core_os_launcher", label="app.core.os_launcher"),
-            DiagramNode(id="core_env_helper", label="app.core.env_helper"),
-            DiagramNode(id="core_crypto", label="app.core.crypto"),
-            DiagramNode(id="core_domain_contracts", label="app.core.domain_contracts"),
-            DiagramNode(id="core_exceptions", label="app.core.exceptions"),
-            DiagramNode(id="core_sample_corpus", label="app.core.sample_corpus"),
+            DiagramNode(id="core_text_utils", label="smart_autosorter.core.text_utils"),
+            DiagramNode(id="core_path_utils", label="smart_autosorter.core.path_utils"),
             DiagramNode(
-                id="core_security_advisory", label="app.core.security_advisory"
+                id="core_plan_format", label="smart_autosorter.core.plan_format"
+            ),
+            DiagramNode(
+                id="core_native_dialog", label="smart_autosorter.core.native_dialog"
+            ),
+            DiagramNode(
+                id="core_os_launcher", label="smart_autosorter.core.os_launcher"
+            ),
+            DiagramNode(id="core_env_helper", label="smart_autosorter.core.env_helper"),
+            DiagramNode(id="core_crypto", label="smart_autosorter.core.crypto"),
+            DiagramNode(
+                id="core_domain_contracts",
+                label="smart_autosorter.core.domain_contracts",
+            ),
+            DiagramNode(id="core_exceptions", label="smart_autosorter.core.exceptions"),
+            DiagramNode(
+                id="core_sample_corpus", label="smart_autosorter.core.sample_corpus"
+            ),
+            DiagramNode(
+                id="core_security_advisory",
+                label="smart_autosorter.core.security_advisory",
             ),
         ],
         edges=[
@@ -942,7 +1023,7 @@ def _create_architecture_dataflow_spec() -> DataFlowDiagramSpec:
             ExternalEntityNode(
                 id="H",
                 label="UI Tree Rendering",
-                url="docs/ui.md#appuimixinstree_view",
+                url="docs/ui.md#smart_autosorteruimixinstree_view",
                 tooltip="UI Rendering Step",
                 step_number=8,
                 step_description="Render sorting plan in tree view",
@@ -987,21 +1068,25 @@ def _create_cro_multi_study_pipeline_spec() -> ComponentDiagramSpec:
         nodes=[
             DiagramNode(
                 id="forensic_scan",
-                label="app.core.forensic_scanner",
+                label="smart_autosorter.core.forensic_scanner",
                 shape="subroutine",
             ),
             DiagramNode(
                 id="study_disambiguation",
-                label="app.core.study_disambiguator",
+                label="smart_autosorter.core.study_disambiguator",
                 shape="rhombus",
             ),
-            DiagramNode(id="clinical_taxonomy", label="app.core.clinical_taxonomy"),
+            DiagramNode(
+                id="clinical_taxonomy", label="smart_autosorter.core.clinical_taxonomy"
+            ),
             DiagramNode(
                 id="clinical_compliance",
-                label="app.core.clinical_compliance",
+                label="smart_autosorter.core.clinical_compliance",
                 shape="rhombus",
             ),
-            DiagramNode(id="clinical_renamer", label="app.core.clinical_renamer"),
+            DiagramNode(
+                id="clinical_renamer", label="smart_autosorter.core.clinical_renamer"
+            ),
             DiagramNode(
                 id="cro_pipeline_output",
                 label="TMF Clean Binders Output",
@@ -1048,7 +1133,7 @@ def _create_memory_cache_layers_spec() -> ComponentDiagramSpec:
         subgraphs=[
             DiagramSubgraph(
                 id="core_cache_box",
-                title="Centralized LRU Cache (app.core.cache)",
+                title="Centralized LRU Cache (smart_autosorter.core.cache)",
                 nodes=["bounded_cache"],
             ),
             DiagramSubgraph(
@@ -1068,17 +1153,22 @@ def _create_memory_cache_layers_spec() -> ComponentDiagramSpec:
                 id="bounded_cache", label="BoundedMemoryCache[K, V]", shape="database"
             ),
             DiagramNode(
-                id="db_conn_cache", label="app.core.db_conn (_connection_cache)"
+                id="db_conn_cache",
+                label="smart_autosorter.core.db_conn (_connection_cache)",
             ),
             DiagramNode(
-                id="link_manager_cache", label="app.core.link_manager (_registry)"
+                id="link_manager_cache",
+                label="smart_autosorter.core.link_manager (_registry)",
             ),
             DiagramNode(
                 id="semantic_cache",
-                label="app.core.semantic_embeddings (_model_properties_cache)",
+                label="smart_autosorter.core.semantic_embeddings (_model_properties_cache)",
             ),
-            DiagramNode(id="jev_cache", label="app.core.jev_classifier (memory_cache)"),
-            DiagramNode(id="db_cache", label="app.core.db (doc_cache)"),
+            DiagramNode(
+                id="jev_cache",
+                label="smart_autosorter.core.jev_classifier (memory_cache)",
+            ),
+            DiagramNode(id="db_cache", label="smart_autosorter.core.db (doc_cache)"),
         ],
         edges=[
             DiagramEdge(
@@ -1112,7 +1202,7 @@ def _create_worker_pool_concurrency_spec() -> ComponentDiagramSpec:
         subgraphs=[
             DiagramSubgraph(
                 id="pool_singleton",
-                title="Shared Singleton (app.core.worker_pool)",
+                title="Shared Singleton (smart_autosorter.core.worker_pool)",
                 nodes=["shared_worker_pool"],
             ),
             DiagramSubgraph(
@@ -1134,21 +1224,24 @@ def _create_worker_pool_concurrency_spec() -> ComponentDiagramSpec:
                 shape="stadium",
             ),
             DiagramNode(
-                id="session_tasks", label="app.core.session (Lifecycle Management)"
+                id="session_tasks",
+                label="smart_autosorter.core.session (Lifecycle Management)",
             ),
             DiagramNode(
-                id="mover_tasks", label="app.core.mover (Parallel File Relocation)"
+                id="mover_tasks",
+                label="smart_autosorter.core.mover (Parallel File Relocation)",
             ),
             DiagramNode(
                 id="db_worker_tasks",
-                label="app.core.db_worker (Background Heavy Tasks)",
+                label="smart_autosorter.core.db_worker (Background Heavy Tasks)",
             ),
             DiagramNode(
                 id="extractor_tasks",
-                label="app.core.extractor (Parallel Text Ingestion)",
+                label="smart_autosorter.core.extractor (Parallel Text Ingestion)",
             ),
             DiagramNode(
-                id="analyzer_tasks", label="app.core.analyzer_strategies (Parallel NLP)"
+                id="analyzer_tasks",
+                label="smart_autosorter.core.analyzer_strategies (Parallel NLP)",
             ),
         ],
         edges=[
@@ -2042,49 +2135,49 @@ def _create_ui_component_hierarchy_spec() -> ComponentDiagramSpec:
             DiagramNode(
                 id="tui_app",
                 label="Textual Application Shell",
-                url="docs/ui.md#appuitui",
+                url="docs/ui.md#smart_autosorteruitui",
                 tooltip="Main Terminal UI Container",
             ),
             DiagramNode(
                 id="heading",
                 label="Heading Component",
-                url="docs/ui.md#appuiheading",
+                url="docs/ui.md#smart_autosorteruiheading",
                 tooltip="Header & Title Bar",
             ),
             DiagramNode(
                 id="vim_tree",
                 label="VimTree Plan View",
-                url="docs/ui.md#appuiwidgetsvim_tree",
+                url="docs/ui.md#smart_autosorteruiwidgetsvim_tree",
                 tooltip="Interactive Directory Plan Tree",
             ),
             DiagramNode(
                 id="density_slider",
                 label="Density Slider Widget",
-                url="docs/ui.md#appuiwidgetsdensity_slider",
+                url="docs/ui.md#smart_autosorteruiwidgetsdensity_slider",
                 tooltip="Layout Density Control",
             ),
             DiagramNode(
                 id="path_diff",
                 label="Path Diff Comparison",
-                url="docs/ui.md#appuiwidgetspath_diff",
+                url="docs/ui.md#smart_autosorteruiwidgetspath_diff",
                 tooltip="Path Diff Preview Component",
             ),
             DiagramNode(
                 id="edit_modal",
                 label="Edit & Reassign Modal",
-                url="docs/ui.md#appuimodalsedit",
+                url="docs/ui.md#smart_autosorteruimodalsedit",
                 tooltip="File Reassignment and Node Edit Dialog",
             ),
             DiagramNode(
                 id="settings_modal",
                 label="Settings Modal",
-                url="docs/ui.md#appuimodalssettings",
+                url="docs/ui.md#smart_autosorteruimodalssettings",
                 tooltip="Application Settings Dialog",
             ),
             DiagramNode(
                 id="setup_wizard",
                 label="Setup Wizard Modal",
-                url="docs/ui.md#appuimodalswizard",
+                url="docs/ui.md#smart_autosorteruimodalswizard",
                 tooltip="First-Run Configuration Wizard",
             ),
         ],
@@ -2516,44 +2609,44 @@ def _create_api_core_architecture_spec() -> ComponentDiagramSpec:
         nodes=[
             DiagramNode(
                 id="A",
-                label="app.main",
-                url="docs/api_reference.md#appmain",
+                label="smart_autosorter.main",
+                url="docs/api_reference.md#smart_autosortermain",
                 tooltip="CLI Entrypoint Module",
             ),
             DiagramNode(
                 id="B",
-                label="app.core.session",
-                url="docs/api_reference.md#appcoresession",
+                label="smart_autosorter.core.session",
+                url="docs/api_reference.md#smart_autosortercoresession",
                 tooltip="Session Management Module",
             ),
             DiagramNode(
                 id="C",
-                label="app.core.extractor",
-                url="docs/api_reference.md#appcoreextractor",
+                label="smart_autosorter.core.extractor",
+                url="docs/api_reference.md#smart_autosortercoreextractor",
                 tooltip="Multi-format Text Extractor Module",
             ),
             DiagramNode(
                 id="D",
-                label="app.core.analyzer",
-                url="docs/api_reference.md#appcoreanalyzer",
+                label="smart_autosorter.core.analyzer",
+                url="docs/api_reference.md#smart_autosortercoreanalyzer",
                 tooltip="Document Analyzer Module",
             ),
             DiagramNode(
                 id="E",
-                label="app.core.verifier",
-                url="docs/api_reference.md#appcoreverifier",
+                label="smart_autosorter.core.verifier",
+                url="docs/api_reference.md#smart_autosortercoreverifier",
                 tooltip="Virtual Sorting Verifier Module",
             ),
             DiagramNode(
                 id="F",
-                label="app.core.sanitizer",
-                url="docs/api_reference.md#appcoresanitizer",
+                label="smart_autosorter.core.sanitizer",
+                url="docs/api_reference.md#smart_autosortercoresanitizer",
                 tooltip="Path & Input Sanitizer Module",
             ),
             DiagramNode(
                 id="G",
-                label="app.core.analyzer_strategies",
-                url="docs/api_reference.md#appcoreanalyzer_strategies",
+                label="smart_autosorter.core.analyzer_strategies",
+                url="docs/api_reference.md#smart_autosortercoreanalyzer_strategies",
                 tooltip="Analysis Strategy Implementations",
             ),
         ],
@@ -2614,7 +2707,7 @@ def _create_core_quarantine_interceptor_spec() -> ComponentDiagramSpec:
                 id="eval",
                 label="Quarantine Evaluation",
                 shape="rhombus",
-                url="docs/api_reference.md#appcorequarantine_interceptor",
+                url="docs/api_reference.md#smart_autosortercorequarantine_interceptor",
                 tooltip="Quarantine Evaluation Node",
             ),
             DiagramNode(
@@ -2628,14 +2721,14 @@ def _create_core_quarantine_interceptor_spec() -> ComponentDiagramSpec:
                 id="isolate",
                 label="Isolate Quarantine Record",
                 shape="rectangle",
-                url="docs/api_reference.md#appcorequarantine_interceptor",
+                url="docs/api_reference.md#smart_autosortercorequarantine_interceptor",
                 tooltip="Isolate File Record",
             ),
             DiagramNode(
                 id="notify",
                 label="Audit Trail Event Logger",
                 shape="database",
-                url="docs/api_reference.md#appcoreaudit_reporter",
+                url="docs/api_reference.md#smart_autosortercoreaudit_reporter",
                 tooltip="Logger Node",
             ),
             DiagramNode(
@@ -2673,21 +2766,21 @@ def _create_core_offline_loader_spec() -> ComponentDiagramSpec:
                 id="load",
                 label="Load Pre-packaged Weights",
                 shape="subroutine",
-                url="docs/api_reference.md#appcoreoffline_loader",
+                url="docs/api_reference.md#smart_autosortercoreoffline_loader",
                 tooltip="Load Weights",
             ),
             DiagramNode(
                 id="verify",
                 label="Integrity Checksum Validation",
                 shape="rhombus",
-                url="docs/api_reference.md#appcorecrypto",
+                url="docs/api_reference.md#smart_autosortercorecrypto",
                 tooltip="Verify Checksum",
             ),
             DiagramNode(
                 id="hydrate",
                 label="Hydrate FastEmbed Engine",
                 shape="stadium",
-                url="docs/api_reference.md#appcoresemantic_embeddings",
+                url="docs/api_reference.md#smart_autosortercoresemantic_embeddings",
                 tooltip="Hydrate Embeddings Engine",
             ),
             DiagramNode(
@@ -2719,7 +2812,7 @@ def _create_core_resilient_file_ops_spec() -> ComponentDiagramSpec:
                 id="req",
                 label="Atomic File Transaction Request",
                 shape="round",
-                url="docs/api_reference.md#appcoreresilient_file_ops",
+                url="docs/api_reference.md#smart_autosortercoreresilient_file_ops",
                 tooltip="Atomic Transaction Request",
             ),
             DiagramNode(
@@ -2776,7 +2869,7 @@ def _create_core_simulation_exporter_spec() -> ComponentDiagramSpec:
                 id="plan",
                 label="Reorganization Plan Input",
                 shape="rectangle",
-                url="docs/api_reference.md#appcoresimulation_exporter",
+                url="docs/api_reference.md#smart_autosortercoresimulation_exporter",
                 tooltip="Plan Input",
             ),
             DiagramNode(
@@ -2834,7 +2927,7 @@ def _create_core_forensic_scanner_spec() -> ComponentDiagramSpec:
                 id="scan",
                 label="Forensic Drive Scan",
                 shape="round",
-                url="docs/api_reference.md#appcoreforensic_scanner",
+                url="docs/api_reference.md#smart_autosortercoreforensic_scanner",
                 tooltip="Drive Scan",
             ),
             DiagramNode(
@@ -2883,7 +2976,7 @@ def _create_core_jev_classifier_spec() -> ComponentDiagramSpec:
                 id="features",
                 label="Extracted Feature Matrix",
                 shape="rectangle",
-                url="docs/api_reference.md#appcorejev_classifier",
+                url="docs/api_reference.md#smart_autosortercorejev_classifier",
                 tooltip="Feature Matrix",
             ),
             DiagramNode(
@@ -2933,14 +3026,14 @@ def _create_core_semantic_embeddings_spec() -> ComponentDiagramSpec:
                 id="text",
                 label="Sanitized Document Text",
                 shape="rectangle",
-                url="docs/api_reference.md#appcoresemantic_embeddings",
+                url="docs/api_reference.md#smart_autosortercoresemantic_embeddings",
                 tooltip="Document Text Input",
             ),
             DiagramNode(
                 id="cache",
                 label="ONNX Model Property Cache",
                 shape="database",
-                url="docs/api_reference.md#appcorecache",
+                url="docs/api_reference.md#smart_autosortercorecache",
                 tooltip="Model Cache",
             ),
             DiagramNode(
@@ -2976,28 +3069,28 @@ def _create_core_mover_spec() -> ComponentDiagramSpec:
                 id="queue",
                 label="Batch Move Task Queue",
                 shape="rectangle",
-                url="docs/api_reference.md#appcoremover",
+                url="docs/api_reference.md#smart_autosortercoremover",
                 tooltip="Move Task Queue",
             ),
             DiagramNode(
                 id="pool",
                 label="SharedWorkerPool Dispatcher",
                 shape="subroutine",
-                url="docs/api_reference.md#appcoreworker_pool",
+                url="docs/api_reference.md#smart_autosortercoreworker_pool",
                 tooltip="Worker Dispatcher",
             ),
             DiagramNode(
                 id="ops",
                 label="Resilient Transfer Execution",
                 shape="rectangle",
-                url="docs/api_reference.md#appcoreresilient_file_ops",
+                url="docs/api_reference.md#smart_autosortercoreresilient_file_ops",
                 tooltip="Resilient Ops",
             ),
             DiagramNode(
                 id="history",
                 label="Transaction History Logger",
                 shape="database",
-                url="docs/api_reference.md#appcorehistory",
+                url="docs/api_reference.md#smart_autosortercorehistory",
                 tooltip="History Logger",
             ),
         ],
@@ -3021,7 +3114,7 @@ def _create_core_verifier_spec() -> ComponentDiagramSpec:
                 id="plan",
                 label="Proposed Reorganization Plan",
                 shape="rectangle",
-                url="docs/api_reference.md#appcoreverifier",
+                url="docs/api_reference.md#smart_autosortercoreverifier",
                 tooltip="Plan Spec",
             ),
             DiagramNode(
@@ -3079,14 +3172,14 @@ def _create_core_policy_engine_spec() -> ComponentDiagramSpec:
                 id="doc",
                 label="Target Document Metadata",
                 shape="rectangle",
-                url="docs/api_reference.md#appcorepolicy_engine",
+                url="docs/api_reference.md#smart_autosortercorepolicy_engine",
                 tooltip="Document Input",
             ),
             DiagramNode(
                 id="templates",
                 label="Rule Templates Engine",
                 shape="database",
-                url="docs/api_reference.md#appcorerule_templates",
+                url="docs/api_reference.md#smart_autosortercorerule_templates",
                 tooltip="Templates Engine",
             ),
             DiagramNode(
@@ -3105,7 +3198,7 @@ def _create_core_policy_engine_spec() -> ComponentDiagramSpec:
                 id="quarantine",
                 label="Quarantine Interceptor",
                 shape="rectangle",
-                url="docs/api_reference.md#appcorequarantine_interceptor",
+                url="docs/api_reference.md#smart_autosortercorequarantine_interceptor",
                 tooltip="Quarantine Trigger",
             ),
             DiagramNode(
@@ -3137,14 +3230,14 @@ def _create_core_daemon_spec() -> ComponentDiagramSpec:
                 id="start",
                 label="Daemon Service Initializer",
                 shape="round",
-                url="docs/api_reference.md#appcoredaemon",
+                url="docs/api_reference.md#smart_autosortercoredaemon",
                 tooltip="Daemon Initializer",
             ),
             DiagramNode(
                 id="ipc",
                 label="IPC Server Listener",
                 shape="subroutine",
-                url="docs/api_reference.md#appcoreipc",
+                url="docs/api_reference.md#smart_autosortercoreipc",
                 tooltip="IPC Server",
             ),
             DiagramNode(
@@ -3157,7 +3250,7 @@ def _create_core_daemon_spec() -> ComponentDiagramSpec:
                 id="session",
                 label="Session Controller Instance",
                 shape="rectangle",
-                url="docs/api_reference.md#appcoresession",
+                url="docs/api_reference.md#smart_autosortercoresession",
                 tooltip="Session Instance",
             ),
             DiagramNode(
@@ -3188,7 +3281,7 @@ def _create_core_ipc_spec() -> ComponentDiagramSpec:
                 id="client",
                 label="IPC Client Connection",
                 shape="round",
-                url="docs/api_reference.md#appcoreipc",
+                url="docs/api_reference.md#smart_autosortercoreipc",
                 tooltip="IPC Client",
             ),
             DiagramNode(
@@ -3207,7 +3300,7 @@ def _create_core_ipc_spec() -> ComponentDiagramSpec:
                 id="handler",
                 label="Daemon Command Handler",
                 shape="rectangle",
-                url="docs/api_reference.md#appcoredaemon",
+                url="docs/api_reference.md#smart_autosortercoredaemon",
                 tooltip="Command Handler",
             ),
         ],
@@ -3231,7 +3324,7 @@ def _create_core_plugin_registry_spec() -> ComponentDiagramSpec:
                 id="discover",
                 label="Discover Extension Modules",
                 shape="rectangle",
-                url="docs/api_reference.md#appcoreplugin_registry",
+                url="docs/api_reference.md#smart_autosortercoreplugin_registry",
                 tooltip="Discover Extensions",
             ),
             DiagramNode(
@@ -3273,7 +3366,7 @@ def _create_core_audit_reporter_spec() -> ComponentDiagramSpec:
                 id="events",
                 label="In-Memory Audit Events Stream",
                 shape="rectangle",
-                url="docs/api_reference.md#appcoreaudit_reporter",
+                url="docs/api_reference.md#smart_autosortercoreaudit_reporter",
                 tooltip="Audit Stream",
             ),
             DiagramNode(
@@ -3286,7 +3379,7 @@ def _create_core_audit_reporter_spec() -> ComponentDiagramSpec:
                 id="signature",
                 label="Cryptographic Signature Generator",
                 shape="rhombus",
-                url="docs/api_reference.md#appcorecrypto",
+                url="docs/api_reference.md#smart_autosortercorecrypto",
                 tooltip="Signature Generator",
             ),
             DiagramNode(
@@ -3316,7 +3409,7 @@ def _create_core_crypto_spec() -> ComponentDiagramSpec:
                 id="req",
                 label="Cryptographic Operation Request",
                 shape="round",
-                url="docs/api_reference.md#appcorecrypto",
+                url="docs/api_reference.md#smart_autosortercorecrypto",
                 tooltip="Crypto Request",
             ),
             DiagramNode(
@@ -3358,21 +3451,21 @@ def _create_core_db_spec() -> ComponentDiagramSpec:
                 id="query",
                 label="Database Transaction Request",
                 shape="round",
-                url="docs/api_reference.md#appcoredb",
+                url="docs/api_reference.md#smart_autosortercoredb",
                 tooltip="DB Transaction Request",
             ),
             DiagramNode(
                 id="cache",
                 label="Query Cache Layer",
                 shape="database",
-                url="docs/api_reference.md#appcorecache",
+                url="docs/api_reference.md#smart_autosortercorecache",
                 tooltip="Query Cache",
             ),
             DiagramNode(
                 id="pool",
                 label="SQLite Connection Pool",
                 shape="subroutine",
-                url="docs/api_reference.md#appcoredb_conn",
+                url="docs/api_reference.md#smart_autosortercoredb_conn",
                 tooltip="Connection Pool",
             ),
             DiagramNode(
@@ -3402,28 +3495,28 @@ def _create_core_history_spec() -> ComponentDiagramSpec:
                 id="moves",
                 label="Canonical MoveLedger (moves)",
                 shape="database",
-                url="docs/api_reference.md#appcoremoves",
+                url="docs/api_reference.md#smart_autosortercoremoves",
                 tooltip="Canonical Move Ledger",
             ),
             DiagramNode(
                 id="replay",
                 label="Reverse Move Replay Engine",
                 shape="subroutine",
-                url="docs/api_reference.md#appcorehistory",
+                url="docs/api_reference.md#smart_autosortercorehistory",
                 tooltip="Backwards Move Replay",
             ),
             DiagramNode(
                 id="db",
                 label="Encrypted Document Metadata Sync",
                 shape="subroutine",
-                url="docs/api_reference.md#appcoredb",
+                url="docs/api_reference.md#smart_autosortercoredb",
                 tooltip="DB Path Sync",
             ),
             DiagramNode(
                 id="audit",
                 label="Session History & Audit Export",
                 shape="stadium",
-                url="docs/api_reference.md#appcorehistory",
+                url="docs/api_reference.md#smart_autosortercorehistory",
                 tooltip="History & Audit View",
             ),
         ],
@@ -3447,28 +3540,28 @@ def _create_core_ledger_spec() -> ComponentDiagramSpec:
                 id="crypto_event",
                 label="Key Export / Rotation Event",
                 shape="round",
-                url="docs/api_reference.md#appcorecrypto",
+                url="docs/api_reference.md#smart_autosortercorecrypto",
                 tooltip="Key Lifecycle Event",
             ),
             DiagramNode(
                 id="sanitizer",
                 label="Secret Metadata Redactor",
                 shape="rhombus",
-                url="docs/api_reference.md#appcoreledger",
+                url="docs/api_reference.md#smart_autosortercoreledger",
                 tooltip="sanitize_audit_metadata",
             ),
             DiagramNode(
                 id="audit_table",
                 label="Append-Only key_audit_ledger",
                 shape="database",
-                url="docs/api_reference.md#appcoreledger",
+                url="docs/api_reference.md#smart_autosortercoreledger",
                 tooltip="Key Audit Table",
             ),
             DiagramNode(
                 id="audit_query",
                 label="Key Audit Trail Query",
                 shape="stadium",
-                url="docs/api_reference.md#appcoreledger",
+                url="docs/api_reference.md#smart_autosortercoreledger",
                 tooltip="get_key_audit_events",
             ),
         ],
@@ -3494,21 +3587,21 @@ def _create_core_session_spec() -> ComponentDiagramSpec:
                 id="start",
                 label="Initialize Application Session",
                 shape="round",
-                url="docs/api_reference.md#appcoresession",
+                url="docs/api_reference.md#smart_autosortercoresession",
                 tooltip="Session Start",
             ),
             DiagramNode(
                 id="scanner",
                 label="Directory Scanner Instance",
                 shape="rectangle",
-                url="docs/api_reference.md#appcorescanner",
+                url="docs/api_reference.md#smart_autosortercorescanner",
                 tooltip="Scanner Instance",
             ),
             DiagramNode(
                 id="analyzer",
                 label="Document Analyzer Instance",
                 shape="rectangle",
-                url="docs/api_reference.md#appcoreanalyzer",
+                url="docs/api_reference.md#smart_autosortercoreanalyzer",
                 tooltip="Analyzer Instance",
             ),
             DiagramNode(
@@ -3539,28 +3632,28 @@ def _create_core_downloader_spec() -> ComponentDiagramSpec:
                 id="req",
                 label="Model Download Request",
                 shape="round",
-                url="docs/api_reference.md#appcoredownloader",
+                url="docs/api_reference.md#smart_autosortercoredownloader",
                 tooltip="Download Request",
             ),
             DiagramNode(
                 id="net",
                 label="Network Connectivity Test",
                 shape="rhombus",
-                url="docs/api_reference.md#appcoreenv_helper",
+                url="docs/api_reference.md#smart_autosortercoreenv_helper",
                 tooltip="Connectivity Check",
             ),
             DiagramNode(
                 id="progress",
                 label="Progress Tracker",
                 shape="rectangle",
-                url="docs/api_reference.md#appcoreprogress",
+                url="docs/api_reference.md#smart_autosortercoreprogress",
                 tooltip="Progress Tracker",
             ),
             DiagramNode(
                 id="bundle",
                 label="Save Model Weights Bundle",
                 shape="database",
-                url="docs/api_reference.md#appcoreoffline_loader",
+                url="docs/api_reference.md#smart_autosortercoreoffline_loader",
                 tooltip="Save Bundle",
             ),
             DiagramNode(
@@ -3591,14 +3684,14 @@ def _create_core_extractor_spec() -> ComponentDiagramSpec:
                 id="file",
                 label="Target Document File",
                 shape="rectangle",
-                url="docs/api_reference.md#appcoreextractor",
+                url="docs/api_reference.md#smart_autosortercoreextractor",
                 tooltip="Document File Input",
             ),
             DiagramNode(
                 id="router",
                 label="Extractor Strategies Dispatcher",
                 shape="rhombus",
-                url="docs/api_reference.md#appcoreextractor_strategies",
+                url="docs/api_reference.md#smart_autosortercoreextractor_strategies",
                 tooltip="Strategy Router",
             ),
             DiagramNode(
@@ -3611,7 +3704,7 @@ def _create_core_extractor_spec() -> ComponentDiagramSpec:
                 id="forensic",
                 label="Forensic Scanner Fallback",
                 shape="rectangle",
-                url="docs/api_reference.md#appcoreforensic_scanner",
+                url="docs/api_reference.md#smart_autosortercoreforensic_scanner",
                 tooltip="Forensic Fallback",
             ),
             DiagramNode(
@@ -3645,28 +3738,28 @@ def _create_core_file_renamer_spec() -> ComponentDiagramSpec:
                 id="rename",
                 label="Target File Rename Spec",
                 shape="rectangle",
-                url="docs/api_reference.md#appcorefile_renamer",
+                url="docs/api_reference.md#smart_autosortercorefile_renamer",
                 tooltip="Rename Task Spec",
             ),
             DiagramNode(
                 id="fmt",
                 label="Pattern Formatter Engine",
                 shape="subroutine",
-                url="docs/api_reference.md#appcorepattern_formatter",
+                url="docs/api_reference.md#smart_autosortercorepattern_formatter",
                 tooltip="Pattern Formatter",
             ),
             DiagramNode(
                 id="sanitizer",
                 label="Filename Path Sanitizer",
                 shape="rhombus",
-                url="docs/api_reference.md#appcorepath_utils",
+                url="docs/api_reference.md#smart_autosortercorepath_utils",
                 tooltip="Path Sanitizer",
             ),
             DiagramNode(
                 id="ops",
                 label="Resilient File Operation",
                 shape="rectangle",
-                url="docs/api_reference.md#appcoreresilient_file_ops",
+                url="docs/api_reference.md#smart_autosortercoreresilient_file_ops",
                 tooltip="Resilient Move Exec",
             ),
         ],
@@ -3690,7 +3783,7 @@ def _create_core_scanner_spec() -> ComponentDiagramSpec:
                 id="dir_node",
                 label="Target Search Directory",
                 shape="rectangle",
-                url="docs/api_reference.md#appcorescanner",
+                url="docs/api_reference.md#smart_autosortercorescanner",
                 tooltip="Search Directory",
             ),
             DiagramNode(
@@ -3703,7 +3796,7 @@ def _create_core_scanner_spec() -> ComponentDiagramSpec:
                 id="filter_node",
                 label="Ignore & Transient Filter",
                 shape="rhombus",
-                url="docs/api_reference.md#appcorepath_utils",
+                url="docs/api_reference.md#smart_autosortercorepath_utils",
                 tooltip="Transient Filter",
             ),
             DiagramNode(

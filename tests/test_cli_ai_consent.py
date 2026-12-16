@@ -4,9 +4,9 @@ import asyncio
 import os
 from unittest.mock import patch
 
-from app.config import AppSettings
-from app.main import apply_config_overrides, build_parser
-from app.ui.tui import AutoSorterTUI, WizardModal
+from smart_autosorter.config import AppSettings
+from smart_autosorter.main import apply_config_overrides, build_parser
+from smart_autosorter.ui.tui import AutoSorterTUI, WizardModal
 
 
 def test_cli_parser_accept_ai_consent_flag():
@@ -221,7 +221,7 @@ def test_cli_consent_preserves_interactive_workspace_prompt_unless_non_interacti
     tmp_path,
 ):
     """Req 10: --accept-ai-consent alone does not force NON_INTERACTIVE and keeps interactive folder selection."""
-    from app.main import resolve_preset_and_directory
+    from smart_autosorter.main import resolve_preset_and_directory
 
     settings_file = str(tmp_path / "settings.json")
     settings = AppSettings(filepath=settings_file)
@@ -246,7 +246,7 @@ def test_cli_accept_ai_consent_provisions_model_with_terminal_progress(
     tmp_path, capsys
 ):
     """AC 7 / Req 11: Accepting AI consent from CLI triggers model provisioning with terminal progress output."""
-    from app.main import _maybe_provision_model_for_cli_consent
+    from smart_autosorter.main import _maybe_provision_model_for_cli_consent
 
     settings = AppSettings(filepath=str(tmp_path / "settings.json"))
     parser = build_parser()
@@ -274,9 +274,12 @@ def test_cli_accept_ai_consent_provisions_model_with_terminal_progress(
         }
 
     with (
-        patch("app.cli.model_cli.is_onnxruntime_available", return_value=True),
         patch(
-            "app.core.downloader.provision_model_cli", side_effect=_fake_provision
+            "smart_autosorter.cli.model_cli.is_onnxruntime_available", return_value=True
+        ),
+        patch(
+            "smart_autosorter.core.downloader.provision_model_cli",
+            side_effect=_fake_provision,
         ) as mock_prov,
     ):
         _maybe_provision_model_for_cli_consent(args, settings)
@@ -291,18 +294,20 @@ def test_bare_cli_accept_ai_consent_non_interactive_json(tmp_path, capsys):
     import json
     import sys
 
-    from app.main import _main_impl
+    from smart_autosorter.main import _main_impl
 
     settings_file = str(tmp_path / "settings.json")
 
     with (
-        patch("app.cli.model_cli.is_onnxruntime_available", return_value=True),
         patch(
-            "app.main.AppSettings",
+            "smart_autosorter.cli.model_cli.is_onnxruntime_available", return_value=True
+        ),
+        patch(
+            "smart_autosorter.main.AppSettings",
             side_effect=lambda *a, **kw: AppSettings(filepath=settings_file),
         ),
         patch(
-            "app.core.downloader.provision_model_cli",
+            "smart_autosorter.core.downloader.provision_model_cli",
             return_value={
                 "status": "verified",
                 "verified": True,
@@ -332,8 +337,8 @@ def test_subcommand_accept_ai_consent_provisions_unless_deferred_or_tui(
 
     import pytest
 
-    from app.core.downloader import NetworkError
-    from app.main import _main_impl, _maybe_provision_model_for_cli_consent
+    from smart_autosorter.core.downloader import NetworkError
+    from smart_autosorter.main import _main_impl, _maybe_provision_model_for_cli_consent
 
     settings_file = str(tmp_path / "settings.json")
     workspace = tmp_path / "workspace"
@@ -356,8 +361,11 @@ def test_subcommand_accept_ai_consent_provisions_unless_deferred_or_tui(
         settings = AppSettings(filepath=settings_file)
         apply_config_overrides(settings, sub_args)
         with (
-            patch("app.cli.model_cli.is_onnxruntime_available", return_value=True),
-            patch("app.core.downloader.provision_model_cli") as mock_prov,
+            patch(
+                "smart_autosorter.cli.model_cli.is_onnxruntime_available",
+                return_value=True,
+            ),
+            patch("smart_autosorter.core.downloader.provision_model_cli") as mock_prov,
         ):
             _maybe_provision_model_for_cli_consent(sub_args, settings)
             mock_prov.assert_called_once()
@@ -390,7 +398,9 @@ def test_subcommand_accept_ai_consent_provisions_unless_deferred_or_tui(
         skip_args = parser.parse_args(skip_argv)
         settings = AppSettings(filepath=settings_file)
         apply_config_overrides(settings, skip_args)
-        with patch("app.core.downloader.provision_model_cli") as mock_prov_skip:
+        with patch(
+            "smart_autosorter.core.downloader.provision_model_cli"
+        ) as mock_prov_skip:
             _maybe_provision_model_for_cli_consent(skip_args, settings)
             mock_prov_skip.assert_not_called()
 
@@ -398,11 +408,13 @@ def test_subcommand_accept_ai_consent_provisions_unless_deferred_or_tui(
     settings_e2e = str(tmp_path / "settings_e2e.json")
     with (
         patch(
-            "app.main.AppSettings",
+            "smart_autosorter.main.AppSettings",
             side_effect=lambda *a, **kw: AppSettings(filepath=settings_e2e),
         ),
-        patch("app.cli.model_cli.is_onnxruntime_available", return_value=True),
-        patch("app.core.downloader.provision_model_cli") as mock_prov_main,
+        patch(
+            "smart_autosorter.cli.model_cli.is_onnxruntime_available", return_value=True
+        ),
+        patch("smart_autosorter.core.downloader.provision_model_cli") as mock_prov_main,
         patch.object(
             sys,
             "argv",
@@ -427,10 +439,12 @@ def test_subcommand_accept_ai_consent_provisions_unless_deferred_or_tui(
     settings_deferred = str(tmp_path / "settings_deferred.json")
     with (
         patch(
-            "app.main.AppSettings",
+            "smart_autosorter.main.AppSettings",
             side_effect=lambda *a, **kw: AppSettings(filepath=settings_deferred),
         ),
-        patch("app.core.downloader.provision_model_cli") as mock_prov_deferred,
+        patch(
+            "smart_autosorter.core.downloader.provision_model_cli"
+        ) as mock_prov_deferred,
         patch.object(
             sys,
             "argv",
@@ -456,11 +470,11 @@ def test_subcommand_accept_ai_consent_provisions_unless_deferred_or_tui(
     capsys.readouterr()
     with (
         patch(
-            "app.main.AppSettings",
+            "smart_autosorter.main.AppSettings",
             side_effect=lambda *a, **kw: AppSettings(filepath=settings_e2e),
         ),
         patch(
-            "app.core.downloader.provision_model_cli",
+            "smart_autosorter.core.downloader.provision_model_cli",
             side_effect=NetworkError("Offline network"),
         ),
         patch.object(

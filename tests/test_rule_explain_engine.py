@@ -12,11 +12,14 @@ import pytest
 from textual.coordinate import Coordinate
 from textual.widgets import DataTable, Input, Label, Select, Static
 
-from app.config import AppSettings
-from app.core.metadata import evaluate_static_file_routing, explain_file_routing
-from app.core.policy_engine import MAX_CONDITION_CLAUSES, PolicyEngine
-from app.core.sample_corpus import simulate_corpus_classification
-from app.ui.modals.rules import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.metadata import (
+    evaluate_static_file_routing,
+    explain_file_routing,
+)
+from smart_autosorter.core.policy_engine import MAX_CONDITION_CLAUSES, PolicyEngine
+from smart_autosorter.core.sample_corpus import simulate_corpus_classification
+from smart_autosorter.ui.modals.rules import (
     ActiveRuleManagerModal,
     DeleteRuleConfirmModal,
     RuleEditModal,
@@ -24,7 +27,7 @@ from app.ui.modals.rules import (
     TemplateGalleryModal,
     _PolicyClauseRow,
 )
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.ui.tui import AutoSorterTUI
 from tests.synthetic_secrets import make_github_pat, make_openai_key
 
 pytestmark = pytest.mark.xdist_group(name="tui_rules_explain")
@@ -35,7 +38,7 @@ def _run_cli(args: list[str]) -> tuple[int, str, str]:
     env = dict(os.environ)
     env["PYTHON_KEYRING_BACKEND"] = "keyring.backends.fail.Keyring"
     proc = subprocess.run(
-        [sys.executable, "-m", "app.main", *args],
+        [sys.executable, "-m", "smart_autosorter.main", *args],
         capture_output=True,
         text=True,
         env=env,
@@ -925,7 +928,7 @@ async def test_active_rule_manager_disable_and_delete_clear_winner_and_retest_of
     """Disabling or deleting a winning policy clears ★ immediately, retests off UI thread, and never marks disabled or shifted rows."""
     import threading
 
-    import app.core.metadata as metadata_mod
+    import smart_autosorter.core.metadata as metadata_mod
 
     ws = tmp_path / "arm_disable_delete_ws"
     ws.mkdir()
@@ -1218,7 +1221,7 @@ async def test_active_rule_manager_scope_switch_resets_tester_and_rediscovers_fi
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Switching Target Scope clears prior test state, reloads scoped files, and resolves scoped eff_base."""
-    import app.core.metadata as metadata_mod
+    import smart_autosorter.core.metadata as metadata_mod
 
     ws_a = tmp_path / "scope_a"
     ws_b = tmp_path / "scope_b"
@@ -1306,7 +1309,7 @@ async def test_active_rule_manager_discards_stale_worker_results_via_generation_
     """Outdated file-test and discovery worker callbacks are dropped when generation counters advance."""
     import threading
 
-    import app.core.metadata as metadata_mod
+    import smart_autosorter.core.metadata as metadata_mod
 
     ws = tmp_path / "arm_stale_ws"
     ws.mkdir()

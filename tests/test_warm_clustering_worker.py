@@ -10,13 +10,13 @@ from typing import Any, cast
 import psutil
 import pytest
 
-from app.core.analyzer import IncrementalAnalyzer, SortingPlan
-from app.core.analyzer_strategies import (
+from smart_autosorter.core.analyzer import IncrementalAnalyzer, SortingPlan
+from smart_autosorter.core.analyzer_strategies import (
     RecursiveKMeansStrategy,
     clustering_registry,
 )
-from app.core.crypto import EphemeralSessionCrypto
-from app.core.shared_registry import SharedModelRegistry
+from smart_autosorter.core.crypto import EphemeralSessionCrypto
+from smart_autosorter.core.shared_registry import SharedModelRegistry
 
 pytestmark = [pytest.mark.slow, pytest.mark.ml, pytest.mark.subprocess_clustering]
 

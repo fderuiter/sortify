@@ -6,9 +6,9 @@ from unittest import mock
 import pytest
 from textual.widgets import Button, Select
 
-from app.config import AppSettings
-from app.core.verifier import VerificationEngine
-from app.ui.tui import AutoSorterTUI, DuplicateReviewModal
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.verifier import VerificationEngine
+from smart_autosorter.ui.tui import AutoSorterTUI, DuplicateReviewModal
 
 
 def test_get_duplicate_groups_single_and_multi_collisions(tmp_path):
@@ -265,7 +265,7 @@ async def test_tui_action_execute_sort_opens_collision_resolver_for_distinct_fil
     tmp_path,
 ):
     """Distinct files sharing target_filename open InteractiveCollisionResolverModal instead of DuplicateReviewModal."""
-    from app.ui.modals.edit import InteractiveCollisionResolverModal
+    from smart_autosorter.ui.modals.edit import InteractiveCollisionResolverModal
 
     base_dir = str(tmp_path)
     file1 = tmp_path / "doc1.pdf"
@@ -528,7 +528,7 @@ def test_verifier_categorizes_destination_collisions_as_recoverable_and_structur
 @pytest.mark.anyio
 async def test_interactive_collision_resolver_modal_imports_and_batch_apply():
     """Test InteractiveCollisionResolverModal imports and batch apply all with overwrite."""
-    from app.ui.modals.edit import InteractiveCollisionResolverModal
+    from smart_autosorter.ui.modals.edit import InteractiveCollisionResolverModal
 
     groups = [
         {
@@ -565,8 +565,8 @@ def test_action_execute_sort_normalizes_nested_exec_plan_before_duplicate_and_co
 
     from textual.widgets import Button
 
-    from app.core.session import AppSession
-    from app.ui.modals.edit import InteractiveCollisionResolverModal
+    from smart_autosorter.core.session import AppSession
+    from smart_autosorter.ui.modals.edit import InteractiveCollisionResolverModal
 
     src_file = tmp_path / "draft_report.txt"
     src_file.write_text("new draft bytes")
@@ -742,7 +742,7 @@ async def test_collision_modal_disk_entry_brackets_and_overwrite_warning(tmp_pat
     """InteractiveCollisionResolverModal renders [Existing on Disk], accurate wording, escaped brackets, and overwrite warnings."""
     from textual.widgets import Label
 
-    from app.ui.modals.edit import InteractiveCollisionResolverModal
+    from smart_autosorter.ui.modals.edit import InteractiveCollisionResolverModal
 
     src = tmp_path / "draft [v2].txt"
     src.write_text("new draft text")
@@ -910,8 +910,8 @@ async def test_review_modals_preview_read_only_and_no_rescan(tmp_path):
     """Preview button in review modals opens read-only ExtractionPreviewModal and never triggers action_scan_directory."""
     from textual.widgets import Static
 
-    from app.ui.modals.edit import InteractiveCollisionResolverModal
-    from app.ui.modals.reports import ExtractionPreviewModal
+    from smart_autosorter.ui.modals.edit import InteractiveCollisionResolverModal
+    from smart_autosorter.ui.modals.reports import ExtractionPreviewModal
 
     src = tmp_path / "incoming.txt"
     src.write_text("Sanitized preview body for incoming source file.")
@@ -1224,7 +1224,7 @@ async def test_collision_modal_initializes_from_conflict_policy_and_warning(
     """_continue_with_collision_check seeds batch and per-group selectors from CONFLICT_POLICY and shows overwrite warning immediately."""
     from textual.widgets import Label
 
-    from app.ui.modals.edit import InteractiveCollisionResolverModal
+    from smart_autosorter.ui.modals.edit import InteractiveCollisionResolverModal
 
     f1 = tmp_path / "a.txt"
     f2 = tmp_path / "b.txt"
@@ -1314,7 +1314,7 @@ async def test_collision_modal_primary_picker_updates_badges_and_applies_overrid
     """Multi-source collision modal renders [Primary]/[Colliding], updates badges live on picker change, and applies override."""
     from textual.widgets import Label
 
-    from app.ui.modals.edit import InteractiveCollisionResolverModal
+    from smart_autosorter.ui.modals.edit import InteractiveCollisionResolverModal
 
     f1 = tmp_path / "alpha.txt"
     f2 = tmp_path / "beta.txt"
@@ -1394,7 +1394,7 @@ async def test_collision_modal_overwrite_preselected_action_switching_multi_sour
     """Overwrite preselection hides/disables primary picker and badges; switching Overwrite/Keep/Rename updates roles live."""
     from textual.widgets import Label
 
-    from app.ui.modals.edit import InteractiveCollisionResolverModal
+    from smart_autosorter.ui.modals.edit import InteractiveCollisionResolverModal
 
     # 1. Multi-source collision with CONFLICT_POLICY="overwrite"
     f1 = tmp_path / "src_one.txt"

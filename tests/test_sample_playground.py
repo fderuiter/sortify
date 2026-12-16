@@ -7,16 +7,16 @@ import time
 import pytest
 from textual.widgets import Button, Checkbox, DataTable, OptionList, Static
 
-from app.config import AppSettings
-from app.core.sample_corpus import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.sample_corpus import (
     SAMPLE_DATASET_DIRNAME,
     get_sample_corpus_items,
     resolve_sample_dataset_dir,
     simulate_corpus_classification,
 )
-from app.ui.modals.sample_playground import SamplePlaygroundModal
-from app.ui.modals.wizard import WizardModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.ui.modals.sample_playground import SamplePlaygroundModal
+from smart_autosorter.ui.modals.wizard import WizardModal
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 pytestmark = pytest.mark.xdist_group(name="tui_onboarding_models")
 
@@ -149,7 +149,7 @@ def test_sample_playground_modal_ui_and_commit(tmp_path):
 
 def test_each_builtin_starter_pack_changes_playground_prediction_row(tmp_path):
     """Toggling each of the six built-in starter packs updates at least one row in the prediction table."""
-    from app.core.rule_templates import get_starter_templates
+    from smart_autosorter.core.rule_templates import get_starter_templates
 
     async def _test():
         settings = AppSettings(filepath=str(tmp_path / "settings.json"))
@@ -403,14 +403,14 @@ def test_sample_playground_commit_errors_keep_modal_open_and_skip_scan(
 
         if failure_target == "generate_sample_corpus":
             monkeypatch.setattr(
-                "app.core.sample_corpus.generate_sample_corpus",
+                "smart_autosorter.core.sample_corpus.generate_sample_corpus",
                 lambda *a, **kw: (_ for _ in ()).throw(
                     PermissionError("Disk write denied")
                 ),
             )
         elif failure_target == "apply_starter_templates":
             monkeypatch.setattr(
-                "app.core.rule_templates.apply_starter_templates",
+                "smart_autosorter.core.rule_templates.apply_starter_templates",
                 lambda *a, **kw: (_ for _ in ()).throw(
                     RuntimeError("Template apply failed")
                 ),

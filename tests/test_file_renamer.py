@@ -7,15 +7,15 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from app.config import Settings
-from app.core.file_renamer import (
+from smart_autosorter.config import Settings
+from smart_autosorter.core.file_renamer import (
     ContextExtractor,
     FileRenamerEngine,
     HeuristicEvaluator,
     is_file_protected_or_locked,
 )
-from app.core.mover import is_subpath_or_equal
-from app.core.path_utils import RunScopedPathResolver
+from smart_autosorter.core.mover import is_subpath_or_equal
+from smart_autosorter.core.path_utils import RunScopedPathResolver
 
 
 def test_heuristic_evaluator_flagging():

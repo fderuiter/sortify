@@ -11,11 +11,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.config import PolicyRule
-from app.core.analyzer import IncrementalAnalyzer
-from app.core.history import HistoryManager
-from app.core.metadata import MetadataPass, _evaluate_metadata_policy_tier
-from app.core.policy_engine import (
+from smart_autosorter.config import PolicyRule
+from smart_autosorter.core.analyzer import IncrementalAnalyzer
+from smart_autosorter.core.history import HistoryManager
+from smart_autosorter.core.metadata import MetadataPass, _evaluate_metadata_policy_tier
+from smart_autosorter.core.policy_engine import (
     CompiledPolicyRule,
     CompiledPolicySet,
     PolicyEngine,

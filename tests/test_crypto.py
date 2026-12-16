@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 from cryptography.fernet import Fernet
 
-from app.core.crypto import (
+from smart_autosorter.core.crypto import (
     EphemeralSessionCrypto,
     SessionCrypto,
     VectorBuffer,
@@ -23,7 +23,7 @@ from app.core.crypto import (
     secure_delete_file,
     zero_vector_buffer,
 )
-from app.core.exceptions import CryptoError
+from smart_autosorter.core.exceptions import CryptoError
 
 pytestmark = pytest.mark.cross_platform
 
@@ -127,7 +127,7 @@ def test_missing_key_with_existing_db_and_no_sqlite_driver_fails_closed(
     tmp_path, monkeypatch
 ):
     """Without a SQLite driver the guard can't prove the DB is empty, so it refuses."""
-    import app.core.crypto as crypto_module
+    import smart_autosorter.core.crypto as crypto_module
 
     monkeypatch.setattr(keyring, "get_password", lambda *args, **kwargs: None)
     key_path = tmp_path / "secret.key"
@@ -375,7 +375,7 @@ def test_missing_key_with_rows_in_any_table_fails(tmp_path, monkeypatch):
 
 def test_standard_sqlite_fallback_rejection(tmp_path, monkeypatch):
     """Verify that standard SQLite fallback connections are completely rejected during initialization."""
-    from app.core import db_conn
+    from smart_autosorter.core import db_conn
 
     monkeypatch.setattr(db_conn, "_disable_pytest_win_fallback", True)
     monkeypatch.setattr(db_conn, "HAS_SQLCIPHER", False)
@@ -387,7 +387,7 @@ def test_standard_sqlite_fallback_rejection(tmp_path, monkeypatch):
 
 def test_missing_cipher_version_rejection(tmp_path, monkeypatch):
     """Verify that if the driver lacks cipher capability or returns empty version, we reject and close."""
-    from app.core import db_conn
+    from smart_autosorter.core import db_conn
 
     monkeypatch.setattr(db_conn, "_disable_pytest_win_fallback", True)
     monkeypatch.setattr(db_conn, "HAS_SQLCIPHER", True)
@@ -423,7 +423,7 @@ def test_decryption_failure_safe_error_propagation(tmp_path, monkeypatch, caplog
     import logging
     from contextlib import closing
 
-    from app.core import db_conn
+    from smart_autosorter.core import db_conn
 
     is_active = False
     if db_conn.HAS_SQLCIPHER:
@@ -440,7 +440,7 @@ def test_decryption_failure_safe_error_propagation(tmp_path, monkeypatch, caplog
     if not is_active:
         pytest.skip("SQLCipher is missing/inactive; skipping decryption failure test.")
 
-    from app.core.path_utils import resolve_db_crypto
+    from smart_autosorter.core.path_utils import resolve_db_crypto
 
     db_path = tmp_path / "secure_autosorter.db"
 
@@ -612,7 +612,7 @@ def test_decryption_failure_safe_error_propagation(tmp_path, monkeypatch, caplog
 
 
 def test_crypto_manager_hash_and_keyring_derivation(tmp_path):
-    from app.core.crypto import CryptoManager
+    from smart_autosorter.core.crypto import CryptoManager
 
     db_path = tmp_path / "test_db.sqlite"
 
@@ -637,7 +637,7 @@ def test_crypto_manager_hash_and_keyring_derivation(tmp_path):
 
 
 def test_crypto_manager_proxy_setting_envelope(tmp_path):
-    from app.core.crypto import CryptoManager, SessionCrypto
+    from smart_autosorter.core.crypto import CryptoManager, SessionCrypto
 
     db_path = tmp_path / "proxy_test.db"
     key_path = tmp_path / "secret.key"
@@ -659,7 +659,7 @@ def test_crypto_manager_proxy_setting_envelope(tmp_path):
 
 
 def test_session_crypto_legacy_md5_key_resolution_and_migration(tmp_path):
-    from app.core.crypto import CryptoManager, SessionCrypto
+    from smart_autosorter.core.crypto import CryptoManager, SessionCrypto
 
     db_path = tmp_path / "legacy_app.db"
     key_path = tmp_path / "secret.key"
@@ -689,7 +689,7 @@ def test_get_fallback_keys_dir_windows_and_posix(monkeypatch):
     import pathlib
 
     # Use PurePath for cross-platform os.name mocking
-    monkeypatch.setattr("app.core.crypto.Path", pathlib.PurePath)
+    monkeypatch.setattr("smart_autosorter.core.crypto.Path", pathlib.PurePath)
 
     # 1. Windows with APPDATA set
     monkeypatch.setattr(os, "name", "nt")
@@ -701,7 +701,7 @@ def test_get_fallback_keys_dir_windows_and_posix(monkeypatch):
 
     # 2. Windows without APPDATA or POSIX with HOME set
     monkeypatch.setattr(os, "name", "posix")
-    monkeypatch.setattr("app.core.crypto.Path", pathlib.PurePath)
+    monkeypatch.setattr("smart_autosorter.core.crypto.Path", pathlib.PurePath)
     monkeypatch.setenv("HOME", "/fake/home")
     assert (
         get_fallback_keys_dir() == pathlib.PurePath("/fake/home") / ".sortify" / "keys"
@@ -934,21 +934,27 @@ def test_session_crypto_database_guard_checks(tmp_path, monkeypatch):
     monkeypatch.setattr(keyring, "get_password", lambda *args: None)
 
     # 1. sqlite3.DatabaseError in guard check
-    import app.core.crypto
+    import smart_autosorter.core.crypto
 
     def mock_connect_db_err(*args, **kwargs):
-        raise app.core.crypto.sqlite3.DatabaseError("file is not a database")
+        raise smart_autosorter.core.crypto.sqlite3.DatabaseError(
+            "file is not a database"
+        )
 
-    monkeypatch.setattr("app.core.crypto.sqlite3.connect", mock_connect_db_err)
+    monkeypatch.setattr(
+        "smart_autosorter.core.crypto.sqlite3.connect", mock_connect_db_err
+    )
 
     with pytest.raises(CryptoError, match="Database accessed but key file is missing."):
         crypto.get_cipher()
 
     # 2. sqlite3.Error in guard check (general error)
     def mock_connect_err(*args, **kwargs):
-        raise app.core.crypto.sqlite3.Error("Operational SQLite error")
+        raise smart_autosorter.core.crypto.sqlite3.Error("Operational SQLite error")
 
-    monkeypatch.setattr("app.core.crypto.sqlite3.connect", mock_connect_err)
+    monkeypatch.setattr(
+        "smart_autosorter.core.crypto.sqlite3.connect", mock_connect_err
+    )
 
     # Should proceed to generate key
     cipher = crypto.get_cipher()
@@ -1228,8 +1234,8 @@ def test_import_fallbacks():
     code_np = (
         "import sys\n"
         "sys.modules['numpy'] = None\n"
-        "import app.core.crypto\n"
-        "assert app.core.crypto.np is None\n"
+        "import smart_autosorter.core.crypto\n"
+        "assert smart_autosorter.core.crypto.np is None\n"
     )
     res_np = subprocess.run(
         [sys.executable, "-c", code_np],
@@ -1245,8 +1251,8 @@ def test_import_fallbacks():
         "import sqlite3 as stdlib_sqlite3\n"
         "import sys\n"
         "sys.modules['sqlcipher3'] = None\n"
-        "import app.core.crypto\n"
-        "assert app.core.crypto.sqlite3 is stdlib_sqlite3\n"
+        "import smart_autosorter.core.crypto\n"
+        "assert smart_autosorter.core.crypto.sqlite3 is stdlib_sqlite3\n"
     )
     res_stdlib = subprocess.run(
         [sys.executable, "-c", code_stdlib_fallback],
@@ -1264,8 +1270,8 @@ def test_import_fallbacks():
         "import sys\n"
         "sys.modules['sqlite3'] = None\n"
         "sys.modules['sqlcipher3'] = None\n"
-        "import app.core.crypto\n"
-        "assert app.core.crypto.sqlite3 is None\n"
+        "import smart_autosorter.core.crypto\n"
+        "assert smart_autosorter.core.crypto.sqlite3 is None\n"
     )
     res_sql = subprocess.run(
         [sys.executable, "-c", code_sql],
@@ -1282,8 +1288,8 @@ def test_key_rotation_with_single_quote_escaping(tmp_path):
     db_path = tmp_path / "test_rotate_quote.db"
     key_path = tmp_path / "test_rotate_quote.key"
 
-    from app.core.crypto import CryptoManager, SessionCrypto
-    from app.core.db_conn import clear_connection_cache, get_db_connection
+    from smart_autosorter.core.crypto import CryptoManager, SessionCrypto
+    from smart_autosorter.core.db_conn import clear_connection_cache, get_db_connection
 
     # Create initial database with standard key
     session_crypto = SessionCrypto(key_path, db_path)

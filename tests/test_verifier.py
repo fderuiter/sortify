@@ -1,6 +1,6 @@
 import os
 
-from app.core.verifier import VerificationEngine
+from smart_autosorter.core.verifier import VerificationEngine
 
 
 def test_get_moves_flattens_plan():
@@ -54,8 +54,8 @@ def test_get_moves_flattens_plan():
 
 
 def test_path_length_validation_and_simulation():
-    from app.core.path_utils import is_path_too_long
-    from app.core.verifier import VerificationEngine
+    from smart_autosorter.core.path_utils import is_path_too_long
+    from smart_autosorter.core.verifier import VerificationEngine
 
     # Test is_path_too_long helper platform-independently
     root_abs = os.path.abspath("/")
@@ -91,9 +91,9 @@ def test_check_ai_status_florence2_integrity_failure(tmp_path, monkeypatch):
 
     import pytest
 
-    from app.config import AppSettings
-    from app.core.shared_registry import SharedModelRegistry
-    from app.core.verifier import check_ai_status
+    from smart_autosorter.config import AppSettings
+    from smart_autosorter.core.shared_registry import SharedModelRegistry
+    from smart_autosorter.core.verifier import check_ai_status
 
     settings = AppSettings()
     settings.AI_ASSISTED_NAMING = True
@@ -110,7 +110,7 @@ def test_check_ai_status_florence2_integrity_failure(tmp_path, monkeypatch):
     (f2_dir / "config.json").write_bytes(b"tampered config")
 
     monkeypatch.setattr(
-        "app.core.offline_loader.OfflineModelLoader.resolve_model_path",
+        "smart_autosorter.core.offline_loader.OfflineModelLoader.resolve_model_path",
         lambda model_id: str(f2_dir) if model_id == "florence-2" else str(tmp_path),
     )
 
@@ -121,7 +121,7 @@ def test_check_ai_status_florence2_integrity_failure(tmp_path, monkeypatch):
 
     # Case 1: Non-sandboxed mode -> returns healthy=False with warning
     with (
-        patch("app.core.verifier.is_ml_available", return_value=True),
+        patch("smart_autosorter.core.verifier.is_ml_available", return_value=True),
         patch("os.path.exists", return_value=True),
         patch.object(registry, "verify_integrity", side_effect=mock_verify_integrity),
     ):
@@ -131,9 +131,9 @@ def test_check_ai_status_florence2_integrity_failure(tmp_path, monkeypatch):
 
     # Case 2: Sandboxed mode -> raises ValueError
     with (
-        patch("app.core.verifier.is_ml_available", return_value=True),
+        patch("smart_autosorter.core.verifier.is_ml_available", return_value=True),
         patch("os.path.exists", return_value=True),
-        patch("app.core.path_utils.is_packaged", return_value=True),
+        patch("smart_autosorter.core.path_utils.is_packaged", return_value=True),
         patch.object(registry, "verify_integrity", side_effect=mock_verify_integrity),
     ):
         with pytest.raises(
@@ -148,8 +148,8 @@ def test_check_ai_status_packaged_lite_build_marker(tmp_path, monkeypatch):
     import sys
     from unittest.mock import patch
 
-    from app.config import AppSettings
-    from app.core.verifier import check_ai_status
+    from smart_autosorter.config import AppSettings
+    from smart_autosorter.core.verifier import check_ai_status
 
     settings = AppSettings()
     settings.AI_CONSENT_GRANTED = True
@@ -162,8 +162,8 @@ def test_check_ai_status_packaged_lite_build_marker(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
 
     with (
-        patch("app.core.verifier.is_ml_available", return_value=False),
-        patch("app.core.path_utils.is_packaged", return_value=True),
+        patch("smart_autosorter.core.verifier.is_ml_available", return_value=False),
+        patch("smart_autosorter.core.path_utils.is_packaged", return_value=True),
     ):
         is_healthy, warn_msg = check_ai_status(settings)
         assert is_healthy is False
@@ -180,9 +180,9 @@ def test_check_ai_status_ignores_easyocr_weights_in_working_folder(
     """
     from unittest.mock import patch
 
-    from app.config import AppSettings
-    from app.core.shared_registry import SharedModelRegistry
-    from app.core.verifier import check_ai_status
+    from smart_autosorter.config import AppSettings
+    from smart_autosorter.core.shared_registry import SharedModelRegistry
+    from smart_autosorter.core.verifier import check_ai_status
 
     cwd = tmp_path / "Downloads"
     planted = cwd / "offline_bundle" / "easyocr"
@@ -194,7 +194,8 @@ def test_check_ai_status_ignores_easyocr_weights_in_working_folder(
     install_dir = tmp_path / "install"
     install_dir.mkdir()
     monkeypatch.setattr(
-        "app.core.path_utils.get_base_path", lambda *_a, **_k: str(install_dir)
+        "smart_autosorter.core.path_utils.get_base_path",
+        lambda *_a, **_k: str(install_dir),
     )
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv("EASYOCR_MODULE_PATH", raising=False)
@@ -204,7 +205,7 @@ def test_check_ai_status_ignores_easyocr_weights_in_working_folder(
     settings.AI_ASSISTED_NAMING = False
     settings.AI_CONSENT_GRANTED = True
 
-    with patch("app.core.verifier.is_ml_available", return_value=True):
+    with patch("smart_autosorter.core.verifier.is_ml_available", return_value=True):
         is_healthy, warn_msg = check_ai_status(settings)
 
     assert is_healthy is False

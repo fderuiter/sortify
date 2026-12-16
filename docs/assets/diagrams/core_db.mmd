@@ -6,7 +6,7 @@ flowchart TD
     query -->|Cache Check| cache
     cache -->|Cache Miss| pool
     pool -->|Read / Write| storage
-    click query "docs/api_reference.md#appcoredb" "DB Transaction Request"
-    click cache "docs/api_reference.md#appcorecache" "Query Cache"
-    click pool "docs/api_reference.md#appcoredb_conn" "Connection Pool"
+    click query "docs/api_reference.md#smart_autosortercoredb" "DB Transaction Request"
+    click cache "docs/api_reference.md#smart_autosortercorecache" "Query Cache"
+    click pool "docs/api_reference.md#smart_autosortercoredb_conn" "Connection Pool"
     click storage tooltip "Encrypted Storage"

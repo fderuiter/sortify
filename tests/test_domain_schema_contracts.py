@@ -6,7 +6,7 @@ import time
 import pytest
 from pydantic import ValidationError
 
-from app.core.domain_contracts import (
+from smart_autosorter.core.domain_contracts import (
     CorpusExampleModel,
     CorpusPreFetchBatchModel,
     DictCompatMixin,
@@ -16,8 +16,8 @@ from app.core.domain_contracts import (
     validate_jev_classification_result,
     validate_quarantine_record,
 )
-from app.core.exceptions import SchemaValidationError
-from app.core.jev_classifier import JevClassificationResult
+from smart_autosorter.core.exceptions import SchemaValidationError
+from smart_autosorter.core.jev_classifier import JevClassificationResult
 
 
 def test_quarantine_record_model_validation():
@@ -144,7 +144,7 @@ def test_corpus_example_model_dict_compatibility():
 
 def test_ipc_payload_serialization_with_domain_models():
     """Verify EphemeralSessionCrypto and encrypt_ipc_payload serialize domain models without error."""
-    from app.core.crypto import (
+    from smart_autosorter.core.crypto import (
         EphemeralSessionCrypto,
         decrypt_ipc_payload,
         encrypt_ipc_payload,

@@ -14,22 +14,22 @@ from textual.app import ComposeResult
 from textual.containers import Vertical
 from textual.widgets import Button, DataTable, Label, Static
 
-from app.config import AppSettings
-from app.core.db import Database
-from app.core.db_conn import clear_connection_cache
-from app.core.db_worker import DBWorker
-from app.core.downloader import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_conn import clear_connection_cache
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.downloader import (
     _VERIFICATION_CACHE,
     _VERIFICATION_CACHE_LOCK,
     DownloadManager,
     _get_tracked_onnx_filenames,
 )
-from app.ui.layout import ModalActionBar, ModalBox, ResponsiveModalScreen
-from app.ui.modals.daemon import DaemonWatchManagerModal
-from app.ui.modals.models import ModelManagerModal
-from app.ui.modals.quarantine import QuarantineVaultModal
-from app.ui.modals.reports import ExtractionPreviewModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.ui.layout import ModalActionBar, ModalBox, ResponsiveModalScreen
+from smart_autosorter.ui.modals.daemon import DaemonWatchManagerModal
+from smart_autosorter.ui.modals.models import ModelManagerModal
+from smart_autosorter.ui.modals.quarantine import QuarantineVaultModal
+from smart_autosorter.ui.modals.reports import ExtractionPreviewModal
+from smart_autosorter.ui.tui import AutoSorterTUI
 from tests.test_extraction_preview import create_multi_page_pdf
 
 pytestmark = pytest.mark.xdist_group(name="tui_onboarding_models")
@@ -176,9 +176,9 @@ def test_model_manager_uses_cached_verification_and_gates_idle_polls(
     with _VERIFICATION_CACHE_LOCK:
         _VERIFICATION_CACHE.clear()
 
-    import app.core.downloader as dl_mod
-    import app.core.resilient_file_ops as rfo_mod
-    from app.core.shared_registry import SharedModelRegistry
+    import smart_autosorter.core.downloader as dl_mod
+    import smart_autosorter.core.resilient_file_ops as rfo_mod
+    from smart_autosorter.core.shared_registry import SharedModelRegistry
 
     orig_hash = rfo_mod.resilient_file_hash
     hash_calls: list[str] = []
@@ -243,9 +243,9 @@ def test_model_manager_background_hydration_and_thread_safe_delete(
     with _VERIFICATION_CACHE_LOCK:
         _VERIFICATION_CACHE.clear()
 
-    import app.core.downloader as dl_mod
-    from app.core.offline_loader import OfflineModelLoader
-    from app.core.shared_registry import SharedModelRegistry
+    import smart_autosorter.core.downloader as dl_mod
+    from smart_autosorter.core.offline_loader import OfflineModelLoader
+    from smart_autosorter.core.shared_registry import SharedModelRegistry
 
     monkeypatch.setattr(
         SharedModelRegistry,
@@ -372,7 +372,7 @@ def test_extraction_preview_async_loading_and_early_escape_dismissal(
     """ExtractionPreviewModal opens immediately with loading state and handles early Escape safely."""
     pdf_path = create_multi_page_pdf(tmp_path)
 
-    from app.core.extractor_strategies import PdfExtractor
+    from smart_autosorter.core.extractor_strategies import PdfExtractor
 
     orig_preview = PdfExtractor.preview_pdf_density
     started = threading.Event()
@@ -488,12 +488,12 @@ def test_daemon_watch_manager_mount_loading_and_lifecycle_busy_states(
 
         with (
             patch(
-                "app.core.ipc.read_pid_file",
+                "smart_autosorter.core.ipc.read_pid_file",
                 return_value={"pid": os.getpid(), "socket_path": "/fake/sock"},
             ),
-            patch("app.core.ipc.is_process_alive", return_value=True),
+            patch("smart_autosorter.core.ipc.is_process_alive", return_value=True),
             patch(
-                "app.core.ipc.DaemonIPCClient.send_command",
+                "smart_autosorter.core.ipc.DaemonIPCClient.send_command",
                 new_callable=AsyncMock,
                 side_effect=_fake_send,
             ),
@@ -611,7 +611,9 @@ def test_quarantine_vault_modal_batch_busy_lock_and_refresh_handoff(
     """Batch triage locks modal controls, ignores duplicate invocations, and hands off busy lock to refresh."""
     from textual.widgets import Select
 
-    from app.core.quarantine_interceptor import QuarantineInterceptorService
+    from smart_autosorter.core.quarantine_interceptor import (
+        QuarantineInterceptorService,
+    )
 
     db_path = tmp_path / "quarantine_batch_busy.db"
     worker = DBWorker()

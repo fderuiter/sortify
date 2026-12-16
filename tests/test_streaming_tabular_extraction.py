@@ -2,9 +2,9 @@ import openpyxl
 import pytest
 from pydantic import ValidationError
 
-from app.config import Settings
-from app.core.analyzer import IncrementalAnalyzer
-from app.core.extractor import extract_file_text
+from smart_autosorter.config import Settings
+from smart_autosorter.core.analyzer import IncrementalAnalyzer
+from smart_autosorter.core.extractor import extract_file_text
 
 
 def test_tabular_config_validation():
@@ -177,7 +177,7 @@ def test_downstream_topic_analysis_with_truncated_tabular_text(tmp_path):
     plan = analyzer.generate_sorting_plan(str(tmp_path))
 
     # Plan should successfully partition without raising any exception
-    from app.core.analyzer import SortingPlan
+    from smart_autosorter.core.analyzer import SortingPlan
 
     assert isinstance(plan, (SortingPlan, dict))
     assert len(analyzer.corpus) == 2

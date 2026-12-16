@@ -2,13 +2,13 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from app.core.extractor import extract_file_text
-from app.core.extractor_strategies import get_ocr_reader
+from smart_autosorter.core.extractor import extract_file_text
+from smart_autosorter.core.extractor_strategies import get_ocr_reader
 
 
 @pytest.fixture(autouse=True)
 def reset_ocr_reader():
-    from app.core.model_registry import SharedModelRegistry
+    from smart_autosorter.core.model_registry import SharedModelRegistry
 
     SharedModelRegistry.get_instance().unload_model("easyocr")
     yield
@@ -31,7 +31,8 @@ def test_extract_image_success(mocker):
         ([[0, 0], [10, 0], [10, 10], [0, 10]], "a screenshot of a dashboard", 0.99)
     ]
     mocker.patch(
-        "app.core.extractor_strategies.get_ocr_reader", return_value=mock_reader
+        "smart_autosorter.core.extractor_strategies.get_ocr_reader",
+        return_value=mock_reader,
     )
 
     text = extract_file_text("dashboard.png")
@@ -58,7 +59,9 @@ def test_extract_image_model_offline(mocker):
     mock_PIL.Image.open.return_value = mock_image
     mocker.patch.dict("sys.modules", {"PIL": mock_PIL})
 
-    mocker.patch("app.core.extractor_strategies.get_ocr_reader", return_value=None)
+    mocker.patch(
+        "smart_autosorter.core.extractor_strategies.get_ocr_reader", return_value=None
+    )
 
     text = extract_file_text("offline.jpeg")
     assert text == "[STATUS:ERROR: Vision Model Offline]"
@@ -68,7 +71,9 @@ def test_extract_pdf_visual_fallback(mocker):
 
     mocker.patch("builtins.open", mocker.mock_open())
 
-    mock_pdf = mocker.patch("app.core.extractor_strategies.pypdf.PdfReader")
+    mock_pdf = mocker.patch(
+        "smart_autosorter.core.extractor_strategies.pypdf.PdfReader"
+    )
     mock_instance = mock_pdf.return_value
     mock_page = MagicMock()
     mock_page.extract_text.return_value = ""  # No digital text
@@ -85,7 +90,8 @@ def test_extract_pdf_visual_fallback(mocker):
         ([[0, 0], [10, 0], [10, 10], [0, 10]], "scanned contract page", 0.99)
     ]
     mocker.patch(
-        "app.core.extractor_strategies.get_ocr_reader", return_value=mock_reader
+        "smart_autosorter.core.extractor_strategies.get_ocr_reader",
+        return_value=mock_reader,
     )
 
     mock_PIL = MagicMock()
@@ -101,7 +107,7 @@ def test_extract_pdf_visual_fallback(mocker):
 
 
 def test_get_ocr_reader(mocker):
-    from app.core.shared_registry import SharedModelRegistry
+    from smart_autosorter.core.shared_registry import SharedModelRegistry
 
     mocker.patch.object(SharedModelRegistry, "get_thread_limit", return_value=2)
 
@@ -137,13 +143,17 @@ def test_get_ocr_reader(mocker):
 
 def test_extract_pdf_native_no_fallback(mocker):
     mocker.patch("builtins.open", mocker.mock_open())
-    mock_pdf = mocker.patch("app.core.extractor_strategies.pypdf.PdfReader")
+    mock_pdf = mocker.patch(
+        "smart_autosorter.core.extractor_strategies.pypdf.PdfReader"
+    )
     mock_instance = mock_pdf.return_value
     mock_page = MagicMock()
     mock_page.extract_text.return_value = "This is some standard native PDF text"
     mock_instance.pages = [mock_page]
 
-    mock_get_ocr = mocker.patch("app.core.extractor_strategies.get_ocr_reader")
+    mock_get_ocr = mocker.patch(
+        "smart_autosorter.core.extractor_strategies.get_ocr_reader"
+    )
 
     text = extract_file_text("native.pdf")
     assert text == "This is some standard native PDF text"
@@ -160,7 +170,8 @@ def test_extract_image_skipped_due_to_dimensions(mocker):
     mock_reader = MagicMock()
     mock_reader.readtext.return_value = [("box", "Extracted text", 0.9)]
     mocker.patch(
-        "app.core.extractor_strategies.get_ocr_reader", return_value=mock_reader
+        "smart_autosorter.core.extractor_strategies.get_ocr_reader",
+        return_value=mock_reader,
     )
 
     text = extract_file_text("large_image.png")
@@ -186,7 +197,8 @@ def test_extract_image_downscaled(mocker):
         ([[0, 0], [10, 0], [10, 10], [0, 10]], "downscaled text", 0.99)
     ]
     mocker.patch(
-        "app.core.extractor_strategies.get_ocr_reader", return_value=mock_reader
+        "smart_autosorter.core.extractor_strategies.get_ocr_reader",
+        return_value=mock_reader,
     )
 
     text = extract_file_text("medium_image.png")
@@ -196,7 +208,7 @@ def test_extract_image_downscaled(mocker):
 
 
 def test_reset_ocr_reader_clears_shared_model_registry_cache():
-    from app.core.model_registry import SharedModelRegistry
+    from smart_autosorter.core.model_registry import SharedModelRegistry
 
     registry = SharedModelRegistry.get_instance()
     assert "easyocr" not in registry._models

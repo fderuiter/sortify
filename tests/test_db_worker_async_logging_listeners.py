@@ -5,7 +5,7 @@ import threading
 
 import pytest
 
-from app.core.db_worker import DBWorker
+from smart_autosorter.core.db_worker import DBWorker
 
 pytestmark = pytest.mark.real_db_worker
 

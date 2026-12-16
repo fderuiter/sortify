@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
-from app.core.db import Database, DBWorker, get_db_connection
+from smart_autosorter.core.db import Database, DBWorker, get_db_connection
 
 
 def _make_db(
@@ -143,7 +143,9 @@ def test_explain_query_plan_uses_primary_key_index_across_all_four_sites(
         )
         _flush(worker)
 
-        with patch("app.core.db.get_db_connection", side_effect=_wrapped_get_conn):
+        with patch(
+            "smart_autosorter.core.db.get_db_connection", side_effect=_wrapped_get_conn
+        ):
             for fp in ("exact.pdf", "sub/nested.pdf"):
                 db.set_user_verified_target_name(root, fp, "NameA.pdf")
                 assert db.get_user_verified_target_name(root, fp) == "NameA.pdf"
@@ -337,8 +339,8 @@ def test_forward_and_backslash_rows_and_target_clearing_semantics(
 
 def test_filepath_where_clause_normalizes_and_reexports() -> None:
     """Shared filepath_where_clause normalizes backslashes and is re-exported by db."""
-    from app.core.db import _filepath_where_clause
-    from app.core.db_conn import filepath_where_clause
+    from smart_autosorter.core.db import _filepath_where_clause
+    from smart_autosorter.core.db_conn import filepath_where_clause
 
     assert _filepath_where_clause is filepath_where_clause
     assert filepath_where_clause("plain.txt") == (
@@ -380,8 +382,11 @@ def test_explain_query_plan_indexed_across_db_history_and_mover_sites(
     import threading
     import zipfile
 
-    from app.core.history import HistoryManager, _move_aside_blocking_parents
-    from app.core.mover import _execute_special_policy_move
+    from smart_autosorter.core.history import (
+        HistoryManager,
+        _move_aside_blocking_parents,
+    )
+    from smart_autosorter.core.mover import _execute_special_policy_move
 
     db, worker = _make_db(tmp_path, "eqp_all_ten.sqlite")
     ws = tmp_path / "ws_all_ten"
@@ -436,8 +441,14 @@ def test_explain_query_plan_indexed_across_db_history_and_mover_sites(
             )
 
         with (
-            patch("app.core.db.get_db_connection", side_effect=_wrapped_get_conn),
-            patch("app.core.history.get_db_connection", side_effect=_wrapped_get_conn),
+            patch(
+                "smart_autosorter.core.db.get_db_connection",
+                side_effect=_wrapped_get_conn,
+            ),
+            patch(
+                "smart_autosorter.core.history.get_db_connection",
+                side_effect=_wrapped_get_conn,
+            ),
         ):
             # 1 & 2. db._drop_stale_destination_row_conn & db.update_document_path
             # (legacy backslash row + stale destination, plus unindexed file)
@@ -487,7 +498,7 @@ def test_explain_query_plan_indexed_across_db_history_and_mover_sites(
             )
 
             # 7. history pending_deletes fallback DELETE during rollback
-            from app.core.mover import overwrite_backup_dir
+            from smart_autosorter.core.mover import overwrite_backup_dir
 
             hm = HistoryManager(
                 db, cache_manager=None, db_path=str(tmp_path / "history_eqp.db")
@@ -655,7 +666,7 @@ def test_dual_slash_rows_update_without_unique_constraint_error(
     tmp_path: Path,
 ) -> None:
     """When both forward-slash and backslash rows exist, UPDATEs avoid UNIQUE violations."""
-    from app.core.history import _move_aside_blocking_parents
+    from smart_autosorter.core.history import _move_aside_blocking_parents
 
     db, worker = _make_db(tmp_path, "dual_rows.sqlite")
     ws = tmp_path / "ws_dual"

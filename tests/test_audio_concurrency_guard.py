@@ -8,10 +8,10 @@ from unittest.mock import MagicMock, patch
 import pytest
 from pydantic import ValidationError
 
-from app.config import AppSettings, Settings
-from app.core.extractor import extract_file_text
-from app.core.extractor_strategies import AudioExtractor
-from app.core.shared_registry import AudioConcurrencyGuard
+from smart_autosorter.config import AppSettings, Settings
+from smart_autosorter.core.extractor import extract_file_text
+from smart_autosorter.core.extractor_strategies import AudioExtractor
+from smart_autosorter.core.shared_registry import AudioConcurrencyGuard
 
 
 def _is_ci_or_parallel() -> bool:

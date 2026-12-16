@@ -8,13 +8,13 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-from app.config import AppSettings
-from app.core import extractor as extractor_mod
-from app.core import metadata as metadata_mod
-from app.core import model_registry as model_registry_mod
-from app.core import resilient_file_ops as rfo_mod
-from app.core.pipeline import SortPipeline
-from app.core.session import AppSession
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core import extractor as extractor_mod
+from smart_autosorter.core import metadata as metadata_mod
+from smart_autosorter.core import model_registry as model_registry_mod
+from smart_autosorter.core import resilient_file_ops as rfo_mod
+from smart_autosorter.core.pipeline import SortPipeline
+from smart_autosorter.core.session import AppSession
 
 
 def _write_docx_with_metadata(path: Path, body_xml: str, author: str) -> None:

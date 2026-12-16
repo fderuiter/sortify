@@ -2,8 +2,8 @@
 
 from unittest.mock import MagicMock
 
-from app.core.cache import CacheManager
-from app.core.db_conn import clear_connection_cache, get_db_connection
+from smart_autosorter.core.cache import CacheManager
+from smart_autosorter.core.db_conn import clear_connection_cache, get_db_connection
 
 
 def _columns(path):

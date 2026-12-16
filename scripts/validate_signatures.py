@@ -22,11 +22,11 @@ from scripts.snapshot_utils import (
 BASE_DIR = os.path.realpath(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SNAPSHOT_DIR = os.path.join(BASE_DIR, "tests", "snapshots", "api")
 
-MAIN_CLI_PATH = os.path.join(BASE_DIR, "app", "main.py")
+MAIN_CLI_PATH = os.path.join(BASE_DIR, "smart_autosorter", "main.py")
 SANDBOX_CLI_PATH = os.path.join(BASE_DIR, "sandbox_cli.py")
-CONFIG_PATH = os.path.join(BASE_DIR, "app", "config.py")
-UI_PROTOCOLS_PATH = os.path.join(BASE_DIR, "app", "ui", "protocols.py")
-PLUGINS_DIR = os.path.join(BASE_DIR, "app", "plugins")
+CONFIG_PATH = os.path.join(BASE_DIR, "smart_autosorter", "config.py")
+UI_PROTOCOLS_PATH = os.path.join(BASE_DIR, "smart_autosorter", "ui", "protocols.py")
+PLUGINS_DIR = os.path.join(BASE_DIR, "smart_autosorter", "plugins")
 
 
 def get_snapshot_root_dir():
@@ -357,11 +357,11 @@ def extract_cli(file_path):
 def _discover_cli_files(cli_dir=None) -> list[tuple[str, str, bool]]:
     """Return sorted (source_rel, source_abs, is_entrypoint) entries for CLI modules without parsing ASTs."""
     if cli_dir is None:
-        cli_dir = os.path.join(BASE_DIR, "app", "cli")
+        cli_dir = os.path.join(BASE_DIR, "smart_autosorter", "cli")
 
     entries: dict[str, tuple[str, bool]] = {}
     if os.path.exists(MAIN_CLI_PATH):
-        entries["app/main.py"] = (MAIN_CLI_PATH, True)
+        entries["smart_autosorter/main.py"] = (MAIN_CLI_PATH, True)
     if os.path.exists(SANDBOX_CLI_PATH):
         entries["sandbox_cli.py"] = (SANDBOX_CLI_PATH, True)
 
@@ -386,7 +386,7 @@ def _discover_cli_files(cli_dir=None) -> list[tuple[str, str, bool]]:
 
 
 def _extract_cli_module_payload(full_path: str) -> dict:
-    """Parse an app/cli/*.py module once to extract signatures and CLI calls."""
+    """Parse an smart_autosorter/cli/*.py module once to extract signatures and CLI calls."""
     try:
         with open(full_path, encoding="utf-8") as f:
             source = f.read()
@@ -421,7 +421,7 @@ def collect_cli_definitions(cli_dir=None):
 def _discover_core_files(core_dir=None) -> list[tuple[str, str]]:
     """Return sorted (source_rel, source_abs) entries for core modules without parsing ASTs."""
     if core_dir is None:
-        core_dir = os.path.join(BASE_DIR, "app", "core")
+        core_dir = os.path.join(BASE_DIR, "smart_autosorter", "core")
 
     entries: dict[str, str] = {}
     if os.path.exists(core_dir):
@@ -494,7 +494,7 @@ def collect_plugins_definitions(plugins_dir=None):
 
 
 def _extract_ui_protocols_payload(ui_protocols_path: str) -> dict:
-    """Parse app/ui/protocols.py once to extract module signatures and Protocol contracts."""
+    """Parse smart_autosorter/ui/protocols.py once to extract module signatures and Protocol contracts."""
     if not os.path.exists(ui_protocols_path):
         return {"classes": [], "functions": [], "protocols": {}}
     try:
@@ -530,7 +530,7 @@ def collect_config_definitions(config_path=None):
 
 
 def collect_ui_protocol_definitions(ui_protocols_path=None):
-    """Extract UI host protocol contract signatures from app/ui/protocols.py."""
+    """Extract UI host protocol contract signatures from smart_autosorter/ui/protocols.py."""
     return _collect_single_module_definitions(
         ui_protocols_path, UI_PROTOCOLS_PATH, _extract_ui_protocols_payload
     )
@@ -637,12 +637,12 @@ def collect_current_definitions(
 def source_path_to_snapshot_path(source_rel_path: str) -> str:
     """Map a relative source file path to its snapshot JSON file path under SNAPSHOT_DIR."""
     norm = source_rel_path.replace("\\", "/")
-    if norm == "app/main.py":
+    if norm == "smart_autosorter/main.py":
         rel_snap = "cli/main.json"
     elif norm == "sandbox_cli.py":
         rel_snap = "cli/sandbox_cli.json"
-    elif norm.startswith("app/"):
-        rel_snap = norm[len("app/") :].removesuffix(".py") + ".json"
+    elif norm.startswith("smart_autosorter/"):
+        rel_snap = norm[len("smart_autosorter/") :].removesuffix(".py") + ".json"
     else:
         rel_snap = norm.removesuffix(".py") + ".json"
 

@@ -3,9 +3,9 @@
 import pytest
 from textual.widgets import Button, DataTable, Input, Label, Select
 
-from app.config import AppSettings, Settings
-from app.ui.modals.command_palette import DEFAULT_COMMAND_CATALOG
-from app.ui.modals.rules import (
+from smart_autosorter.config import AppSettings, Settings
+from smart_autosorter.ui.modals.command_palette import DEFAULT_COMMAND_CATALOG
+from smart_autosorter.ui.modals.rules import (
     ActiveRuleManagerModal,
     DeleteRuleConfirmModal,
     ExportRulesModal,
@@ -13,8 +13,8 @@ from app.ui.modals.rules import (
     RuleImportModal,
     TemplateGalleryModal,
 )
-from app.ui.modals.settings import SettingsModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.ui.modals.settings import SettingsModal
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 
 def test_disabled_keyword_rules_schema_validation(tmp_path):
@@ -369,7 +369,7 @@ async def test_ctrl_r_shortcut_opens_rule_manager(tmp_path):
 
 def test_disabled_rules_excluded_from_sorting_metadata_pass(tmp_path):
     """Verify disabled keyword rules and disabled policies are excluded during sorting evaluation."""
-    from app.core.policy_engine import PolicyEngine
+    from smart_autosorter.core.policy_engine import PolicyEngine
 
     settings = Settings(
         KEYWORD_RULES={"active_kw": "ActiveFolder"},
@@ -446,7 +446,7 @@ async def test_active_rule_manager_renders_all_action_buttons(tmp_path):
 @pytest.mark.anyio
 async def test_active_rule_manager_import_rules_workflow(tmp_path):
     """Criterion 2: Completing an import workflow in RuleImportModal updates the rules table without closing the rule manager."""
-    from app.core.rule_importers import ImportResult
+    from smart_autosorter.core.rule_importers import ImportResult
 
     settings = AppSettings(filepath=str(tmp_path / "settings.json"))
     settings.KEYWORD_RULES = {"invoice": "Invoices"}
@@ -1079,7 +1079,7 @@ async def test_active_rule_manager_caches_rules_on_filter_and_reloads_on_mutatio
     """Modal loads once on open, zero times on filter/tab/test-file updates, and reloads on mutation or scope switch."""
     from types import SimpleNamespace
 
-    import app.core.policy_engine as pe
+    import smart_autosorter.core.policy_engine as pe
 
     scope_dir = tmp_path / "scoped_folder"
     scope_dir.mkdir()

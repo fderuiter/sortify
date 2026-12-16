@@ -12,22 +12,22 @@ from unittest import mock
 import pytest
 from textual.widgets import Button, DataTable, Input, RadioSet, Static
 
-from app.cli.quarantine_cli import handle_quarantine_command
-from app.config import AppSettings
-from app.core.db_conn import clear_connection_cache
-from app.core.domain_contracts import validate_quarantine_transition
-from app.core.pipeline import SortPipeline
-from app.core.quarantine_interceptor import (
+from smart_autosorter.cli.quarantine_cli import handle_quarantine_command
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.db_conn import clear_connection_cache
+from smart_autosorter.core.domain_contracts import validate_quarantine_transition
+from smart_autosorter.core.pipeline import SortPipeline
+from smart_autosorter.core.quarantine_interceptor import (
     QuarantineInterceptorService,
     _is_content_approved_for_release,
 )
-from app.core.resilient_file_ops import resilient_file_hash
-from app.core.services import acquire_services
-from app.ui.modals.quarantine import (
+from smart_autosorter.core.resilient_file_ops import resilient_file_hash
+from smart_autosorter.core.services import acquire_services
+from smart_autosorter.ui.modals.quarantine import (
     QuarantineDismissConfirmModal,
     QuarantineVaultModal,
 )
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 pytestmark = pytest.mark.xdist_group(name="tui_recovery_quarantine")
 

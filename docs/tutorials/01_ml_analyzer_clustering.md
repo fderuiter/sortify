@@ -27,12 +27,12 @@ import json
 import tempfile
 from pathlib import Path
 
-from app.core.analyzer import IncrementalAnalyzer
-from app.core.db import Database
-from app.core.db_conn import clear_connection_cache
+from smart_autosorter.core.analyzer import IncrementalAnalyzer
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_conn import clear_connection_cache
 
 # Core imports from Smart AutoSorter AI Pro
-from app.core.db_worker import DBWorker
+from smart_autosorter.core.db_worker import DBWorker
 ```
 
 ## 3. Sandboxing & Safe Database Initialization

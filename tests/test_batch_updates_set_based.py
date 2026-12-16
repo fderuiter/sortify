@@ -6,8 +6,8 @@ from unittest.mock import patch
 
 import pytest
 
-from app.core.db import Database, get_db_connection
-from app.core.db_worker import DBWorker
+from smart_autosorter.core.db import Database, get_db_connection
+from smart_autosorter.core.db_worker import DBWorker
 
 
 @pytest.fixture

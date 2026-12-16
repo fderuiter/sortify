@@ -6,12 +6,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 from textual.widgets import Select, Switch
 
-from app.config import AppSettings
-from app.core.analyzer import IncrementalAnalyzer
-from app.core.mover import execute_moves
-from app.ui.modals.settings import SettingsModal
-from app.ui.tui import AutoSorterTUI
-from app.ui.widgets.labeled_switch import LabeledSwitch
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.analyzer import IncrementalAnalyzer
+from smart_autosorter.core.mover import execute_moves
+from smart_autosorter.ui.modals.settings import SettingsModal
+from smart_autosorter.ui.tui import AutoSorterTUI
+from smart_autosorter.ui.widgets.labeled_switch import LabeledSwitch
 
 pytestmark = pytest.mark.xdist_group(name="tui_modals_rules")
 
@@ -270,14 +270,14 @@ def test_mover_respects_cleanup_switch_setting(tmp_path):
 
 def test_analyzer_respects_preserve_hierarchy_setting():
     """Verify IncrementalAnalyzer respects PRESERVE_HIERARCHY setting."""
-    from app.core.analyzer import clustering_registry
+    from smart_autosorter.core.analyzer import clustering_registry
 
     mock_db = MagicMock()
     mock_db.get_all_documents.return_value = [
         ("nested/sub/doc1.txt", "Financial statement for Q1.", "hash1", None),
     ]
 
-    with patch("app.core.semantic_embeddings.SemanticEmbeddingManager"):
+    with patch("smart_autosorter.core.semantic_embeddings.SemanticEmbeddingManager"):
         analyzer = IncrementalAnalyzer(
             max_folders=3,
             stop_words={"the", "and"},

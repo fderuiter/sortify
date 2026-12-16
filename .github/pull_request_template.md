@@ -5,7 +5,7 @@ Please provide a summary of the changes in this pull request.
 ## Auto-Merge Eligibility
 
 - [ ] Low-risk change (routine bugfix, docs, or maintenance)
-- [ ] No sensitive paths modified (`.github/`, `SECURITY.md`, `app/config.py`, `app/core/crypto.py`, `app/core/mover.py`, etc.)
+- [ ] No sensitive paths modified (`.github/`, `SECURITY.md`, `smart_autosorter/config.py`, `smart_autosorter/core/crypto.py`, `smart_autosorter/core/mover.py`, etc.)
 - [ ] No snapshots or API contract baselines modified
 - [ ] Tests added/updated as appropriate
 - [ ] Safe for automatic merge once required CI succeeds (add `automerge` label if production code)

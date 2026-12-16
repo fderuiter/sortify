@@ -4,8 +4,8 @@ from unittest import mock
 
 import pytest
 
-from app.config import get_app_dir
-from app.core.env_helper import (
+from smart_autosorter.config import get_app_dir
+from smart_autosorter.core.env_helper import (
     MACOS_SANDBOX_PROFILE,
     RestrictedPopen,
     check_linux_sandbox_support,
@@ -179,7 +179,9 @@ def test_check_windows_sandbox_support_success():
         with (
             mock.patch("subprocess.STARTUPINFO", create=True),
             mock.patch("subprocess.STARTF_USESHOWWINDOW", 1, create=True),
-            mock.patch("app.core.env_helper.RestrictedPopen") as mock_popen,
+            mock.patch(
+                "smart_autosorter.core.env_helper.RestrictedPopen"
+            ) as mock_popen,
         ):
             assert check_windows_sandbox_support() is True
         # The live probe ran a hidden restricted cmd.exe and waited for it.
@@ -201,7 +203,7 @@ def test_spawn_background_process_sandboxed_linux():
     cmd = ["ffmpeg", "-i", "input.mp3"]
     with (
         mock.patch("sys.platform", "linux"),
-        mock.patch("app.core.env_helper.SANDBOX_SUPPORTED", True),
+        mock.patch("smart_autosorter.core.env_helper.SANDBOX_SUPPORTED", True),
         mock.patch("shutil.which", return_value="/usr/bin/ffmpeg"),
         mock.patch("subprocess.Popen") as mock_popen,
     ):
@@ -224,7 +226,7 @@ def test_spawn_background_process_sandboxed_macos():
     cmd = ["ffmpeg", "-i", "input.mp3"]
     with (
         mock.patch("sys.platform", "darwin"),
-        mock.patch("app.core.env_helper.SANDBOX_SUPPORTED", True),
+        mock.patch("smart_autosorter.core.env_helper.SANDBOX_SUPPORTED", True),
         mock.patch("shutil.which", return_value="/usr/bin/ffmpeg"),
         mock.patch("subprocess.Popen") as mock_popen,
     ):
@@ -242,8 +244,10 @@ def test_spawn_background_process_sandboxed_windows():
     # Mock RestrictedPopen and Windows platform
     with (
         mock.patch("sys.platform", "win32"),
-        mock.patch("app.core.env_helper.SANDBOX_SUPPORTED", True),
-        mock.patch("app.core.env_helper.RestrictedPopen") as mock_restricted_popen,
+        mock.patch("smart_autosorter.core.env_helper.SANDBOX_SUPPORTED", True),
+        mock.patch(
+            "smart_autosorter.core.env_helper.RestrictedPopen"
+        ) as mock_restricted_popen,
     ):
         spawn_background_process(cmd, sandbox=True)
         mock_restricted_popen.assert_called_once_with(
@@ -254,7 +258,7 @@ def test_spawn_background_process_sandboxed_windows():
 def test_spawn_background_process_fail_closed():
     cmd = ["ffmpeg", "-i", "input.mp3"]
     with (
-        mock.patch("app.core.env_helper.SANDBOX_SUPPORTED", False),
+        mock.patch("smart_autosorter.core.env_helper.SANDBOX_SUPPORTED", False),
     ):
         with pytest.raises(PermissionError) as exc_info:
             spawn_background_process(cmd, sandbox=True)
@@ -267,7 +271,7 @@ def test_run_background_process_sandboxed_linux():
     cmd = ["ffmpeg", "-i", "input.mp3"]
     with (
         mock.patch("sys.platform", "linux"),
-        mock.patch("app.core.env_helper.SANDBOX_SUPPORTED", True),
+        mock.patch("smart_autosorter.core.env_helper.SANDBOX_SUPPORTED", True),
         mock.patch("shutil.which", return_value="/usr/bin/ffmpeg"),
         mock.patch("subprocess.run") as mock_run,
     ):
@@ -290,7 +294,7 @@ def test_run_background_process_sandboxed_macos():
     cmd = ["ffmpeg", "-i", "input.mp3"]
     with (
         mock.patch("sys.platform", "darwin"),
-        mock.patch("app.core.env_helper.SANDBOX_SUPPORTED", True),
+        mock.patch("smart_autosorter.core.env_helper.SANDBOX_SUPPORTED", True),
         mock.patch("shutil.which", return_value="/usr/bin/ffmpeg"),
         mock.patch("subprocess.run") as mock_run,
     ):
@@ -315,7 +319,7 @@ def test_run_background_process_sandboxed_windows():
 
     with (
         mock.patch("sys.platform", "win32"),
-        mock.patch("app.core.env_helper.SANDBOX_SUPPORTED", True),
+        mock.patch("smart_autosorter.core.env_helper.SANDBOX_SUPPORTED", True),
         mock.patch("subprocess.run", side_effect=mock_run_side_effect) as mock_run,
     ):
         run_background_process(cmd, sandbox=True)
@@ -326,7 +330,7 @@ def test_run_background_process_sandboxed_windows():
 def test_run_background_process_fail_closed():
     cmd = ["ffmpeg", "-i", "input.mp3"]
     with (
-        mock.patch("app.core.env_helper.SANDBOX_SUPPORTED", False),
+        mock.patch("smart_autosorter.core.env_helper.SANDBOX_SUPPORTED", False),
     ):
         with pytest.raises(PermissionError) as exc_info:
             run_background_process(cmd, sandbox=True)
@@ -342,8 +346,10 @@ def test_run_background_process_fail_closed():
 def test_background_process_fail_closed_before_env_cleanup(runner):
     cmd = ["ffmpeg", "-i", "input.mp3"]
     with (
-        mock.patch("app.core.env_helper.SANDBOX_SUPPORTED", False),
-        mock.patch("app.core.env_helper.get_cleaned_env") as mock_get_cleaned_env,
+        mock.patch("smart_autosorter.core.env_helper.SANDBOX_SUPPORTED", False),
+        mock.patch(
+            "smart_autosorter.core.env_helper.get_cleaned_env"
+        ) as mock_get_cleaned_env,
     ):
         with pytest.raises(PermissionError):
             runner(cmd, sandbox=True)
@@ -354,7 +360,7 @@ def test_spawn_background_process_sandboxed_linux_missing_binary():
     cmd = ["nonexistent-binary-xyz", "--version"]
     with (
         mock.patch("sys.platform", "linux"),
-        mock.patch("app.core.env_helper.SANDBOX_SUPPORTED", True),
+        mock.patch("smart_autosorter.core.env_helper.SANDBOX_SUPPORTED", True),
         mock.patch("shutil.which", return_value=None),
         mock.patch("subprocess.Popen") as mock_popen,
     ):
@@ -367,7 +373,7 @@ def test_run_background_process_sandboxed_linux_missing_binary():
     cmd = ["nonexistent-binary-xyz", "--version"]
     with (
         mock.patch("sys.platform", "linux"),
-        mock.patch("app.core.env_helper.SANDBOX_SUPPORTED", True),
+        mock.patch("smart_autosorter.core.env_helper.SANDBOX_SUPPORTED", True),
         mock.patch("shutil.which", return_value=None),
         mock.patch("subprocess.run") as mock_run,
     ):
@@ -381,9 +387,13 @@ def test_spawn_background_process_preserves_caller_startupinfo_windows():
     caller_startupinfo = mock.MagicMock(name="caller_startupinfo")
     with (
         mock.patch("sys.platform", "win32"),
-        mock.patch("app.core.env_helper.SANDBOX_SUPPORTED", True),
-        mock.patch("app.core.env_helper.get_subprocess_startupinfo") as mock_get_si,
-        mock.patch("app.core.env_helper.RestrictedPopen") as mock_restricted_popen,
+        mock.patch("smart_autosorter.core.env_helper.SANDBOX_SUPPORTED", True),
+        mock.patch(
+            "smart_autosorter.core.env_helper.get_subprocess_startupinfo"
+        ) as mock_get_si,
+        mock.patch(
+            "smart_autosorter.core.env_helper.RestrictedPopen"
+        ) as mock_restricted_popen,
     ):
         spawn_background_process(cmd, sandbox=True, startupinfo=caller_startupinfo)
         mock_get_si.assert_not_called()
@@ -397,8 +407,10 @@ def test_run_background_process_preserves_caller_startupinfo_windows():
     caller_startupinfo = mock.MagicMock(name="caller_startupinfo")
     with (
         mock.patch("sys.platform", "win32"),
-        mock.patch("app.core.env_helper.SANDBOX_SUPPORTED", True),
-        mock.patch("app.core.env_helper.get_subprocess_startupinfo") as mock_get_si,
+        mock.patch("smart_autosorter.core.env_helper.SANDBOX_SUPPORTED", True),
+        mock.patch(
+            "smart_autosorter.core.env_helper.get_subprocess_startupinfo"
+        ) as mock_get_si,
         mock.patch("subprocess.run") as mock_run,
     ):
         run_background_process(cmd, sandbox=True, startupinfo=caller_startupinfo)
@@ -413,7 +425,7 @@ def test_run_background_process_restores_popen_on_windows_error():
     original_popen = subprocess.Popen
     with (
         mock.patch("sys.platform", "win32"),
-        mock.patch("app.core.env_helper.SANDBOX_SUPPORTED", True),
+        mock.patch("smart_autosorter.core.env_helper.SANDBOX_SUPPORTED", True),
         mock.patch("subprocess.run", side_effect=RuntimeError("boom")),
     ):
         with pytest.raises(RuntimeError, match="boom"):
@@ -473,7 +485,7 @@ def test_restricted_popen_execute_child_logic():
         ),
     ):
         # Reload env_helper to define RestrictedPopen Windows class
-        from app.core import env_helper
+        from smart_autosorter.core import env_helper
 
         importlib.reload(env_helper)
 
@@ -531,7 +543,7 @@ def test_restricted_popen_execute_child_logic():
         proc._child_created = False
 
     # Clean up by reloading env_helper with standard platform
-    from app.core import env_helper
+    from smart_autosorter.core import env_helper
 
     importlib.reload(env_helper)
 
@@ -552,11 +564,11 @@ def test_check_windows_sandbox_support_live_probe_pipe_failure():
         mock.patch("subprocess.STARTUPINFO", create=True),
         mock.patch("subprocess.STARTF_USESHOWWINDOW", 1, create=True),
         mock.patch(
-            "app.core.env_helper.RestrictedPopen",
+            "smart_autosorter.core.env_helper.RestrictedPopen",
             side_effect=Exception("Pipe creation or duplication failure"),
         ) as mock_popen,
     ):
-        from app.core.env_helper import check_windows_sandbox_support
+        from smart_autosorter.core.env_helper import check_windows_sandbox_support
 
         assert check_windows_sandbox_support() is False
     mock_popen.assert_called_once()

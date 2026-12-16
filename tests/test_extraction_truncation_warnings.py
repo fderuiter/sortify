@@ -4,10 +4,14 @@ import logging
 
 import openpyxl
 
-from app.config import Settings
-from app.core.extractor import ExtractionResult, ExtractionStatus, extract_file_text
-from app.core.extractor_strategies import CsvExtractor, XlsxExtractor
-from app.ui.notifications import NotificationManager
+from smart_autosorter.config import Settings
+from smart_autosorter.core.extractor import (
+    ExtractionResult,
+    ExtractionStatus,
+    extract_file_text,
+)
+from smart_autosorter.core.extractor_strategies import CsvExtractor, XlsxExtractor
+from smart_autosorter.ui.notifications import NotificationManager
 
 
 def test_extraction_result_truncation_metadata_defaults():
@@ -303,7 +307,7 @@ def test_xlsx_openpyxl_resets_row_count_per_sheet_and_snippet_skips_empty_rows(
     tmp_path,
 ):
     """Verify openpyxl resets row_count per sheet while _extract_xlsx_snippet skips empty rows."""
-    from app.core.jev_classifier import _extract_xlsx_snippet
+    from smart_autosorter.core.jev_classifier import _extract_xlsx_snippet
 
     xlsx_file = tmp_path / "per_sheet_rows.xlsx"
     wb = openpyxl.Workbook()
@@ -372,8 +376,8 @@ def test_odt_prescan_rejects_non_xml_zip_bomb_before_xml_streams(tmp_path):
 
     import pytest
 
-    from app.core.exceptions import ArchiveSafetyError
-    from app.core.extractor_strategies import OdtExtractor
+    from smart_autosorter.core.exceptions import ArchiveSafetyError
+    from smart_autosorter.core.extractor_strategies import OdtExtractor
 
     odt_path = tmp_path / "non_xml_bomb.odt"
     with zipfile.ZipFile(odt_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -391,10 +395,12 @@ def test_load_app_settings_preserves_debug_and_warning_log_levels(
     tmp_path, mocker, caplog
 ):
     """Verify _load_app_settings logs at DEBUG for strategies and WARNING for build_corpus_generator."""
-    from app.core.extractor import build_corpus_generator
-    from app.core.extractor_strategies import _resolve_text_budgets
+    from smart_autosorter.core.extractor import build_corpus_generator
+    from smart_autosorter.core.extractor_strategies import _resolve_text_budgets
 
-    mocker.patch("app.config.AppSettings", side_effect=RuntimeError("boom"))
+    mocker.patch(
+        "smart_autosorter.config.AppSettings", side_effect=RuntimeError("boom")
+    )
 
     with caplog.at_level(logging.DEBUG):
         rows, chars = _resolve_text_budgets(None)
@@ -423,7 +429,7 @@ def test_load_app_settings_preserves_debug_and_warning_log_levels(
     assert len(chunks) == 1
     assert any(
         rec.levelno == logging.WARNING
-        and rec.name == "app.core.extractor"
+        and rec.name == "smart_autosorter.core.extractor"
         and "Could not load AppSettings; extracting without settings" in rec.message
         for rec in caplog.records
     )

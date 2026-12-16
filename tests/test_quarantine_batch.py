@@ -9,14 +9,14 @@ import tempfile
 
 import pytest
 
-from app.cli.quarantine_cli import handle_quarantine_command
-from app.config import AppSettings
-from app.core.db import Database
-from app.core.db_conn import clear_connection_cache
-from app.core.db_worker import DBWorker
-from app.core.quarantine_interceptor import QuarantineInterceptorService
-from app.ui.modals.quarantine import QuarantineVaultModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.cli.quarantine_cli import handle_quarantine_command
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_conn import clear_connection_cache
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.quarantine_interceptor import QuarantineInterceptorService
+from smart_autosorter.ui.modals.quarantine import QuarantineVaultModal
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 
 @pytest.fixture
@@ -363,7 +363,7 @@ def test_quarantine_batch_chunked_commits_prefetch_and_scanfilter_caching(
     test_db_and_dir, monkeypatch
 ):
     """200-item batches use bounded 50-item commits, bulk prefetch, and 1 ScanFilter per base_dir."""
-    from app.core.scanner import ScanFilter
+    from smart_autosorter.core.scanner import ScanFilter
 
     db, tmp_dir = test_db_and_dir
     service = QuarantineInterceptorService(db=db)

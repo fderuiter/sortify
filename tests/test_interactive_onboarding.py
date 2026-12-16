@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
-from app.core.native_dialog import NativeDialogError
+from smart_autosorter.core.native_dialog import NativeDialogError
 from tests.cli_harness import run_interactive_cli
 from tests.test_cli_subcommands import create_sample_corpus
 
@@ -80,7 +80,9 @@ def test_select_native_directory_invoked():
     with tempfile.TemporaryDirectory() as target_dir:
         create_sample_corpus(target_dir)
 
-        with patch("app.core.native_dialog.select_native_directory") as mock_native:
+        with patch(
+            "smart_autosorter.core.native_dialog.select_native_directory"
+        ) as mock_native:
             mock_native.return_value = target_dir
             code, stdout, stderr = run_interactive_cli(["sort", "--json"], inputs=["4"])
             assert code == 0, f"Expected exit code 0, got {code}. Stderr: {stderr}"
@@ -176,7 +178,9 @@ def test_no_color_flag_omits_ansi_sequences():
 @pytest.mark.xdist_group(name="interactive_onboarding")
 def test_native_dialog_cancellation_re_prompts():
     """Verify native dialog returning None displays cancellation notice and allows another choice."""
-    with patch("app.core.native_dialog.select_native_directory", return_value=None):
+    with patch(
+        "smart_autosorter.core.native_dialog.select_native_directory", return_value=None
+    ):
         code, stdout, stderr = run_interactive_cli(["sort"], inputs=["4", "q"])
         assert code == 1
         assert "Directory selection cancelled." in stderr
@@ -186,7 +190,7 @@ def test_native_dialog_cancellation_re_prompts():
 def test_native_dialog_error_handled_gracefully():
     """Verify NativeDialogError displays warning and remains in prompt loop."""
     with patch(
-        "app.core.native_dialog.select_native_directory",
+        "smart_autosorter.core.native_dialog.select_native_directory",
         side_effect=NativeDialogError("Zenity not installed"),
     ):
         code, stdout, stderr = run_interactive_cli(["sort"], inputs=["4", "q"])

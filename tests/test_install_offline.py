@@ -383,7 +383,7 @@ def test_hydrate_offline_model_bundle_delegates_to_venv_python_on_import_error(
 
     with (
         patch(
-            "app.core.downloader.get_user_model_dir",
+            "smart_autosorter.core.downloader.get_user_model_dir",
             side_effect=ModuleNotFoundError("No module named 'pydantic'"),
         ),
         patch("scripts.install_offline.subprocess.run") as mock_run,

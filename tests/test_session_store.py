@@ -5,17 +5,17 @@ from pathlib import Path
 
 import pytest
 
-from app.config import AppSettings
-from app.core.db_conn import get_db_connection
-from app.core.history import open_session_history
-from app.core.pipeline import SortPipeline
-from app.core.session import AppSession
-from app.core.session_catalog import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.db_conn import get_db_connection
+from smart_autosorter.core.history import open_session_history
+from smart_autosorter.core.pipeline import SortPipeline
+from smart_autosorter.core.session import AppSession
+from smart_autosorter.core.session_catalog import (
     find_abandoned_sessions,
     list_sessions,
     mark_session_abandoned,
 )
-from app.core.store import Store, open_store
+from smart_autosorter.core.store import Store, open_store
 
 
 @pytest.fixture

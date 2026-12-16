@@ -4,14 +4,14 @@ import logging
 
 import pytest
 
-from app.core.cache import CacheManager
-from app.core.db import Database
-from app.core.db_conn import clear_connection_cache, get_db_connection
-from app.core.db_worker import DBWorker
-from app.core.history import HistoryManager
-from app.core.migrations import StoreTooNewError, schema_version
-from app.core.path_utils import resolve_db_crypto
-from app.core.store import STORE_FILENAME, STORE_MIGRATIONS, open_store
+from smart_autosorter.core.cache import CacheManager
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_conn import clear_connection_cache, get_db_connection
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.history import HistoryManager
+from smart_autosorter.core.migrations import StoreTooNewError, schema_version
+from smart_autosorter.core.path_utils import resolve_db_crypto
+from smart_autosorter.core.store import STORE_FILENAME, STORE_MIGRATIONS, open_store
 
 
 @pytest.fixture
@@ -282,7 +282,7 @@ def test_reencryption_failure_preserves_metadata_and_quarantines(
 def test_repeated_open_store_skips_legacy_imports_queries(
     tmp_path, worker, base_dir, monkeypatch
 ):
-    from app.core import store as store_mod
+    from smart_autosorter.core import store as store_mod
 
     sessions = tmp_path / "sessions"
     _legacy_session(sessions / "s1", worker, base_dir, "invoice 1")
@@ -378,7 +378,7 @@ def test_failed_legacy_import_is_not_cached_and_retries_on_next_open(
 def test_direct_import_legacy_sessions_bypasses_open_store_cache(
     tmp_path, worker, base_dir
 ):
-    from app.core.store import import_legacy_sessions
+    from smart_autosorter.core.store import import_legacy_sessions
 
     sessions = tmp_path / "sessions"
     existing = sessions / "existing"

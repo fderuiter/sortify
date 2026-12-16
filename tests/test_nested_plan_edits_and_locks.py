@@ -10,21 +10,21 @@ from typing import Any
 import pytest
 from textual.widgets import Input, Static, Tree
 
-from app.config import AppSettings
-from app.core.db import MAIN_DB_MIGRATIONS
-from app.core.migrations import migrate, table_columns
-from app.core.mover import AsyncMoveEngine
-from app.core.path_utils import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.db import MAIN_DB_MIGRATIONS
+from smart_autosorter.core.migrations import migrate, table_columns
+from smart_autosorter.core.mover import AsyncMoveEngine
+from smart_autosorter.core.path_utils import (
     collect_empty_plan_folders,
     collect_plan_folder_paths,
     prune_empty_plan_ancestors,
     resolve_plan_folder_dict,
 )
-from app.core.session import AppSession
-from app.core.store import STORE_MIGRATIONS
-from app.core.verifier import VerificationEngine
-from app.ui.modals.edit import NewFolderModal, ReassignModal, RenameModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.core.session import AppSession
+from smart_autosorter.core.store import STORE_MIGRATIONS
+from smart_autosorter.core.verifier import VerificationEngine
+from smart_autosorter.ui.modals.edit import NewFolderModal, ReassignModal, RenameModal
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 pytestmark = pytest.mark.cross_platform
 

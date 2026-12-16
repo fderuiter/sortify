@@ -16,8 +16,8 @@ paths = [
     '''(?:^|/)(?:build|dist|site|offline_bundle/wheels)/''',
     '''(?:^|/)[^/]+\.egg-info/''',
     '''(?:^|/)offline_bundle\.zip$''',
-    '''(?:^|/)app/core/hf_manifest\.json$''',
-    '''(?:^|/)app/core/hashes_registry\.py$''',
+    '''(?:^|/)smart_autosorter/core/hf_manifest\.json$''',
+    '''(?:^|/)smart_autosorter/core/hashes_registry\.py$''',
     '''(?:^|/)tests/test_secret_sanitization\.py$''',
     '''(?:^|/)tests/test_extraction_pii_scrubbing\.py$''',
     '''(?:^|/)tests/test_secret_path_sanitization\.py$''',
@@ -147,10 +147,10 @@ id = "generic-api-key"
     ]
 
     [[rules.allowlists]]
-    description = "Document filename identifiers assigned to key/node_key/file_key/dest_key/item_key/scoped_key/row_key in app, scripts, and tests"
+    description = "Document filename identifiers assigned to key/node_key/file_key/dest_key/item_key/scoped_key/row_key in smart_autosorter, scripts, and tests"
     condition = "AND"
     paths = [
-        '''(?:^|/)(?:app|tests|scripts)/.*\.py$''',
+        '''(?:^|/)(?:smart_autosorter|tests|scripts)/.*\.py$''',
         '''^sandbox_cli\.py$''',
     ]
     regexTarget = "match"

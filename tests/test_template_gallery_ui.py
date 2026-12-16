@@ -6,10 +6,15 @@ from unittest.mock import patch
 import pytest
 from textual.widgets import Button, Checkbox
 
-from app.config import AppSettings
-from app.core.rule_templates import apply_starter_templates
-from app.ui.modals.wizard import PRIVACY_GUARANTEE_ANNOUNCEMENT
-from app.ui.tui import AutoSorterTUI, SettingsModal, TemplateGalleryModal, WizardModal
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.rule_templates import apply_starter_templates
+from smart_autosorter.ui.modals.wizard import PRIVACY_GUARANTEE_ANNOUNCEMENT
+from smart_autosorter.ui.tui import (
+    AutoSorterTUI,
+    SettingsModal,
+    TemplateGalleryModal,
+    WizardModal,
+)
 
 pytestmark = pytest.mark.xdist_group(name="tui_modals_rules")
 
@@ -29,7 +34,7 @@ def test_wizard_modal_starter_templates_applied(tmp_path):
     """Verify clean wizard onboarding leaves starter packs unchecked, and checking packs populates settings."""
     from textual.widgets import Checkbox
 
-    from app.core.rule_templates import BUILTIN_STARTER_TEMPLATES
+    from smart_autosorter.core.rule_templates import BUILTIN_STARTER_TEMPLATES
 
     async def _test():
         settings = AppSettings(filepath=str(tmp_path / "settings.json"))

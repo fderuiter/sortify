@@ -8,8 +8,8 @@ flowchart TD
     ipc -->|RPC Calls| session
     watchdog -->|FS Events| session
     session -->|Termination Signal| stop
-    click start "docs/api_reference.md#appcoredaemon" "Daemon Initializer"
-    click ipc "docs/api_reference.md#appcoreipc" "IPC Server"
+    click start "docs/api_reference.md#smart_autosortercoredaemon" "Daemon Initializer"
+    click ipc "docs/api_reference.md#smart_autosortercoreipc" "IPC Server"
     click watchdog tooltip "Watchdog Observer"
-    click session "docs/api_reference.md#appcoresession" "Session Instance"
+    click session "docs/api_reference.md#smart_autosortercoresession" "Session Instance"
     click stop tooltip "Shutdown Handler"

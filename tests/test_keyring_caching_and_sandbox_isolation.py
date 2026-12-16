@@ -19,13 +19,17 @@ import keyring
 import pytest
 
 import sandbox_cli
-from app.core.crypto import CryptoManager, SessionCrypto, get_fallback_keys_dir
-from app.core.db_conn import clear_connection_cache, get_db_connection
-from app.core.ledger import KeyAuditLedger
-from app.core.model_registry import SharedModelRegistry
-from app.core.path_utils import resolve_db_crypto
-from app.core.sample_corpus import generate_sample_corpus
-from app.core.text_utils import contains_secrets, sanitize_secret_patterns
+from smart_autosorter.core.crypto import (
+    CryptoManager,
+    SessionCrypto,
+    get_fallback_keys_dir,
+)
+from smart_autosorter.core.db_conn import clear_connection_cache, get_db_connection
+from smart_autosorter.core.ledger import KeyAuditLedger
+from smart_autosorter.core.model_registry import SharedModelRegistry
+from smart_autosorter.core.path_utils import resolve_db_crypto
+from smart_autosorter.core.sample_corpus import generate_sample_corpus
+from smart_autosorter.core.text_utils import contains_secrets, sanitize_secret_patterns
 
 pytestmark = pytest.mark.cross_platform
 
@@ -49,7 +53,9 @@ def test_session_crypto_cached_across_threads_and_single_audit_event(
     db_path = tmp_path / "shared_session.db"
     ledger_path = str(tmp_path / "audit_ledger.db")
 
-    with patch("app.core.ledger.get_default_ledger_path", return_value=ledger_path):
+    with patch(
+        "smart_autosorter.core.ledger.get_default_ledger_path", return_value=ledger_path
+    ):
 
         def _worker_open(_idx: int) -> tuple[int, str]:
             crypto = resolve_db_crypto(db_path)
@@ -176,7 +182,7 @@ def test_headless_commands_probe_unavailable_keyring_at_most_once(
         try:
             if mode == "demo":
                 sys.argv = ["smart-autosorter", "--demo"]
-                from app.main import main
+                from smart_autosorter.main import main
                 main()
             elif mode == "sort":
                 sys.argv = [
@@ -187,7 +193,7 @@ def test_headless_commands_probe_unavailable_keyring_at_most_once(
                     "--non-interactive",
                     "--decline-ai-consent",
                 ]
-                from app.main import main
+                from smart_autosorter.main import main
                 main()
             elif mode == "scan":
                 sys.argv = [
@@ -197,7 +203,7 @@ def test_headless_commands_probe_unavailable_keyring_at_most_once(
                     "--non-interactive",
                     "--decline-ai-consent",
                 ]
-                from app.main import main
+                from smart_autosorter.main import main
                 main()
             elif mode == "sandbox_analyze":
                 import sandbox_cli
@@ -292,7 +298,7 @@ def test_simulated_25s_dbus_timeout_bounded_to_2s_in_demo(tmp_path: Path) -> Non
         exit_code = 0
         try:
             sys.argv = ["smart-autosorter", "--demo"]
-            from app.main import main
+            from smart_autosorter.main import main
             main()
         except SystemExit as exc:
             exit_code = 0 if exc.code is None else int(exc.code)
@@ -443,7 +449,7 @@ def test_startup_logging_buffers_warnings_and_preserves_db_key_identifiers(
 
     from types import SimpleNamespace
 
-    from app.main import _configure_settings_and_logging
+    from smart_autosorter.main import _configure_settings_and_logging
 
     tracked: list[logging.Handler] = []
     args = SimpleNamespace(
@@ -525,7 +531,7 @@ def test_in_process_main_closes_log_file_handler_on_exit(
     monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
     monkeypatch.setenv("SORTIFY_KEYS_DIR", str(keys_dir))
 
-    from app.main import main
+    from smart_autosorter.main import main
 
     with (
         patch("sys.argv", ["smart-autosorter", "config", "--show", "--quiet"]),
@@ -569,7 +575,7 @@ def test_in_process_bounded_keyring_timeout_delete_and_selective_cache_clear(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Verify bounded keyring timeout, delete_password probe handling, and selective cache eviction."""
-    from app.core import crypto as crypto_mod
+    from smart_autosorter.core import crypto as crypto_mod
 
     monkeypatch.setenv("SORTIFY_KEYS_DIR", str(tmp_path / "keys"))
     monkeypatch.setattr(crypto_mod, "_KEYRING_PROBE_TIMEOUT_SECONDS", 0.05)
@@ -635,17 +641,17 @@ def test_in_process_bounded_keyring_timeout_delete_and_selective_cache_clear(
     ["keyring.backends.fail.Keyring", "keyring.backends.null.Keyring"],
 )
 def test_cold_db_connection_skips_heavy_imports(tmp_path: Path, backend: str) -> None:
-    """Opening a database in a fresh subprocess must not eagerly import numpy, keyring, or app.config."""
+    """Opening a database in a fresh subprocess must not eagerly import numpy, keyring, or smart_autosorter.config."""
     db_path = tmp_path / "cold_open.db"
     runner = textwrap.dedent(
         f"""
         import sys
-        from app.core.db_conn import get_db_connection
+        from smart_autosorter.core.db_conn import get_db_connection
 
         conn = get_db_connection({str(db_path)!r})
         assert conn.execute("SELECT 1").fetchone()[0] == 1
 
-        forbidden = ("numpy", "keyring", "app.config", "pydantic", "pydantic_settings")
+        forbidden = ("numpy", "keyring", "smart_autosorter.config", "pydantic", "pydantic_settings")
         loaded = [mod for mod in forbidden if mod in sys.modules]
         assert not loaded, f"Unexpected eager imports during cold get_db_connection(): {{loaded}}"
         """
@@ -679,7 +685,7 @@ def test_lazy_crypto_attributes_and_sys_modules_keyring_precedence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Verify PEP 562 crypto attributes, VectorBuffer numpy handling, and sys.modules keyring precedence."""
-    from app.core import crypto as crypto_mod
+    from smart_autosorter.core import crypto as crypto_mod
 
     # 1. PEP 562 __getattr__ resolves keyring and np, and raises AttributeError for unknown names
     assert crypto_mod.keyring is keyring
@@ -702,13 +708,13 @@ def test_lazy_crypto_attributes_and_sys_modules_keyring_precedence(
     crypto_mod._reset_keyring_probe_cache()
     assert crypto_mod._keyring_get_password("AutoSorter", "acct") == "patched-secret"
 
-    # 4. get_app_dir is defined in app.core.path_utils and re-exported by app.config
-    import app.config
-    from app.core import path_utils
+    # 4. get_app_dir is defined in smart_autosorter.core.path_utils and re-exported by smart_autosorter.config
+    import smart_autosorter.config
+    from smart_autosorter.core import path_utils
 
     monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "custom_app"))
     assert path_utils.get_app_dir() == (tmp_path / "custom_app").resolve()
-    assert app.config._resolve_app_dir is path_utils._resolve_app_dir
+    assert smart_autosorter.config._resolve_app_dir is path_utils._resolve_app_dir
 
 
 @pytest.mark.skipif(
@@ -721,7 +727,7 @@ def test_cold_db_connection_skips_keyring_on_headless_linux(tmp_path: Path) -> N
     runner = textwrap.dedent(
         f"""
         import sys
-        from app.core.db_conn import get_db_connection
+        from smart_autosorter.core.db_conn import get_db_connection
 
         conn = get_db_connection({str(db_path)!r})
         assert conn.execute("SELECT 1").fetchone()[0] == 1
@@ -765,7 +771,7 @@ def test_headless_linux_get_keyring_loads_when_dbus_or_keyringrc_present(
     import types
     from typing import Any
 
-    from app.core import crypto as crypto_mod
+    from smart_autosorter.core import crypto as crypto_mod
 
     runtime_dir = tmp_path / "runtime"
     runtime_dir.mkdir()

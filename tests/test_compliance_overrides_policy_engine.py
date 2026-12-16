@@ -1,8 +1,8 @@
 import pytest
 
-from app.core.analyzer import IncrementalAnalyzer, SortingPlan
-from app.core.db import Database
-from app.core.policy_engine import PolicyEngine
+from smart_autosorter.core.analyzer import IncrementalAnalyzer, SortingPlan
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.policy_engine import PolicyEngine
 
 
 def test_policy_engine_standalone_evaluation():

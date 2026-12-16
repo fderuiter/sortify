@@ -5,13 +5,17 @@ import os
 import time
 from unittest.mock import patch
 
-from app.core.daemon import ContinuousWatchdogDaemon, DaemonState, FileChangeEvent
-from app.core.mover import _collect_move_items, execute_moves
+from smart_autosorter.core.daemon import (
+    ContinuousWatchdogDaemon,
+    DaemonState,
+    FileChangeEvent,
+)
+from smart_autosorter.core.mover import _collect_move_items, execute_moves
 
 
 def _executed_order(base_dir, plan, db, history_manager):
     """Run the real mover with one worker and return source names in move order."""
-    import app.core.resilient_file_ops as rfo
+    import smart_autosorter.core.resilient_file_ops as rfo
 
     real_move = rfo.resilient_move
     order = []

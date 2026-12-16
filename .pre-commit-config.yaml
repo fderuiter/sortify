@@ -68,14 +68,14 @@ repos:
         entry: uv run --no-sync python scripts/check_ruff_exception_ceilings.py
         language: system
         pass_filenames: false
-        files: '^(sandbox_cli\.py|(app|scripts|\.agents)/.*\.py|pyproject\.toml|uv\.lock)$'
+        files: '^(sandbox_cli\.py|(smart_autosorter|scripts|\.agents)/.*\.py|pyproject\.toml|uv\.lock)$'
       - id: ty-check
         name: Ty Type Check
         entry: uv run --no-sync python scripts/check_ty_warnings.py --from-pre-commit
         language: system
         pass_filenames: true
         require_serial: true
-        files: '^(sandbox_cli\.py|(app|scripts|tests|\.agents)/.*\.py|tests/ty_baseline\.json|pyproject\.toml|uv\.lock)$'
+        files: '^(sandbox_cli\.py|(smart_autosorter|scripts|tests|\.agents)/.*\.py|tests/ty_baseline\.json|pyproject\.toml|uv\.lock)$'
       - id: ty-check-deletions
         name: Ty Type Check (Staged Deletions)
         entry: uv run --no-sync python scripts/check_ty_warnings.py --from-pre-commit --deleted-only
@@ -93,13 +93,13 @@ repos:
         entry: uv run --no-sync python scripts/generate_docs.py --check --no-build --local-only
         language: system
         pass_filenames: false
-        files: '^(docs/.*|scripts/.*\.py|app/.*\.py|sandbox_cli\.py|app/config_schema\.json|network_rules\.json|pyproject\.toml|uv\.lock|mkdocs\.yml|[^/]+\.[mM][dD])$'
+        files: '^(docs/.*|scripts/.*\.py|smart_autosorter/.*\.py|sandbox_cli\.py|smart_autosorter/config_schema\.json|network_rules\.json|pyproject\.toml|uv\.lock|mkdocs\.yml|[^/]+\.[mM][dD])$'
       - id: validate-diagram-artifacts
         name: Validate Diagram Artifacts and Mermaid Compilation
         entry: uv run --no-sync python scripts/diagram_toolchain.py --verify
         language: system
         pass_filenames: false
-        files: '^(app/(core|ui|plugins)/.*\.py|app/main\.py|scripts/diagram_(schema|toolchain)\.py|docs/assets/diagrams/.*|docs/.*\.md)$'
+        files: '^(smart_autosorter/(core|ui|plugins)/.*\.py|smart_autosorter/main\.py|scripts/diagram_(schema|toolchain)\.py|docs/assets/diagrams/.*|docs/.*\.md)$'
       - id: validate-links
         name: Validate External Links
         entry: uv run --no-sync python scripts/validate_links.py --local-only
@@ -111,7 +111,7 @@ repos:
         entry: uv run --no-sync python scripts/validate_config.py --check
         language: system
         pass_filenames: false
-        files: '^(app/config\.py|app/config_schema\.json|pyproject\.toml|uv\.lock|scripts/validate_config.py)$'
+        files: '^(smart_autosorter/config\.py|smart_autosorter/config_schema\.json|pyproject\.toml|uv\.lock|scripts/validate_config.py)$'
       - id: validate-agent-prompts
         name: Validate Agent Prompts Manifest
         entry: uv run --no-sync python scripts/prompt_manifest.py verify --strict
@@ -135,20 +135,20 @@ repos:
         entry: uv run --no-sync python scripts/validate_signatures.py
         language: system
         pass_filenames: true
-        files: '^(app/(cli|core|plugins)/.*\.py|app/(main|config)\.py|app/ui/protocols\.py|sandbox_cli\.py|scripts/(validate_signatures|snapshot_utils)\.py|tests/snapshots/.*|tests/test_(visual_snapshots|svg_snapshot_harness)\.py|pyproject\.toml|uv\.lock)$'
+        files: '^(smart_autosorter/(cli|core|plugins)/.*\.py|smart_autosorter/(main|config)\.py|smart_autosorter/ui/protocols\.py|sandbox_cli\.py|scripts/(validate_signatures|snapshot_utils)\.py|tests/snapshots/.*|tests/test_(visual_snapshots|svg_snapshot_harness)\.py|pyproject\.toml|uv\.lock)$'
       - id: validate-architecture
         name: Validate Architectural Guardrails and System Utilities
         entry: uv run --no-sync python scripts/validate_architecture.py
         language: system
         pass_filenames: true
-        files: '^((app|scripts|tests)/.*\.py|docs/assets/diagrams/.*|pyproject\.toml|uv\.lock)$'
+        files: '^((smart_autosorter|scripts|tests)/.*\.py|docs/assets/diagrams/.*|pyproject\.toml|uv\.lock)$'
         exclude: '^tests/conftest\.py$'
       - id: deptry
         name: Check dependency declarations
         entry: uv run --no-sync python scripts/check_dependencies.py
         language: system
         pass_filenames: false
-        files: '^((app|scripts)/.*\.py|sandbox_cli\.py|pyproject\.toml|uv\.lock)$'
+        files: '^((smart_autosorter|scripts)/.*\.py|sandbox_cli\.py|pyproject\.toml|uv\.lock)$'
       - id: verify-offline-lockfile
         name: Verify Offline Manifest Matches Lockfile
         entry: uv run --no-project python scripts/prepare_offline.py --cpu --verify-lockfile
@@ -163,9 +163,9 @@ repos:
         files: '^(pyproject\.toml|uv\.lock|\.github/dependabot\.yml|scripts/validate_lockfile_contracts\.py)$'
       - id: audit-tui-catalog
         name: Audit TUI Component Catalog Accessibility
-        entry: uv run --no-sync python -m app.ui.catalog --audit-only
+        entry: uv run --no-sync python -m smart_autosorter.ui.catalog --audit-only
         language: system
         pass_filenames: false
-        files: '^(app/ui/.*\.(py|tcss)|app/plugins/.*/tui_views\.py)$'
+        files: '^(smart_autosorter/ui/.*\.(py|tcss)|smart_autosorter/plugins/.*/tui_views\.py)$'
 
 

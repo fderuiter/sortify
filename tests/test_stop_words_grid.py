@@ -1,4 +1,4 @@
-from app.config import AppSettings
+from smart_autosorter.config import AppSettings
 
 
 def test_settings_stop_words_setattr(tmp_path):

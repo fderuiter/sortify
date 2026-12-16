@@ -10,13 +10,13 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from app.core.db_conn import get_db_connection
-from app.core.db_worker import DBWorker
-from app.core.quarantine_interceptor import (
+from smart_autosorter.core.db_conn import get_db_connection
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.quarantine_interceptor import (
     QuarantineInterceptorService,
     _is_content_approved_for_release,
 )
-from app.core.store import open_store
+from smart_autosorter.core.store import open_store
 
 
 @pytest.fixture

@@ -4,9 +4,9 @@ import logging
 
 import pytest
 
-from app.core.cache import CacheManager
-from app.core.crypto import CryptoError, SessionCrypto
-from app.core.downloader import (
+from smart_autosorter.core.cache import CacheManager
+from smart_autosorter.core.crypto import CryptoError, SessionCrypto
+from smart_autosorter.core.downloader import (
     DiskSpaceError,
     DownloadCancelledError,
     DownloadError,
@@ -14,15 +14,18 @@ from app.core.downloader import (
     NetworkError,
     verify_temp_file_hash,
 )
-from app.core.exceptions import (
+from smart_autosorter.core.exceptions import (
     CacheError,
     DownloaderError,
     OfflineLoaderError,
     SemanticEmbeddingError,
     SortifyBaseError,
 )
-from app.core.offline_loader import ModelWeightsNotFoundError, OfflineModelLoadError
-from app.core.semantic_embeddings import ModelValidationError
+from smart_autosorter.core.offline_loader import (
+    ModelWeightsNotFoundError,
+    OfflineModelLoadError,
+)
+from smart_autosorter.core.semantic_embeddings import ModelValidationError
 
 
 def test_exception_hierarchy():

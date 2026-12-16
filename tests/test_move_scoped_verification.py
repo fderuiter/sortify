@@ -10,9 +10,13 @@ from pathlib import Path
 
 import pytest
 
-from app.core.link_manager import LinkManager
-from app.core.mover import _ScopedSubpathChecker, is_subpath_or_equal
-from app.core.verifier import VerificationEngine, VirtualFilesystemTracker, VirtualNode
+from smart_autosorter.core.link_manager import LinkManager
+from smart_autosorter.core.mover import _ScopedSubpathChecker, is_subpath_or_equal
+from smart_autosorter.core.verifier import (
+    VerificationEngine,
+    VirtualFilesystemTracker,
+    VirtualNode,
+)
 
 pytestmark = pytest.mark.cross_platform
 

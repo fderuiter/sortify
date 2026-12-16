@@ -2,10 +2,10 @@
 
 import pytest
 
-from app.core.analyzer import IncrementalAnalyzer, SortingPlan
-from app.core.analyzer_strategies import GenerativeNamingStrategy
-from app.core.db import Database, DBWorker
-from app.core.exceptions import (
+from smart_autosorter.core.analyzer import IncrementalAnalyzer, SortingPlan
+from smart_autosorter.core.analyzer_strategies import GenerativeNamingStrategy
+from smart_autosorter.core.db import Database, DBWorker
+from smart_autosorter.core.exceptions import (
     ArchiveCorruptionError,
     HashVerificationError,
     ModelWeightsNotFoundError,
@@ -13,10 +13,10 @@ from app.core.exceptions import (
     OfflineModelLoadError,
     SortifyBaseError,
 )
-from app.core.offline_loader import OfflineModelLoader
-from app.core.semantic_embeddings import SemanticEmbeddingManager
-from app.core.shared_registry import SharedModelRegistry
-from app.ui.notifications import NotificationManager
+from smart_autosorter.core.offline_loader import OfflineModelLoader
+from smart_autosorter.core.semantic_embeddings import SemanticEmbeddingManager
+from smart_autosorter.core.shared_registry import SharedModelRegistry
+from smart_autosorter.ui.notifications import NotificationManager
 
 
 @pytest.fixture
@@ -30,7 +30,7 @@ def db_worker():
 def db(tmp_path, db_worker):
     database = Database(tmp_path / "test.db", db_worker)
     yield database
-    from app.core.db_conn import clear_connection_cache
+    from smart_autosorter.core.db_conn import clear_connection_cache
 
     clear_connection_cache()
 
@@ -219,7 +219,7 @@ def test_missing_onnxruntime_records_install_ml_extra_and_marks_runtime_fallback
     from types import SimpleNamespace
     from unittest.mock import patch
 
-    from app.core.downloader import (
+    from smart_autosorter.core.downloader import (
         _VERIFICATION_CACHE,
         DownloadManager,
         get_ai_runtime_state,

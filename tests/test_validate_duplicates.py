@@ -11,7 +11,7 @@ from scripts.validate_architecture import (
 def test_visitor_catches_frozen():
     errors: list[str] = []
     tree = ast.parse("is_packaged = getattr(sys, 'frozen', False)")
-    ArchitectureASTVisitor("app/some_module.py", errors).visit(tree)
+    ArchitectureASTVisitor("smart_autosorter/some_module.py", errors).visit(tree)
     assert len(errors) == 1
     assert "Direct getattr(sys, 'frozen') usage found" in errors[0]
 
@@ -19,7 +19,7 @@ def test_visitor_catches_frozen():
 def test_visitor_catches_sys_frozen_attr():
     errors: list[str] = []
     tree = ast.parse("is_packaged = sys.frozen")
-    ArchitectureASTVisitor("app/some_module.py", errors).visit(tree)
+    ArchitectureASTVisitor("smart_autosorter/some_module.py", errors).visit(tree)
     assert len(errors) == 1
     assert "Direct 'sys.frozen' usage found" in errors[0]
 
@@ -27,7 +27,7 @@ def test_visitor_catches_sys_frozen_attr():
 def test_visitor_catches_meipass():
     errors: list[str] = []
     tree = ast.parse("p = sys._MEIPASS")
-    ArchitectureASTVisitor("app/some_module.py", errors).visit(tree)
+    ArchitectureASTVisitor("smart_autosorter/some_module.py", errors).visit(tree)
     assert len(errors) == 1
     assert "Direct 'sys._MEIPASS' usage found" in errors[0]
 
@@ -35,7 +35,7 @@ def test_visitor_catches_meipass():
 def test_visitor_catches_hasattr_meipass():
     errors: list[str] = []
     tree = ast.parse("is_pkg = hasattr(sys, '_MEIPASS')")
-    ArchitectureASTVisitor("app/some_module.py", errors).visit(tree)
+    ArchitectureASTVisitor("smart_autosorter/some_module.py", errors).visit(tree)
     assert len(errors) == 1
     assert "Direct hasattr(sys, '_MEIPASS') usage found" in errors[0]
 
@@ -43,7 +43,7 @@ def test_visitor_catches_hasattr_meipass():
 def test_visitor_catches_getattr_meipass():
     errors: list[str] = []
     tree = ast.parse("p = getattr(sys, '_MEIPASS', None)")
-    ArchitectureASTVisitor("app/some_module.py", errors).visit(tree)
+    ArchitectureASTVisitor("smart_autosorter/some_module.py", errors).visit(tree)
     assert len(errors) == 1
     assert "Direct getattr(sys, '_MEIPASS') usage found" in errors[0]
 
@@ -51,7 +51,7 @@ def test_visitor_catches_getattr_meipass():
 def test_visitor_catches_autosorter_sessions():
     errors: list[str] = []
     tree = ast.parse("path = '/tmp/autosorter_sessions/abc'")
-    ArchitectureASTVisitor("app/some_module.py", errors).visit(tree)
+    ArchitectureASTVisitor("smart_autosorter/some_module.py", errors).visit(tree)
     assert len(errors) == 1
     assert "Direct reference to 'autosorter_sessions' folder found" in errors[0]
 
@@ -59,7 +59,7 @@ def test_visitor_catches_autosorter_sessions():
 def test_visitor_catches_secret_key():
     errors: list[str] = []
     tree = ast.parse("key = parent / 'secret.key'")
-    ArchitectureASTVisitor("app/some_module.py", errors).visit(tree)
+    ArchitectureASTVisitor("smart_autosorter/some_module.py", errors).visit(tree)
     assert len(errors) == 1
     assert "Direct reference to 'secret.key' database key file found" in errors[0]
 
@@ -67,7 +67,7 @@ def test_visitor_catches_secret_key():
 def test_visitor_catches_hardcoded_illegal_chars():
     errors: list[str] = []
     tree = ast.parse("chars = '<>:\"|?*' ")
-    ArchitectureASTVisitor("app/some_module.py", errors).visit(tree)
+    ArchitectureASTVisitor("smart_autosorter/some_module.py", errors).visit(tree)
     assert len(errors) == 1
     assert "Hardcoded illegal character set or regex pattern" in errors[0]
 
@@ -80,7 +80,7 @@ path = '/tmp/autosorter_sessions/abc'
 key = parent / 'secret.key'
 chars = '<>:"|?*'
 """)
-    ArchitectureASTVisitor("app/core/path_utils.py", errors).visit(tree)
+    ArchitectureASTVisitor("smart_autosorter/core/path_utils.py", errors).visit(tree)
     assert len(errors) == 0
 
 
@@ -168,8 +168,8 @@ def test_duplication_visitor_catches_renamed_clones_and_skips_docstring_wrappers
     errors: list[str] = []
     function_hashes: dict[str, list[tuple[str, int, str]]] = {}
     for filepath, tree in (
-        ("app/core/mod_a.py", mod_a),
-        ("app/core/mod_b.py", mod_b),
+        ("smart_autosorter/core/mod_a.py", mod_a),
+        ("smart_autosorter/core/mod_b.py", mod_b),
     ):
         ArchitectureASTVisitor(filepath, errors, function_hashes=function_hashes).visit(
             tree
@@ -188,7 +188,7 @@ def test_architecture_visitor_canonical_registry():
     # Test re-definition outside home module raises error
     for func_name in CANONICAL_UTILITY_REGISTRY:
         bad_visitor = ArchitectureASTVisitor(
-            "app/ui/random_ui.py", errors, function_hashes=hashes
+            "smart_autosorter/ui/random_ui.py", errors, function_hashes=hashes
         )
         tree = ast.parse(f"def {func_name}(x):\n    return x + 1\n")
         bad_visitor.visit(tree)
@@ -206,7 +206,9 @@ def test_architecture_visitor_canonical_registry():
     good_errors: list[str] = []
     good_hashes: dict[str, list[tuple[str, int, str]]] = {}
     good_visitor = ArchitectureASTVisitor(
-        "app/core/resilient_file_ops.py", good_errors, function_hashes=good_hashes
+        "smart_autosorter/core/resilient_file_ops.py",
+        good_errors,
+        function_hashes=good_hashes,
     )
     good_tree = ast.parse("def _set_posix_mode(path, mode):\n    pass\n")
     good_visitor.visit(good_tree)
@@ -217,7 +219,7 @@ def test_excluded_methods_not_registered_for_duplication_hash():
     errors: list[str] = []
     hashes: dict[str, list[tuple[str, int, str]]] = {}
     visitor = ArchitectureASTVisitor(
-        "app/core/some_model.py", errors, function_hashes=hashes
+        "smart_autosorter/core/some_model.py", errors, function_hashes=hashes
     )
     tree = ast.parse("""
 class MyModel:
@@ -233,14 +235,15 @@ class MyModel:
 def test_dict_compat_mixin_canonical_registration():
     assert "DictCompatMixin" in CANONICAL_UTILITY_REGISTRY
     assert (
-        CANONICAL_UTILITY_REGISTRY["DictCompatMixin"] == "app/core/domain_contracts.py"
+        CANONICAL_UTILITY_REGISTRY["DictCompatMixin"]
+        == "smart_autosorter/core/domain_contracts.py"
     )
 
     # Re-defining DictCompatMixin as a class outside home module raises error
     errors: list[str] = []
     hashes: dict[str, list[tuple[str, int, str]]] = {}
     bad_visitor = ArchitectureASTVisitor(
-        "app/ui/custom_ui.py", errors, function_hashes=hashes
+        "smart_autosorter/ui/custom_ui.py", errors, function_hashes=hashes
     )
     tree = ast.parse("class DictCompatMixin:\n    pass\n")
     bad_visitor.visit(tree)
@@ -251,7 +254,9 @@ def test_dict_compat_mixin_canonical_registration():
     good_errors: list[str] = []
     good_hashes: dict[str, list[tuple[str, int, str]]] = {}
     good_visitor = ArchitectureASTVisitor(
-        "app/core/domain_contracts.py", good_errors, function_hashes=good_hashes
+        "smart_autosorter/core/domain_contracts.py",
+        good_errors,
+        function_hashes=good_hashes,
     )
     good_tree = ast.parse("class DictCompatMixin:\n    pass\n")
     good_visitor.visit(good_tree)
@@ -263,7 +268,7 @@ def test_redundant_dict_adapter_methods_flagged_in_domain_models():
     errors: list[str] = []
     hashes: dict[str, list[tuple[str, int, str]]] = {}
     visitor = ArchitectureASTVisitor(
-        "app/core/domain_contracts.py", errors, function_hashes=hashes
+        "smart_autosorter/core/domain_contracts.py", errors, function_hashes=hashes
     )
     tree = ast.parse("""
 class QuarantineRecordModel:
@@ -289,7 +294,9 @@ class QuarantineRecordModel:
     mixin_errors: list[str] = []
     mixin_hashes: dict[str, list[tuple[str, int, str]]] = {}
     mixin_visitor = ArchitectureASTVisitor(
-        "app/core/domain_contracts.py", mixin_errors, function_hashes=mixin_hashes
+        "smart_autosorter/core/domain_contracts.py",
+        mixin_errors,
+        function_hashes=mixin_hashes,
     )
     mixin_tree = ast.parse("""
 class DictCompatMixin:
@@ -311,7 +318,7 @@ def test_redundant_dict_adapter_methods_flagged_in_clinical_models():
     errors: list[str] = []
     hashes: dict[str, list[tuple[str, int, str]]] = {}
     visitor = ArchitectureASTVisitor(
-        "app/plugins/clinical_compliance/clinical_compliance.py",
+        "smart_autosorter/plugins/clinical_compliance/clinical_compliance.py",
         errors,
         function_hashes=hashes,
     )
@@ -338,7 +345,7 @@ class FoundEssentialDocument:
     pipeline_errors: list[str] = []
     pipeline_hashes: dict[str, list[tuple[str, int, str]]] = {}
     pipeline_visitor = ArchitectureASTVisitor(
-        "app/plugins/clinical_compliance/cro_multi_study_pipeline.py",
+        "smart_autosorter/plugins/clinical_compliance/cro_multi_study_pipeline.py",
         pipeline_errors,
         function_hashes=pipeline_hashes,
     )
@@ -437,7 +444,7 @@ def outer_pipeline(items):
     errors: list[str] = []
     hashes: dict[str, list[tuple[str, int, str]]] = {}
     visitor = ArchitectureASTVisitor(
-        "app/core/sample.py", errors, function_hashes=hashes
+        "smart_autosorter/core/sample.py", errors, function_hashes=hashes
     )
     visitor.visit(ast.parse(nested_code))
 
@@ -458,7 +465,9 @@ def outer_wrapper():
     canon_errors: list[str] = []
     canon_hashes: dict[str, list[tuple[str, int, str]]] = {}
     canon_visitor = ArchitectureASTVisitor(
-        "app/ui/custom_widget.py", canon_errors, function_hashes=canon_hashes
+        "smart_autosorter/ui/custom_widget.py",
+        canon_errors,
+        function_hashes=canon_hashes,
     )
     canon_visitor.visit(ast.parse(canonical_nested_code))
 

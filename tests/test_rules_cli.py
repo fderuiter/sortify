@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from app.config import AppSettings
+from smart_autosorter.config import AppSettings
 from tests.cli_harness import run_cli
 
 
@@ -366,7 +366,7 @@ def test_rules_staging_subparser_flags_and_help_parity():
     """Verify `build_parser()` registers identical staging flags and subcommand-specific help text."""
     import argparse
 
-    from app.main import build_parser
+    from smart_autosorter.main import build_parser
 
     def _subparser_choices(
         parent: argparse.ArgumentParser, dest: str
@@ -1113,7 +1113,7 @@ def test_rule_edit_modal_halting_copy_and_default():
     from textual.app import App
     from textual.widgets import Checkbox
 
-    from app.ui.modals.rules import RuleEditModal
+    from smart_autosorter.ui.modals.rules import RuleEditModal
 
     class _Harness(App[None]):
         pass
@@ -1207,7 +1207,7 @@ rules:
 @pytest.mark.xdist_group(name="rules_cli")
 def test_rules_add_policy_supported_and_rejected_actions(tmp_path: Path) -> None:
     """Verify all PolicyEngine.SUPPORTED_ACTIONS succeed, unsupported actions fail with exit 2, and help text matches."""
-    from app.core.policy_engine import PolicyEngine
+    from smart_autosorter.core.policy_engine import PolicyEngine
 
     settings_path = tmp_path / "policy_actions.json"
 
@@ -1333,7 +1333,7 @@ def test_rules_add_policy_regex_persists_matches_and_rejects_unsafe(
     tmp_path: Path,
 ) -> None:
     """Verify --type regex persists regex=True, matches via PolicyEngine, and rejects unsafe/malformed regexes cleanly."""
-    from app.core.policy_engine import PolicyEngine
+    from smart_autosorter.core.policy_engine import PolicyEngine
 
     settings_path = tmp_path / "regex_policy.json"
 
@@ -1419,7 +1419,7 @@ def test_rules_add_policy_extension_normalizes_matches_and_rejects_invalid(
     tmp_path: Path,
 ) -> None:
     """Verify --type extension normalizes leading dot, matches via PolicyEngine, and rejects empty/separator tokens."""
-    from app.core.policy_engine import PolicyEngine
+    from smart_autosorter.core.policy_engine import PolicyEngine
 
     settings_path = tmp_path / "ext_policy.json"
 
@@ -1537,7 +1537,7 @@ def test_rules_add_compound_text_and_metadata_conditions(tmp_path):
     import os
     from datetime import datetime
 
-    from app.core.policy_engine import PolicyEngine
+    from smart_autosorter.core.policy_engine import PolicyEngine
 
     settings_path = tmp_path / "compound_cli_settings.json"
     AppSettings(filepath=str(settings_path)).flush()

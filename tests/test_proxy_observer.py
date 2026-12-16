@@ -10,13 +10,13 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.config import AppSettings
-from app.core.downloader import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.downloader import (
     DownloadManager,
     NetworkError,
     run_background_download,
 )
-from app.core.shared_registry import SharedModelRegistry
+from smart_autosorter.core.shared_registry import SharedModelRegistry
 from tests.conftest import reset_app_settings_observers
 
 
@@ -350,7 +350,9 @@ def test_active_download_adopts_updated_proxy_on_retry(temp_settings_path):
         return mock_opener_2
 
     with (
-        patch("app.core.security_advisory.SecurityAdvisoryClient.check_advisory"),
+        patch(
+            "smart_autosorter.core.security_advisory.SecurityAdvisoryClient.check_advisory"
+        ),
         patch.object(dm, "get_opener", side_effect=mock_get_opener),
     ):
         success_event = threading.Event()

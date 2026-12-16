@@ -122,7 +122,7 @@ def test_forbidden_source_roots_rejected_in_ceilings_and_baseline(
     ceiling_failures = check(
         [],
         {
-            "app/ui/tui.py": 1,
+            "smart_autosorter/ui/tui.py": 1,
             "scripts/build.py": 1,
             ".agents/skills/run-sortify/driver.py": 1,
         },
@@ -142,7 +142,7 @@ def test_forbidden_source_roots_rejected_in_ceilings_and_baseline(
                 "version": 0,
                 "files": {
                     "tests/test_legacy.py": [],
-                    "app/ui/tui.py": [],
+                    "smart_autosorter/ui/tui.py": [],
                     "scripts/check_ty_warnings.py": [],
                     ".agents/skills/run-sortify/driver.py": [],
                 },
@@ -380,7 +380,7 @@ def test_ty_rejects_invalid_parameter_default_probe(tmp_path: Path) -> None:
 
     probe = tmp_path / "probe_invalid_default.py"
     probe.write_text(
-        "from app.core.analyzer import IncrementalAnalyzer\n\n"
+        "from smart_autosorter.core.analyzer import IncrementalAnalyzer\n\n"
         "def bad_default(x: str = None) -> str | None:\n"
         "    return x\n\n"
         "def bad_caller(db: object) -> None:\n"
@@ -675,7 +675,7 @@ def test_scoped_cli_mode_vs_config_triggers(
         assert main(["prog", "sandbox_cli.py", cfg_file], repo_root=tmp_path) == 0
         assert recorded_paths[-1] is None
 
-    for full_trigger in ("tests/conftest.py", "app/ui/protocols.py"):
+    for full_trigger in ("tests/conftest.py", "smart_autosorter/ui/protocols.py"):
         assert main(["prog", full_trigger], repo_root=tmp_path) == 0
         assert recorded_paths[-1] is None
 
@@ -693,7 +693,7 @@ def test_scoped_cli_mode_escalates_when_over_half_of_tracked_python_files_change
     (tmp_path / "pyproject.toml").write_text(
         "[tool.ty.environment]\npython-version = '3.12'\n", encoding="utf-8"
     )
-    app_dir = tmp_path / "app"
+    app_dir = tmp_path / "smart_autosorter"
     app_dir.mkdir(parents=True)
     for name in ("a.py", "b.py", "c.py", "d.py"):
         (app_dir / name).write_text("VALUE = 1\n", encoding="utf-8")
@@ -716,11 +716,28 @@ def test_scoped_cli_mode_escalates_when_over_half_of_tracked_python_files_change
     )
 
     # Exactly half (2 of 4) stays scoped
-    assert main(["prog", "app/a.py", "app/b.py"], repo_root=tmp_path) == 0
-    assert recorded_paths[-1] == ("app/a.py", "app/b.py")
+    assert (
+        main(
+            ["prog", "smart_autosorter/a.py", "smart_autosorter/b.py"],
+            repo_root=tmp_path,
+        )
+        == 0
+    )
+    assert recorded_paths[-1] == ("smart_autosorter/a.py", "smart_autosorter/b.py")
 
     # Strictly over half (3 of 4) escalates to full-repo check
-    assert main(["prog", "app/a.py", "app/b.py", "app/c.py"], repo_root=tmp_path) == 0
+    assert (
+        main(
+            [
+                "prog",
+                "smart_autosorter/a.py",
+                "smart_autosorter/b.py",
+                "smart_autosorter/c.py",
+            ],
+            repo_root=tmp_path,
+        )
+        == 0
+    )
     assert recorded_paths[-1] is None
 
 
@@ -729,16 +746,16 @@ def test_reverse_import_graph_includes_deferred_and_relative_callers(
 ) -> None:
     repo_graph, _ = build_reverse_import_graph(REPO_ROOT)
     log_filter_closure = set(
-        expand_reverse_dependents(["app/log_filter.py"], repo_graph)
+        expand_reverse_dependents(["smart_autosorter/log_filter.py"], repo_graph)
     )
-    assert "app/main.py" in log_filter_closure
-    assert "app/ui/modals/session.py" in log_filter_closure
+    assert "smart_autosorter/main.py" in log_filter_closure
+    assert "smart_autosorter/ui/modals/session.py" in log_filter_closure
     assert "tests/test_log_scrubber.py" in log_filter_closure
 
     # Relative imports and transitive callers in synthetic layout
-    pkg = tmp_path / "app" / "sub"
+    pkg = tmp_path / "smart_autosorter" / "sub"
     pkg.mkdir(parents=True)
-    (tmp_path / "app" / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "smart_autosorter" / "__init__.py").write_text("", encoding="utf-8")
     (pkg / "__init__.py").write_text("", encoding="utf-8")
     (pkg / "leaf.py").write_text(
         "def fn(x: str) -> str:\n    return x\n", encoding="utf-8"
@@ -749,13 +766,13 @@ def test_reverse_import_graph_includes_deferred_and_relative_callers(
     )
     (tmp_path / "tests").mkdir()
     (tmp_path / "tests" / "test_top.py").write_text(
-        "from app.sub import mid\n\ndef test_it() -> None:\n    assert mid.run() == 'ok'\n",
+        "from smart_autosorter.sub import mid\n\ndef test_it() -> None:\n    assert mid.run() == 'ok'\n",
         encoding="utf-8",
     )
     syn_graph, _ = build_reverse_import_graph(tmp_path)
-    assert expand_reverse_dependents(["app/sub/leaf.py"], syn_graph) == [
-        "app/sub/leaf.py",
-        "app/sub/mid.py",
+    assert expand_reverse_dependents(["smart_autosorter/sub/leaf.py"], syn_graph) == [
+        "smart_autosorter/sub/leaf.py",
+        "smart_autosorter/sub/mid.py",
         "tests/test_top.py",
     ]
 
@@ -766,37 +783,39 @@ def test_scoped_check_catches_broken_unstaged_callers_including_deferred_imports
     (tmp_path / "pyproject.toml").write_text(
         "[tool.ty.environment]\npython-version = '3.12'\n", encoding="utf-8"
     )
-    (tmp_path / "app" / "ui" / "modals").mkdir(parents=True)
-    (tmp_path / "app" / "__init__.py").write_text("", encoding="utf-8")
-    (tmp_path / "app" / "ui" / "__init__.py").write_text("", encoding="utf-8")
-    (tmp_path / "app" / "ui" / "modals" / "__init__.py").write_text(
+    (tmp_path / "smart_autosorter" / "ui" / "modals").mkdir(parents=True)
+    (tmp_path / "smart_autosorter" / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "smart_autosorter" / "ui" / "__init__.py").write_text(
         "", encoding="utf-8"
     )
-    # Breaking signature change staged in app/log_filter.py only
-    (tmp_path / "app" / "log_filter.py").write_text(
+    (tmp_path / "smart_autosorter" / "ui" / "modals" / "__init__.py").write_text(
+        "", encoding="utf-8"
+    )
+    # Breaking signature change staged in smart_autosorter/log_filter.py only
+    (tmp_path / "smart_autosorter" / "log_filter.py").write_text(
         "def scrub_diagnostic_text(text: str, required_scope: int) -> str:\n"
         "    return f'{text}:{required_scope}'\n",
         encoding="utf-8",
     )
-    # Deferred function-local caller modeled on app/main.py:L111-L120
-    (tmp_path / "app" / "main.py").write_text(
+    # Deferred function-local caller modeled on smart_autosorter/main.py:L111-L120
+    (tmp_path / "smart_autosorter" / "main.py").write_text(
         "def write_smoke_test_error(message: str) -> str:\n"
-        "    from app.log_filter import scrub_diagnostic_text\n"
+        "    from smart_autosorter.log_filter import scrub_diagnostic_text\n"
         "    return scrub_diagnostic_text(message)\n",
         encoding="utf-8",
     )
-    # Module-level caller modeled on app/ui/modals/session.py:L1304-L1332
-    (tmp_path / "app" / "ui" / "modals" / "session.py").write_text(
-        "from app.log_filter import scrub_diagnostic_text\n\n"
+    # Module-level caller modeled on smart_autosorter/ui/modals/session.py:L1304-L1332
+    (tmp_path / "smart_autosorter" / "ui" / "modals" / "session.py").write_text(
+        "from smart_autosorter.log_filter import scrub_diagnostic_text\n\n"
         "def build_payload(title: str) -> str:\n"
         "    return scrub_diagnostic_text(title)\n",
         encoding="utf-8",
     )
 
-    assert main(["prog", "app/log_filter.py"], repo_root=tmp_path) == 1
+    assert main(["prog", "smart_autosorter/log_filter.py"], repo_root=tmp_path) == 1
     out = capsys.readouterr().out
-    assert "app/main.py:" in out
-    assert "app/ui/modals/session.py:" in out
+    assert "smart_autosorter/main.py:" in out
+    assert "smart_autosorter/ui/modals/session.py:" in out
 
 
 def test_scoped_per_file_ratchet_flags_fixed_docs_pipeline_ceiling_and_skips_untouched(
@@ -875,15 +894,15 @@ def test_from_pre_commit_skips_non_python_and_validates_staged_deletions(
     (tmp_path / "README.md").write_text("# Demo\n", encoding="utf-8")
     (tmp_path / "docs").mkdir()
     (tmp_path / "docs" / "guide.md").write_text("Guide\n", encoding="utf-8")
-    (tmp_path / "app").mkdir()
-    (tmp_path / "app" / "__init__.py").write_text("", encoding="utf-8")
-    (tmp_path / "app" / "log_filter.py").write_text(
+    (tmp_path / "smart_autosorter").mkdir()
+    (tmp_path / "smart_autosorter" / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "smart_autosorter" / "log_filter.py").write_text(
         "def scrub_diagnostic_text(text: str) -> str:\n    return text\n",
         encoding="utf-8",
     )
-    (tmp_path / "app" / "main.py").write_text(
+    (tmp_path / "smart_autosorter" / "main.py").write_text(
         "def run() -> str:\n"
-        "    from app.log_filter import scrub_diagnostic_text\n"
+        "    from smart_autosorter.log_filter import scrub_diagnostic_text\n"
         "    return scrub_diagnostic_text('ok')\n",
         encoding="utf-8",
     )
@@ -940,11 +959,13 @@ def test_from_pre_commit_skips_non_python_and_validates_staged_deletions(
 
     # 4. Deleting an imported module catches broken unstaged callers
     subprocess.run(
-        ["git", "rm", "--quiet", "app/log_filter.py"], cwd=tmp_path, check=True
+        ["git", "rm", "--quiet", "smart_autosorter/log_filter.py"],
+        cwd=tmp_path,
+        check=True,
     )
     assert main(["prog", "--from-pre-commit"], repo_root=tmp_path) == 1
     out = capsys.readouterr().out
-    assert "app/main.py:" in out
+    assert "smart_autosorter/main.py:" in out
 
 
 def test_live_scoped_checks_pass_across_all_platforms_for_os_branch_tests() -> None:

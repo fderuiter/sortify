@@ -6,8 +6,8 @@ from unittest.mock import patch
 
 import pytest
 
-import app.core.resilient_file_ops as rfo
-from app.core.mover import execute_moves
+import smart_autosorter.core.resilient_file_ops as rfo
+from smart_autosorter.core.mover import execute_moves
 
 
 def test_failed_move_rolls_back_every_file(test_history_env):

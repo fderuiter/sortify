@@ -1,7 +1,7 @@
 import hashlib
 import zipfile
 
-from app.core.extractor import get_file_hash
+from smart_autosorter.core.extractor import get_file_hash
 
 
 def create_mock_docx(

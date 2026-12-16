@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from app.config import get_debug_log_dir
-from app.core.analyzer_strategies import (
+from smart_autosorter.config import get_debug_log_dir
+from smart_autosorter.core.analyzer_strategies import (
     GenerativeNamingStrategy,
     _get_canonical_windows_path,
     _scrub_user_home_paths,
@@ -315,7 +315,7 @@ def test_run_prompt_mandatory_inference_scrubbing(monkeypatch):
 
     # Monkeypatch cooperative_queue_get to return mock text
     monkeypatch.setattr(
-        "app.core.analyzer_strategies.cooperative_queue_get",
+        "smart_autosorter.core.analyzer_strategies.cooperative_queue_get",
         lambda q, timeout=8.0: {"text": "Scrubbed Folder Name"},
     )
 

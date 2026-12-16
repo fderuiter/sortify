@@ -2,8 +2,8 @@ from unittest import mock
 
 import pytest
 
-from app.config import Settings
-from app.core.mover import execute_moves
+from smart_autosorter.config import Settings
+from smart_autosorter.core.mover import execute_moves
 
 pytestmark = pytest.mark.cross_platform
 
@@ -91,7 +91,7 @@ def test_execute_moves_with_protected_paths(tmp_path):
 
 
 def test_is_subpath_or_equal():
-    from app.core.mover import is_subpath_or_equal
+    from smart_autosorter.core.mover import is_subpath_or_equal
 
     assert is_subpath_or_equal("/app/dir", "/app/dir") is True
     assert is_subpath_or_equal("/app/dir/", "/app/dir") is True

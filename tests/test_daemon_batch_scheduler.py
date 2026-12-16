@@ -16,16 +16,20 @@ from unittest.mock import patch
 import pytest
 from textual.widgets import Button, Checkbox, Input, Select, Static
 
-from app.config import AppSettings
-from app.core.daemon import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.daemon import (
     control_all_daemons,
     resolve_watch_directories,
     run_all_watch_directories,
     start_all_daemons,
 )
-from app.core.folder_lock import FolderLock
-from app.core.ipc import is_process_alive, list_active_daemons, read_pid_file
-from app.core.os_scheduler import (
+from smart_autosorter.core.folder_lock import FolderLock
+from smart_autosorter.core.ipc import (
+    is_process_alive,
+    list_active_daemons,
+    read_pid_file,
+)
+from smart_autosorter.core.os_scheduler import (
     AUTOSTART_LABEL,
     SCHEDULE_LABEL,
     SYSTEMD_AUTOSTART_SERVICE,
@@ -43,8 +47,8 @@ from app.core.os_scheduler import (
     set_schedule,
     validate_schedule_spec,
 )
-from app.ui.modals.daemon import DaemonWatchManagerModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.ui.modals.daemon import DaemonWatchManagerModal
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 pytestmark = pytest.mark.xdist_group(name="tui_scan_daemon")
 
@@ -63,7 +67,7 @@ def _run_cli(
     if extra_env:
         env.update(extra_env)
     return subprocess.run(
-        [sys.executable, "-m", "app.main", *args],
+        [sys.executable, "-m", "smart_autosorter.main", *args],
         cwd=str(cwd),
         env=env,
         capture_output=True,
@@ -87,7 +91,7 @@ def _ok_runner(recorded: list[list[str]]):
 
 
 def test_build_cli_command_packaged_and_source() -> None:
-    """build_cli_command switches cleanly between packaged binary and python -m app.main."""
+    """build_cli_command switches cleanly between packaged binary and python -m smart_autosorter.main."""
     src_cmd = build_cli_command(
         ["daemon", "start", "--all"],
         settings_file="/tmp/custom.json",
@@ -97,7 +101,7 @@ def test_build_cli_command_packaged_and_source() -> None:
     assert src_cmd == [
         "/usr/bin/python3",
         "-m",
-        "app.main",
+        "smart_autosorter.main",
         "daemon",
         "start",
         "--all",
@@ -744,25 +748,41 @@ def test_tui_modal_batch_actions_automation_and_start_on_add(
 
     async def _run() -> None:
         with (
-            patch("app.core.daemon.start_all_daemons", side_effect=_fake_start_all),
-            patch("app.core.daemon.control_all_daemons", side_effect=_fake_control_all),
-            patch("app.core.daemon.spawn_detached_daemon", side_effect=_fake_spawn),
             patch(
-                "app.core.os_scheduler.enable_autostart", side_effect=_fake_enable_auto
+                "smart_autosorter.core.daemon.start_all_daemons",
+                side_effect=_fake_start_all,
             ),
             patch(
-                "app.core.os_scheduler.disable_autostart",
+                "smart_autosorter.core.daemon.control_all_daemons",
+                side_effect=_fake_control_all,
+            ),
+            patch(
+                "smart_autosorter.core.daemon.spawn_detached_daemon",
+                side_effect=_fake_spawn,
+            ),
+            patch(
+                "smart_autosorter.core.os_scheduler.enable_autostart",
+                side_effect=_fake_enable_auto,
+            ),
+            patch(
+                "smart_autosorter.core.os_scheduler.disable_autostart",
                 side_effect=_fake_disable_auto,
             ),
             patch(
-                "app.core.os_scheduler.get_autostart_status", side_effect=_fake_get_auto
-            ),
-            patch("app.core.os_scheduler.set_schedule", side_effect=_fake_set_sched),
-            patch(
-                "app.core.os_scheduler.clear_schedule", side_effect=_fake_clear_sched
+                "smart_autosorter.core.os_scheduler.get_autostart_status",
+                side_effect=_fake_get_auto,
             ),
             patch(
-                "app.core.os_scheduler.get_schedule_status", side_effect=_fake_get_sched
+                "smart_autosorter.core.os_scheduler.set_schedule",
+                side_effect=_fake_set_sched,
+            ),
+            patch(
+                "smart_autosorter.core.os_scheduler.clear_schedule",
+                side_effect=_fake_clear_sched,
+            ),
+            patch(
+                "smart_autosorter.core.os_scheduler.get_schedule_status",
+                side_effect=_fake_get_sched,
             ),
         ):
             app = AutoSorterTUI(settings=settings, base_dir=str(d1), skip_wizard=True)
@@ -1086,7 +1106,7 @@ def test_cli_daemon_autostart_and_schedule_failure_exit_codes_and_output(
     """CLI exits with code 1 on OS registration failure, omits stdout confirmation in text mode, and emits registered=false in JSON mode."""
     import argparse
 
-    from app.main import handle_daemon_command
+    from smart_autosorter.main import handle_daemon_command
 
     _ = isolated_app_dir
     settings = AppSettings()
@@ -1116,8 +1136,14 @@ def test_cli_daemon_autostart_and_schedule_failure_exit_codes_and_output(
     }
 
     with (
-        patch("app.core.os_scheduler.enable_autostart", return_value=failed_auto_res),
-        patch("app.core.os_scheduler.set_schedule", return_value=failed_sched_res),
+        patch(
+            "smart_autosorter.core.os_scheduler.enable_autostart",
+            return_value=failed_auto_res,
+        ),
+        patch(
+            "smart_autosorter.core.os_scheduler.set_schedule",
+            return_value=failed_sched_res,
+        ),
     ):
         # 1. autostart enable (text mode) -> exit 1, empty stdout, failure on stderr
         args_auto_text = argparse.Namespace(
@@ -1246,14 +1272,20 @@ def test_tui_modal_warning_banner_on_scheduler_warnings_and_empty_watch_list(
 
         with (
             patch(
-                "app.core.os_scheduler.enable_autostart", side_effect=_warn_enable_auto
-            ),
-            patch("app.core.os_scheduler.set_schedule", side_effect=_warn_set_sched),
-            patch(
-                "app.core.os_scheduler.get_autostart_status", side_effect=_fake_get_auto
+                "smart_autosorter.core.os_scheduler.enable_autostart",
+                side_effect=_warn_enable_auto,
             ),
             patch(
-                "app.core.os_scheduler.get_schedule_status", side_effect=_fake_get_sched
+                "smart_autosorter.core.os_scheduler.set_schedule",
+                side_effect=_warn_set_sched,
+            ),
+            patch(
+                "smart_autosorter.core.os_scheduler.get_autostart_status",
+                side_effect=_fake_get_auto,
+            ),
+            patch(
+                "smart_autosorter.core.os_scheduler.get_schedule_status",
+                side_effect=_fake_get_sched,
             ),
         ):
             app = AutoSorterTUI(settings=settings, base_dir=str(d1), skip_wizard=True)
@@ -1313,14 +1345,20 @@ def test_tui_modal_warning_banner_on_scheduler_warnings_and_empty_watch_list(
 
         with (
             patch(
-                "app.core.os_scheduler.enable_autostart", side_effect=_ok_enable_auto
-            ),
-            patch("app.core.os_scheduler.set_schedule", side_effect=_ok_set_sched),
-            patch(
-                "app.core.os_scheduler.get_autostart_status", side_effect=_fake_get_auto
+                "smart_autosorter.core.os_scheduler.enable_autostart",
+                side_effect=_ok_enable_auto,
             ),
             patch(
-                "app.core.os_scheduler.get_schedule_status", side_effect=_fake_get_sched
+                "smart_autosorter.core.os_scheduler.set_schedule",
+                side_effect=_ok_set_sched,
+            ),
+            patch(
+                "smart_autosorter.core.os_scheduler.get_autostart_status",
+                side_effect=_fake_get_auto,
+            ),
+            patch(
+                "smart_autosorter.core.os_scheduler.get_schedule_status",
+                side_effect=_fake_get_sched,
             ),
         ):
             app = AutoSorterTUI(settings=settings, base_dir=str(d1), skip_wizard=True)
@@ -1431,14 +1469,20 @@ def test_tui_modal_rollback_stays_consistent_after_refresh_and_reopen(
         settings._settings_model.WATCH_DIRECTORIES = [str(d1)]
 
         with (
-            patch("app.core.os_scheduler.enable_autostart", side_effect=_bound_enable),
-            patch("app.core.os_scheduler.set_schedule", side_effect=_bound_set),
             patch(
-                "app.core.os_scheduler.get_autostart_status",
+                "smart_autosorter.core.os_scheduler.enable_autostart",
+                side_effect=_bound_enable,
+            ),
+            patch(
+                "smart_autosorter.core.os_scheduler.set_schedule",
+                side_effect=_bound_set,
+            ),
+            patch(
+                "smart_autosorter.core.os_scheduler.get_autostart_status",
                 side_effect=_bound_get_auto,
             ),
             patch(
-                "app.core.os_scheduler.get_schedule_status",
+                "smart_autosorter.core.os_scheduler.get_schedule_status",
                 side_effect=_bound_get_sched,
             ),
         ):

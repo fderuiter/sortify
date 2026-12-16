@@ -1,13 +1,13 @@
 import concurrent.futures
 
-from app.core.cache import BoundedMemoryCache
-from app.core.db import Database
-from app.core.db_conn import (
+from smart_autosorter.core.cache import BoundedMemoryCache
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_conn import (
     _connection_cache,
 )
-from app.core.db_worker import DBWorker
-from app.core.link_manager import LinkManager
-from app.core.semantic_embeddings import (
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.link_manager import LinkManager
+from smart_autosorter.core.semantic_embeddings import (
     _model_properties_cache,
 )
 

@@ -1,8 +1,8 @@
 from pathlib import Path
 from types import SimpleNamespace
 
-from app.core.analyzer import IncrementalAnalyzer
-from app.core.db import Database
+from smart_autosorter.core.analyzer import IncrementalAnalyzer
+from smart_autosorter.core.db import Database
 
 
 def test_incremental_analyzer_init(session_db: Database):
@@ -71,7 +71,7 @@ def test_generate_sorting_plan(session_db: Database):
     analyzer.partial_fit("dummy_base", corpus)
     plan = analyzer.generate_sorting_plan("dummy_base")
 
-    from app.core.analyzer import SortingPlan
+    from smart_autosorter.core.analyzer import SortingPlan
 
     # Check that there are at least some folders created or files added
     assert isinstance(plan, (SortingPlan, dict))
@@ -89,7 +89,7 @@ def test_partial_fit_exception(mocker, session_db: Database):
     mocker.patch.object(
         session_db, "upsert_documents", side_effect=Exception("Test error")
     )
-    mock_logger = mocker.patch("app.core.analyzer.logging.error")
+    mock_logger = mocker.patch("smart_autosorter.core.analyzer.logging.error")
 
     corpus = {"unique_file_exception.txt": "unique test content exception"}
     analyzer.partial_fit("dummy_base", corpus)
@@ -113,7 +113,7 @@ def test_generate_sorting_plan_exception(mocker, session_db: Database):
     mocker.patch.object(
         session_db, "get_all_documents", side_effect=Exception("Test error")
     )
-    mock_logger = mocker.patch("app.core.analyzer.logging.error")
+    mock_logger = mocker.patch("smart_autosorter.core.analyzer.logging.error")
 
     plan = analyzer.generate_sorting_plan("dummy_base")
 
@@ -361,7 +361,7 @@ def test_empty_files_bypassed_from_ai_clustering(mocker, session_db: Database):
     )
 
     # We can spy on or mock the strategy's generate_plan to verify what it receives
-    from app.core.analyzer_strategies import clustering_registry
+    from smart_autosorter.core.analyzer_strategies import clustering_registry
 
     strategy = clustering_registry.get_strategy("default")
     mock_generate_plan = mocker.patch.object(
@@ -427,7 +427,7 @@ def test_analyzer_no_n_plus_one_queries(mocker, session_db: Database):
 
     # Force the semantic path by mocking is_mock and is_model_valid
     mocker.patch(
-        "app.core.semantic_embeddings.SemanticEmbeddingManager.is_mock",
+        "smart_autosorter.core.semantic_embeddings.SemanticEmbeddingManager.is_mock",
         new_callable=mocker.PropertyMock,
         return_value=False,
     )
@@ -446,7 +446,7 @@ def test_analyzer_no_n_plus_one_queries(mocker, session_db: Database):
 
 def test_prefetch_deferred_decryption_count(mocker, session_db: Database):
     """Verify pre_fetch_historical_corpus defers decryption and only decrypts text for selected top max_examples (O(min(N, 50)))."""
-    from app.core.analyzer import pre_fetch_historical_corpus
+    from smart_autosorter.core.analyzer import pre_fetch_historical_corpus
 
     base_dir = "test_deferred_prefetch_base"
     session_db.clear(base_dir)
@@ -486,7 +486,7 @@ def test_prefetch_deferred_decryption_count(mocker, session_db: Database):
 
 def test_prefetch_small_batch_shortcut(mocker, session_db: Database):
     """Verify pre_fetch_historical_corpus short-circuits when total records <= max_examples."""
-    from app.core.analyzer import pre_fetch_historical_corpus
+    from smart_autosorter.core.analyzer import pre_fetch_historical_corpus
 
     base_dir = "test_small_prefetch_base"
     session_db.clear(base_dir)
@@ -515,7 +515,7 @@ def test_prefetch_small_batch_shortcut(mocker, session_db: Database):
 
 def test_prefetch_corrupt_payload_handling(mocker, session_db: Database):
     """Verify corrupt encrypted text or vector strings are handled gracefully without raising exceptions."""
-    from app.core.analyzer import pre_fetch_historical_corpus
+    from smart_autosorter.core.analyzer import pre_fetch_historical_corpus
 
     base_dir = "test_corrupt_prefetch_base"
     session_db.clear(base_dir)
@@ -557,7 +557,7 @@ def test_prefetch_corrupt_payload_handling(mocker, session_db: Database):
 
 def test_prefetch_semantic_ranking_order(mocker, session_db: Database):
     """Verify pre_fetch_historical_corpus maintains descending cosine similarity score order."""
-    from app.core.analyzer import pre_fetch_historical_corpus
+    from smart_autosorter.core.analyzer import pre_fetch_historical_corpus
 
     base_dir = "test_ranking_order_base"
     session_db.clear(base_dir)
@@ -610,7 +610,7 @@ def test_prefetch_semantic_ranking_order(mocker, session_db: Database):
 
 def test_in_memory_db_mock():
     """Verify InMemoryDBMock initialization and get/set metadata operations."""
-    from app.core.analyzer_strategies import InMemoryDBMock
+    from smart_autosorter.core.analyzer_strategies import InMemoryDBMock
 
     # 1. Test None metadata fallback
     db_none = InMemoryDBMock(None)
@@ -633,7 +633,7 @@ def test_in_memory_db_mock():
 
 def test_jev_classifier_get_supported_extensions():
     """Verify that JevClassifierEngine exposes all extensions defined in CATEGORY_RULES."""
-    from app.core.jev_classifier import JevClassifierEngine
+    from smart_autosorter.core.jev_classifier import JevClassifierEngine
 
     exts = JevClassifierEngine.get_supported_extensions()
     assert isinstance(exts, set)
@@ -701,7 +701,7 @@ def test_unclassified_non_extractor_files_route_to_unsupported(
     }
     analyzer.partial_fit(base_dir, corpus)
 
-    from app.core.analyzer_strategies import clustering_registry
+    from smart_autosorter.core.analyzer_strategies import clustering_registry
 
     strategy = clustering_registry.get_strategy("default")
     mock_generate_plan = mocker.patch.object(
@@ -785,7 +785,7 @@ def test_get_document_hashes_chunking_beyond_500_documents(session_db: Database)
     ]
     session_db.upsert_documents(doc_tuples)
 
-    from app.core.db_conn import get_db_connection
+    from smart_autosorter.core.db_conn import get_db_connection
 
     conn = get_db_connection(session_db.db_path)
     traced_queries = []
@@ -855,7 +855,7 @@ def test_incremental_analyzer_unspecified_sentinel_vs_explicit_none(
     tmp_path: Path, monkeypatch, session_db: Database
 ):
     """Verify omitted model_path resolves bundled models while explicit None skips lookup."""
-    from app.core.analyzer import _UNSPECIFIED, _Unspecified
+    from smart_autosorter.core.analyzer import _UNSPECIFIED, _Unspecified
 
     assert isinstance(_UNSPECIFIED, _Unspecified)
 
@@ -864,11 +864,14 @@ def test_incremental_analyzer_unspecified_sentinel_vs_explicit_none(
     app_dir = tmp_path / "app_dir"
     app_dir.mkdir()
 
-    monkeypatch.setattr("app.core.path_utils.get_meipass_dir", lambda: None)
     monkeypatch.setattr(
-        "app.core.path_utils.get_base_path", lambda caller_file_path=None: str(tmp_path)
+        "smart_autosorter.core.path_utils.get_meipass_dir", lambda: None
     )
-    monkeypatch.setattr("app.config.get_app_dir", lambda: app_dir)
+    monkeypatch.setattr(
+        "smart_autosorter.core.path_utils.get_base_path",
+        lambda caller_file_path=None: str(tmp_path),
+    )
+    monkeypatch.setattr("smart_autosorter.config.get_app_dir", lambda: app_dir)
 
     seen_model_paths: list[str | None] = []
 
@@ -880,7 +883,7 @@ def test_incremental_analyzer_unspecified_sentinel_vs_explicit_none(
             self.model_path = resolved_model_path
 
     monkeypatch.setattr(
-        "app.core.semantic_embeddings.SemanticEmbeddingManager",
+        "smart_autosorter.core.semantic_embeddings.SemanticEmbeddingManager",
         DummyEmbeddingManager,
     )
 
@@ -912,9 +915,9 @@ def test_generate_sorting_plan_caches_scoped_rule_snapshots_per_root(
     """Verify generate_sorting_plan resolves scoped rules and deep-copies EXTENSION_CATEGORIES once per unique root."""
     from unittest.mock import MagicMock
 
-    import app.core.rule_scopes as rs
-    from app.config import AppSettings
-    from app.core.rule_scopes import ScopedSettingsView
+    import smart_autosorter.core.rule_scopes as rs
+    from smart_autosorter.config import AppSettings
+    from smart_autosorter.core.rule_scopes import ScopedSettingsView
 
     root_a = tmp_path / "root_a"
     root_b = tmp_path / "root_b"
@@ -1012,8 +1015,8 @@ def test_generate_sorting_plan_scoped_snapshot_equivalence(tmp_path: Path):
     """Verify scoped rule snapshot preserves exact precedence, overrides, disabled rules, and None/empty fallbacks."""
     from unittest.mock import MagicMock
 
-    from app.config import AppSettings
-    from app.core.rule_scopes import normalize_folder_scope_key
+    from smart_autosorter.config import AppSettings
+    from smart_autosorter.core.rule_scopes import normalize_folder_scope_key
 
     root_a = tmp_path / "root_a"
     root_b = tmp_path / "root_b"

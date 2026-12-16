@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import pytest
 
-from app.core.resilient_file_ops import (
+from smart_autosorter.core.resilient_file_ops import (
     _collect_open_write_inodes_linux,
     _collect_open_write_inodes_psutil,
     _darwin_fd_has_write_flag,
@@ -40,9 +40,9 @@ def test_resilient_remove_dir_success(tmp_path):
     assert not d.exists()
 
 
-@patch("app.core.resilient_file_ops.IS_WINDOWS", True)
-@patch("app.core.resilient_file_ops.MAX_ATTEMPTS", 5)
-@patch("app.core.resilient_file_ops.RETRY_DELAY", 0.01)
+@patch("smart_autosorter.core.resilient_file_ops.IS_WINDOWS", True)
+@patch("smart_autosorter.core.resilient_file_ops.MAX_ATTEMPTS", 5)
+@patch("smart_autosorter.core.resilient_file_ops.RETRY_DELAY", 0.01)
 @patch("gc.collect")
 @patch("time.sleep")
 def test_resilient_remove_permission_error_chmod(mock_sleep, mock_collect, tmp_path):
@@ -71,9 +71,9 @@ def test_resilient_remove_permission_error_chmod(mock_sleep, mock_collect, tmp_p
     assert len(calls) == 2
 
 
-@patch("app.core.resilient_file_ops.IS_WINDOWS", True)
-@patch("app.core.resilient_file_ops.MAX_ATTEMPTS", 3)
-@patch("app.core.resilient_file_ops.RETRY_DELAY", 0.01)
+@patch("smart_autosorter.core.resilient_file_ops.IS_WINDOWS", True)
+@patch("smart_autosorter.core.resilient_file_ops.MAX_ATTEMPTS", 3)
+@patch("smart_autosorter.core.resilient_file_ops.RETRY_DELAY", 0.01)
 @patch("gc.collect")
 @patch("time.sleep")
 def test_resilient_remove_retry_gc_trigger(mock_sleep, mock_collect):
@@ -89,9 +89,9 @@ def test_resilient_remove_retry_gc_trigger(mock_sleep, mock_collect):
     assert mock_sleep.call_count == 2
 
 
-@patch("app.core.resilient_file_ops.IS_WINDOWS", False)
-@patch("app.core.resilient_file_ops.MAX_ATTEMPTS", 1)
-@patch("app.core.resilient_file_ops.RETRY_DELAY", 0.0)
+@patch("smart_autosorter.core.resilient_file_ops.IS_WINDOWS", False)
+@patch("smart_autosorter.core.resilient_file_ops.MAX_ATTEMPTS", 1)
+@patch("smart_autosorter.core.resilient_file_ops.RETRY_DELAY", 0.0)
 @patch("gc.collect")
 @patch("time.sleep")
 def test_resilient_remove_non_windows_bypass_retry(mock_sleep, mock_collect):
@@ -104,9 +104,9 @@ def test_resilient_remove_non_windows_bypass_retry(mock_sleep, mock_collect):
     assert mock_sleep.call_count == 0
 
 
-@patch("app.core.resilient_file_ops.IS_WINDOWS", True)
-@patch("app.core.resilient_file_ops.MAX_ATTEMPTS", 3)
-@patch("app.core.resilient_file_ops.RETRY_DELAY", 0.01)
+@patch("smart_autosorter.core.resilient_file_ops.IS_WINDOWS", True)
+@patch("smart_autosorter.core.resilient_file_ops.MAX_ATTEMPTS", 3)
+@patch("smart_autosorter.core.resilient_file_ops.RETRY_DELAY", 0.01)
 @patch("gc.collect")
 @patch("time.sleep")
 def test_resilient_move_success(mock_sleep, mock_collect, tmp_path):
@@ -120,9 +120,9 @@ def test_resilient_move_success(mock_sleep, mock_collect, tmp_path):
     assert dst.read_text() == "move me"
 
 
-@patch("app.core.resilient_file_ops.IS_WINDOWS", True)
-@patch("app.core.resilient_file_ops.MAX_ATTEMPTS", 3)
-@patch("app.core.resilient_file_ops.RETRY_DELAY", 0.01)
+@patch("smart_autosorter.core.resilient_file_ops.IS_WINDOWS", True)
+@patch("smart_autosorter.core.resilient_file_ops.MAX_ATTEMPTS", 3)
+@patch("smart_autosorter.core.resilient_file_ops.RETRY_DELAY", 0.01)
 @patch("gc.collect")
 @patch("time.sleep")
 def test_resilient_move_retry_gc_trigger(mock_sleep, mock_collect):
@@ -190,9 +190,9 @@ def test_resilient_file_hash_skip_media_tags(tmp_path):
     assert full_hash != payload_hash
 
 
-@patch("app.core.resilient_file_ops.IS_WINDOWS", True)
-@patch("app.core.resilient_file_ops.MAX_ATTEMPTS", 5)
-@patch("app.core.resilient_file_ops.RETRY_DELAY", 0.01)
+@patch("smart_autosorter.core.resilient_file_ops.IS_WINDOWS", True)
+@patch("smart_autosorter.core.resilient_file_ops.MAX_ATTEMPTS", 5)
+@patch("smart_autosorter.core.resilient_file_ops.RETRY_DELAY", 0.01)
 @patch("gc.collect")
 @patch("time.sleep")
 def test_resilient_file_hash_transient_permission_error_recovery(
@@ -227,8 +227,8 @@ def test_resilient_file_hash_transient_permission_error_recovery(
 
 
 def test_scanner_and_extractor_hash_alignment(tmp_path):
-    from app.core.extractor import get_file_hash
-    from app.core.forensic_scanner import ForensicScanner
+    from smart_autosorter.core.extractor import get_file_hash
+    from smart_autosorter.core.forensic_scanner import ForensicScanner
 
     # Standard file: ForensicScanner and extractor.get_file_hash return identical full-file hashes
     txt_file = tmp_path / "document.txt"
@@ -254,9 +254,9 @@ def test_scanner_and_extractor_hash_alignment(tmp_path):
     assert extractor_mp3_hash == hashlib.sha256(audio_data).hexdigest()
 
 
-@patch("app.core.resilient_file_ops.IS_WINDOWS", True)
-@patch("app.core.resilient_file_ops.MAX_ATTEMPTS", 3)
-@patch("app.core.resilient_file_ops.RETRY_DELAY", 0.01)
+@patch("smart_autosorter.core.resilient_file_ops.IS_WINDOWS", True)
+@patch("smart_autosorter.core.resilient_file_ops.MAX_ATTEMPTS", 3)
+@patch("smart_autosorter.core.resilient_file_ops.RETRY_DELAY", 0.01)
 @patch("gc.collect")
 @patch("time.sleep")
 def test_resilient_file_hash_retry_and_gc(mock_sleep, mock_collect):
@@ -277,9 +277,9 @@ def test_resilient_file_hash_retry_and_gc(mock_sleep, mock_collect):
     assert mock_sleep.call_count == 2
 
 
-@patch("app.core.resilient_file_ops.IS_WINDOWS", False)
-@patch("app.core.resilient_file_ops.MAX_ATTEMPTS", 1)
-@patch("app.core.resilient_file_ops.RETRY_DELAY", 0.0)
+@patch("smart_autosorter.core.resilient_file_ops.IS_WINDOWS", False)
+@patch("smart_autosorter.core.resilient_file_ops.MAX_ATTEMPTS", 1)
+@patch("smart_autosorter.core.resilient_file_ops.RETRY_DELAY", 0.0)
 @patch("gc.collect")
 @patch("time.sleep")
 def test_resilient_file_hash_non_windows_no_retry(mock_sleep, mock_collect):
@@ -369,9 +369,9 @@ def test_has_open_write_handle_live_file_modes(tmp_path):
     assert has_open_write_handle(target) is False
 
     with (
-        patch("app.core.resilient_file_ops.sys.platform", "win32"),
+        patch("smart_autosorter.core.resilient_file_ops.sys.platform", "win32"),
         patch(
-            "app.core.resilient_file_ops._has_open_write_handle_windows",
+            "smart_autosorter.core.resilient_file_ops._has_open_write_handle_windows",
             return_value=True,
         ) as mock_win,
     ):
@@ -379,9 +379,9 @@ def test_has_open_write_handle_live_file_modes(tmp_path):
         mock_win.assert_called_once()
 
     with (
-        patch("app.core.resilient_file_ops.sys.platform", "darwin"),
+        patch("smart_autosorter.core.resilient_file_ops.sys.platform", "darwin"),
         patch(
-            "app.core.resilient_file_ops._has_open_write_handle_psutil",
+            "smart_autosorter.core.resilient_file_ops._has_open_write_handle_psutil",
             return_value=False,
         ) as mock_psutil,
     ):
@@ -513,7 +513,7 @@ def test_has_open_write_handle_psutil_and_darwin_modes(tmp_path):
     procs_same_pid = [_FakeProc(os.getpid(), [SimpleNamespace(path=str(target), fd=9)])]
 
     with (
-        patch("app.core.resilient_file_ops.sys.platform", "darwin"),
+        patch("smart_autosorter.core.resilient_file_ops.sys.platform", "darwin"),
         patch.dict(
             sys.modules, {"fcntl": _make_fake_fcntl(lambda _fd, _cmd: os.O_RDONLY)}
         ),
@@ -522,7 +522,7 @@ def test_has_open_write_handle_psutil_and_darwin_modes(tmp_path):
         assert _has_open_write_handle_psutil(str(target), st.st_dev, st.st_ino) is False
 
     with (
-        patch("app.core.resilient_file_ops.sys.platform", "darwin"),
+        patch("smart_autosorter.core.resilient_file_ops.sys.platform", "darwin"),
         patch.dict(
             sys.modules, {"fcntl": _make_fake_fcntl(lambda _fd, _cmd: os.O_WRONLY)}
         ),
@@ -531,14 +531,14 @@ def test_has_open_write_handle_psutil_and_darwin_modes(tmp_path):
         assert _has_open_write_handle_psutil(str(target), st.st_dev, st.st_ino) is True
 
     with (
-        patch("app.core.resilient_file_ops.sys.platform", "darwin"),
+        patch("smart_autosorter.core.resilient_file_ops.sys.platform", "darwin"),
         patch.dict(sys.modules, {"fcntl": _make_fake_fcntl(_raise_ebadf)}),
         patch("psutil.process_iter", return_value=procs_same_pid),
     ):
         assert _has_open_write_handle_psutil(str(target), st.st_dev, st.st_ino) is False
 
     with (
-        patch("app.core.resilient_file_ops.sys.platform", "win32"),
+        patch("smart_autosorter.core.resilient_file_ops.sys.platform", "win32"),
         patch("ctypes.CDLL", side_effect=OSError("no libc on win32")),
         patch("psutil.process_iter", return_value=procs_same_pid),
     ):
@@ -723,7 +723,7 @@ def test_collect_open_write_inodes_psutil_and_dispatch(tmp_path):
     with (
         patch("psutil.process_iter", return_value=procs),
         patch(
-            "app.core.resilient_file_ops._darwin_fd_has_write_flag",
+            "smart_autosorter.core.resilient_file_ops._darwin_fd_has_write_flag",
             return_value=True,
         ),
     ):
@@ -732,13 +732,13 @@ def test_collect_open_write_inodes_psutil_and_dispatch(tmp_path):
     assert (darwin_st.st_dev, darwin_st.st_ino) in snap
     assert (ro_st.st_dev, ro_st.st_ino) not in snap
 
-    with patch("app.core.resilient_file_ops.sys.platform", "win32"):
+    with patch("smart_autosorter.core.resilient_file_ops.sys.platform", "win32"):
         assert snapshot_open_write_handles() is None
 
     with (
-        patch("app.core.resilient_file_ops.sys.platform", "linux"),
+        patch("smart_autosorter.core.resilient_file_ops.sys.platform", "linux"),
         patch(
-            "app.core.resilient_file_ops._collect_open_write_inodes_linux",
+            "smart_autosorter.core.resilient_file_ops._collect_open_write_inodes_linux",
             return_value=frozenset({(1, 2)}),
         ) as mock_linux,
     ):
@@ -746,9 +746,9 @@ def test_collect_open_write_inodes_psutil_and_dispatch(tmp_path):
         mock_linux.assert_called_once()
 
     with (
-        patch("app.core.resilient_file_ops.sys.platform", "darwin"),
+        patch("smart_autosorter.core.resilient_file_ops.sys.platform", "darwin"),
         patch(
-            "app.core.resilient_file_ops._collect_open_write_inodes_psutil",
+            "smart_autosorter.core.resilient_file_ops._collect_open_write_inodes_psutil",
             return_value=frozenset({(3, 4)}),
         ) as mock_psutil,
     ):

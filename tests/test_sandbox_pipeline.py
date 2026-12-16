@@ -5,8 +5,8 @@ import json
 import pytest
 
 import sandbox_cli
-from app.core.pipeline import SortPipeline
-from app.core.session import AppSession
+from smart_autosorter.core.pipeline import SortPipeline
+from smart_autosorter.core.session import AppSession
 
 
 @pytest.fixture

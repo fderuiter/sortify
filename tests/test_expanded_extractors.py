@@ -16,17 +16,17 @@ from PIL import Image
 from pptx import Presentation
 from pptx.util import Inches
 
-from app.config import Settings
-from app.core.analyzer import IncrementalAnalyzer
-from app.core.exceptions import ArchiveSafetyError
-from app.core.extractor import (
+from smart_autosorter.config import Settings
+from smart_autosorter.core.analyzer import IncrementalAnalyzer
+from smart_autosorter.core.exceptions import ArchiveSafetyError
+from smart_autosorter.core.extractor import (
     ExtractionStatus,
     build_corpus_generator,
     evaluate_text_confidence,
     extract_file_text,
     process_item_worker,
 )
-from app.core.extractor_strategies import (
+from smart_autosorter.core.extractor_strategies import (
     DocxExtractor,
     EmlExtractor,
     HtmlExtractor,
@@ -41,16 +41,19 @@ from app.core.extractor_strategies import (
     YamlExtractor,
     registry,
 )
-from app.core.forensic_scanner import SUPPORTED_DOC_EXTENSIONS, ForensicScanner
-from app.core.jev_classifier import (
+from smart_autosorter.core.forensic_scanner import (
+    SUPPORTED_DOC_EXTENSIONS,
+    ForensicScanner,
+)
+from smart_autosorter.core.jev_classifier import (
     JevClassifierEngine,
     _extract_docx_snippet,
     _extract_pptx_snippet,
 )
-from app.core.pipeline import SortPipeline
-from app.core.policy_engine import PolicyEngine
-from app.core.resilient_file_ops import resilient_file_hash
-from app.core.session import AppSession
+from smart_autosorter.core.pipeline import SortPipeline
+from smart_autosorter.core.policy_engine import PolicyEngine
+from smart_autosorter.core.resilient_file_ops import resilient_file_hash
+from smart_autosorter.core.session import AppSession
 
 ALL_EXPECTED_EXTENSIONS = {
     # Existing 12
@@ -663,7 +666,8 @@ def test_bmp_tiff_and_webp_ocr_respect_dimension_and_timeout_limits(tmp_path, mo
 
     fake_reader.readtext.side_effect = _fake_readtext
     mocker.patch(
-        "app.core.extractor_strategies.get_ocr_reader", return_value=fake_reader
+        "smart_autosorter.core.extractor_strategies.get_ocr_reader",
+        return_value=fake_reader,
     )
 
     settings = Settings(IMAGE_MAX_DIMENSION=500, VISION_ENGINE="easyocr")
@@ -822,7 +826,7 @@ def test_forensic_scanner_and_policy_engine_accept_new_formats(tmp_path):
 @pytest.mark.anyio
 async def test_dropzone_modal_accepts_newly_supported_formats(tmp_path):
     """Verify DropZoneModal stages and accepts newly supported document, data, email, and image formats."""
-    from app.ui.tui import DropZoneModal
+    from smart_autosorter.ui.tui import DropZoneModal
     from tests.test_dropzone_modal import DummySettings, ModalTestApp, _wait_for
 
     deck = tmp_path / "slides.pptx"

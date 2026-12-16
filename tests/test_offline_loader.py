@@ -7,13 +7,13 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.core.offline_loader import (
+from smart_autosorter.core.offline_loader import (
     Florence2VisualProcessor,
     ModelWeightsNotFoundError,
     OfflineModelLoader,
     OfflineModelLoadError,
 )
-from app.core.shared_registry import SharedModelRegistry
+from smart_autosorter.core.shared_registry import SharedModelRegistry
 
 pytestmark = [pytest.mark.slow, pytest.mark.ml]
 
@@ -24,7 +24,7 @@ def trust_model_folders(monkeypatch):
     monkeypatch.setattr(
         OfflineModelLoader, "_verify_candidate", classmethod(lambda cls, m, p: True)
     )
-    from app.core.security_advisory import (
+    from smart_autosorter.core.security_advisory import (
         SecurityAdvisoryClient,
         SecurityAdvisoryResult,
     )
@@ -325,7 +325,7 @@ def test_florence2_visual_processor_mock_load_and_run(mocker, trust_model_folder
 
     # Mock file path resolution
     mocker.patch(
-        "app.core.offline_loader.OfflineModelLoader.resolve_model_path",
+        "smart_autosorter.core.offline_loader.OfflineModelLoader.resolve_model_path",
         return_value="/mock/florence-2",
     )
 
@@ -385,7 +385,7 @@ def test_shared_registry_get_florence_processor(mocker):
 
 def test_florence2_hashes_registry_registration():
     """Verify that required Florence-2 model files are registered in HASHES dictionary without script files."""
-    from app.core.hashes_registry import HASHES
+    from smart_autosorter.core.hashes_registry import HASHES
 
     assert "florence-2" in HASHES
     florence_hashes = HASHES["florence-2"]
@@ -400,7 +400,9 @@ def test_florence2_pre_execution_integrity_valid_bundle(tmp_path, mocker):
     pytest.importorskip("transformers")
     import hashlib
 
-    mocker.patch("app.core.security_advisory.SecurityAdvisoryClient.check_advisory")
+    mocker.patch(
+        "smart_autosorter.core.security_advisory.SecurityAdvisoryClient.check_advisory"
+    )
 
     f1_content = b'{"model_type": "florence2"}'
     f4_content = b"model_weights"
@@ -422,7 +424,7 @@ def test_florence2_pre_execution_integrity_valid_bundle(tmp_path, mocker):
     )
 
     mocker.patch(
-        "app.core.offline_loader.OfflineModelLoader.resolve_model_path",
+        "smart_autosorter.core.offline_loader.OfflineModelLoader.resolve_model_path",
         return_value=str(tmp_path),
     )
     mock_model = MagicMock()
@@ -477,7 +479,7 @@ def test_florence2_pre_execution_integrity_tampered_bundle_aborts(tmp_path, mock
     )
 
     mocker.patch(
-        "app.core.offline_loader.OfflineModelLoader.resolve_model_path",
+        "smart_autosorter.core.offline_loader.OfflineModelLoader.resolve_model_path",
         return_value=str(tmp_path),
     )
     mock_transformers = MagicMock()
@@ -648,7 +650,7 @@ def test_tampered_sidecar_weights_never_become_resolvable(
         OfflineModelLoader.resolve_model_path("mymodel")
     sidecar.unlink()
 
-    from app.config import get_app_dir
+    from smart_autosorter.config import get_app_dir
 
     app_dir = get_app_dir()
     assert not (app_dir / "mymodel").exists()
@@ -702,7 +704,7 @@ def test_working_directory_is_not_searched(tmp_path, monkeypatch, isolated_home)
 
 def test_verify_integrity_fails_on_any_missing_registered_file(tmp_path):
     """A missing registered file fails verification instead of skipping the rest."""
-    from app.core.exceptions import HashVerificationError  # noqa: F401
+    from smart_autosorter.core.exceptions import HashVerificationError  # noqa: F401
 
     (tmp_path / "a.bin").write_bytes(b"a")
     registry = SharedModelRegistry()
@@ -718,9 +720,9 @@ def test_offline_load_skips_network_advisory_when_pinned_hashes_match(
     tmp_path, monkeypatch, isolated_home
 ):
     """Offline model load skips external advisory HTTP requests when all local files match pinned SHA-256 digests."""
-    from app.core.exceptions import ModelVerificationError
-    from app.core.hashes_registry import HASHES
-    from app.core.security_advisory import (
+    from smart_autosorter.core.exceptions import ModelVerificationError
+    from smart_autosorter.core.hashes_registry import HASHES
+    from smart_autosorter.core.security_advisory import (
         SecurityAdvisoryClient,
         SecurityAdvisoryResult,
     )
@@ -780,8 +782,8 @@ def test_cold_load_model_and_florence2_hash_safetensors_once(
     monkeypatch, isolated_home
 ):
     """Cold OfflineModelLoader.load_model and Florence2VisualProcessor.load hash model.safetensors once."""
-    from app.core import resilient_file_ops
-    from app.core.hashes_registry import HASHES
+    from smart_autosorter.core import resilient_file_ops
+    from smart_autosorter.core.hashes_registry import HASHES
 
     model_dir = isolated_home / ".smart-autosorter" / "offline_bundle" / "florence-2"
     model_dir.mkdir(parents=True)
@@ -825,7 +827,7 @@ def test_cold_load_model_and_florence2_hash_safetensors_once(
             sys.modules, {"transformers": mock_transformers, "torch": mock_torch}
         ),
         patch(
-            "app.core.resilient_file_ops.resilient_file_hash",
+            "smart_autosorter.core.resilient_file_ops.resilient_file_hash",
             side_effect=counting_hash,
         ),
     ):

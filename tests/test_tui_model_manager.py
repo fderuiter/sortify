@@ -9,9 +9,9 @@ from unittest.mock import patch
 import pytest
 from textual.widgets import Input, Label, ProgressBar
 
-from app.config import AppSettings
-from app.core.downloader import DownloadManager
-from app.ui.tui import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.downloader import DownloadManager
+from smart_autosorter.ui.tui import (
     AutoSorterTUI,
     ModelManagerModal,
     SettingsModal,
@@ -250,7 +250,8 @@ def test_model_manager_retry_download(temp_workspace):
 
             with (
                 patch(
-                    "app.core.downloader.is_onnxruntime_available", return_value=True
+                    "smart_autosorter.core.downloader.is_onnxruntime_available",
+                    return_value=True,
                 ),
                 patch.object(DownloadManager, "start_download") as mock_start,
             ):
@@ -314,7 +315,8 @@ def test_model_manager_proxy_setting_sync(temp_workspace):
 
             with (
                 patch(
-                    "app.core.downloader.is_onnxruntime_available", return_value=True
+                    "smart_autosorter.core.downloader.is_onnxruntime_available",
+                    return_value=True,
                 ),
                 patch.object(DownloadManager, "start_download"),
             ):
@@ -352,7 +354,7 @@ def test_model_manager_verification_status_requires_complete_tokenizer_bundle(
     """Removing vocab.txt or tokenizer_config.json changes verification label to an incomplete warning instead of Valid."""
     import hashlib
 
-    from app.core.shared_registry import SharedModelRegistry
+    from smart_autosorter.core.shared_registry import SharedModelRegistry
 
     app_dir = os.path.join(temp_workspace, "autosorter_app")
     monkeypatch.setenv("AUTOSORTER_APP_DIR", app_dir)
@@ -486,8 +488,8 @@ def test_model_manager_ml_guidance_and_80x24_button_containment(
                 # Populate verified weights without onnxruntime -> literal ([AI: Fallback]) suffix renders intact
                 import hashlib
 
-                from app.core.downloader import _VERIFICATION_CACHE
-                from app.core.shared_registry import SharedModelRegistry
+                from smart_autosorter.core.downloader import _VERIFICATION_CACHE
+                from smart_autosorter.core.shared_registry import SharedModelRegistry
 
                 model_dir = os.path.join(app_dir, "model")
                 os.makedirs(model_dir, exist_ok=True)
@@ -546,7 +548,8 @@ def test_model_manager_proxy_input_is_masked(temp_workspace):
 
             with (
                 patch(
-                    "app.core.downloader.is_onnxruntime_available", return_value=True
+                    "smart_autosorter.core.downloader.is_onnxruntime_available",
+                    return_value=True,
                 ),
                 patch.object(DownloadManager, "start_download"),
             ):
@@ -565,7 +568,7 @@ def test_model_manager_save_provisioning_persists_all_fields_without_download(
     """Saving provisioning settings persists all five fields without downloading and reloads them on reopen."""
     from textual.widgets import Button, Select
 
-    from app.core.security_advisory import SecurityAdvisoryClient
+    from smart_autosorter.core.security_advisory import SecurityAdvisoryClient
 
     settings_path = str(tmp_path / "settings.json")
     workspace = tmp_path / "workspace"
@@ -713,8 +716,8 @@ def test_model_manager_provisioning_validation_rejects_invalid_and_redacts_proxy
     tmp_path,
 ) -> None:
     """Invalid mirror URLs, hosts, advisory endpoints, or proxies fail inline with no partial writes or credential leaks."""
-    from app.core.downloader import DEFAULT_MODEL_URL
-    from app.core.security_advisory import DEFAULT_ADVISORY_ENDPOINT
+    from smart_autosorter.core.downloader import DEFAULT_MODEL_URL
+    from smart_autosorter.core.security_advisory import DEFAULT_ADVISORY_ENDPOINT
 
     settings_path = str(tmp_path / "settings.json")
     workspace = tmp_path / "workspace"
@@ -746,7 +749,7 @@ def test_model_manager_provisioning_validation_rejects_invalid_and_redacts_proxy
             ).value = "ftp://alice:proxy-pass@proxy.example.com:8080"
 
             with patch(
-                "app.ui.notifications.notify",
+                "smart_autosorter.ui.notifications.notify",
                 side_effect=lambda msg, type="info", **_kw: notifications.append(
                     (msg, type)
                 ),
@@ -789,7 +792,7 @@ def test_model_manager_provisioning_validation_rejects_invalid_and_redacts_proxy
 
 def test_model_manager_provisioning_save_oserror_reports_failure(tmp_path) -> None:
     """Simulating OSError in settings._save() keeps modal open and surfaces inline, toast, and SR errors."""
-    from app.core.downloader import DEFAULT_MODEL_URL
+    from smart_autosorter.core.downloader import DEFAULT_MODEL_URL
 
     settings_path = str(tmp_path / "settings.json")
     workspace = tmp_path / "workspace"
@@ -820,7 +823,7 @@ def test_model_manager_provisioning_save_oserror_reports_failure(tmp_path) -> No
                     AppSettings, "_save", side_effect=OSError("Read-only file system")
                 ),
                 patch(
-                    "app.ui.notifications.notify",
+                    "smart_autosorter.ui.notifications.notify",
                     side_effect=lambda msg, type="info", **_kw: notifications.append(
                         (msg, type)
                     ),
@@ -909,7 +912,7 @@ def test_model_manager_whisper_status_plain_language_labels(tmp_path) -> None:
 
             for state_payload, expected_label in cases:
                 with patch(
-                    "app.core.model_registry.inspect_whisper_runtime_state",
+                    "smart_autosorter.core.model_registry.inspect_whisper_runtime_state",
                     return_value=state_payload,
                 ):
                     modal._refresh_ui_state(force=True)
@@ -926,7 +929,7 @@ def test_model_manager_whisper_status_plain_language_labels(tmp_path) -> None:
 
 def test_model_manager_progress_only_ticks_skip_full_ui_refresh(temp_workspace):
     """Progress-only download ticks update progress widgets without calling _refresh_ui_state or _refresh_app_status."""
-    from app.core.downloader import DownloadState
+    from smart_autosorter.core.downloader import DownloadState
 
     async def _test():
         settings = AppSettings()
@@ -996,7 +999,7 @@ def test_model_registry_caches_find_spec_probes_across_calls(monkeypatch):
     import importlib.util
     import sys
 
-    from app.core import model_registry
+    from smart_autosorter.core import model_registry
 
     calls: list[str] = []
 
@@ -1036,7 +1039,7 @@ async def _wait_for_screen_type(app, pilot, screen_type, max_steps: int = 20):
 
 def test_unsaved_model_manager_modal_accessibility_audit() -> None:
     """UnsavedModelManagerModal passes WCAG 2.1 accessibility inspection."""
-    from app.ui.modals.models import UnsavedModelManagerModal
+    from smart_autosorter.ui.modals.models import UnsavedModelManagerModal
 
     modal = UnsavedModelManagerModal()
     violations = inspect_tui_component(modal)
@@ -1049,7 +1052,7 @@ def test_model_manager_clean_close_skips_prompt_and_excludes_ephemeral_controls(
     """Clean close and edits to excluded ephemeral controls dismiss directly without prompting."""
     from textual.widgets import Button, Checkbox
 
-    from app.ui.modals.models import UnsavedModelManagerModal
+    from smart_autosorter.ui.modals.models import UnsavedModelManagerModal
 
     settings_path = str(tmp_path / "settings.json")
     workspace = tmp_path / "workspace"
@@ -1110,7 +1113,7 @@ def test_model_manager_dirty_close_prompts_keep_editing_and_discard_reverts_stag
     """Dirty close prompts on Escape/#btn-close; Keep Editing preserves edits; Discard leaves staged AI consent unchanged."""
     from textual.widgets import Button, Switch
 
-    from app.ui.modals.models import UnsavedModelManagerModal
+    from smart_autosorter.ui.modals.models import UnsavedModelManagerModal
 
     settings_path = str(tmp_path / "settings.json")
     workspace = tmp_path / "workspace"
@@ -1184,7 +1187,7 @@ def test_model_manager_save_and_close_persists_both_columns_and_dismisses(
     """Save & Close saves dirty left-column path and right-column provisioning fields and dismisses."""
     from textual.widgets import Button, Select
 
-    from app.ui.modals.models import UnsavedModelManagerModal
+    from smart_autosorter.ui.modals.models import UnsavedModelManagerModal
 
     settings_path = str(tmp_path / "settings.json")
     workspace = tmp_path / "workspace"
@@ -1250,7 +1253,7 @@ def test_model_manager_save_and_close_validation_failure_keeps_modal_open(
     """Save & Close validation failure on either or both columns keeps ModelManagerModal open with inline errors."""
     from textual.widgets import Button
 
-    from app.ui.modals.models import UnsavedModelManagerModal
+    from smart_autosorter.ui.modals.models import UnsavedModelManagerModal
 
     settings_path = str(tmp_path / "settings.json")
     workspace = tmp_path / "workspace"
@@ -1303,7 +1306,7 @@ def test_model_manager_partial_save_after_start_download_keeps_paths_dirty(
     """Starting a download saves right-column provisioning while left-column path edits still prompt on close."""
     from textual.widgets import Button, Checkbox
 
-    from app.ui.modals.models import UnsavedModelManagerModal
+    from smart_autosorter.ui.modals.models import UnsavedModelManagerModal
 
     settings_path = str(tmp_path / "settings.json")
     workspace = tmp_path / "workspace"
@@ -1384,7 +1387,7 @@ def test_unsaved_settings_modal_copy_clarifies_saved_model_manager_changes(
     """UnsavedSettingsModal #lbl-unsaved-info clarifies that saved Model Manager changes are already applied."""
     from textual.widgets import Static
 
-    from app.ui.modals.settings import UnsavedSettingsModal
+    from smart_autosorter.ui.modals.settings import UnsavedSettingsModal
 
     settings_path = str(tmp_path / "settings.json")
     workspace = tmp_path / "workspace"
@@ -1467,7 +1470,7 @@ def test_model_manager_browse_buttons_populate_inputs_and_fallback_on_error(
     """Native Browse buttons populate all 5 local path inputs and fall back to manual input on NativeDialogError."""
     from textual.widgets import Button
 
-    from app.core.native_dialog import NativeDialogError
+    from smart_autosorter.core.native_dialog import NativeDialogError
 
     settings_path = str(tmp_path / "settings.json")
     workspace = tmp_path / "workspace"
@@ -1491,7 +1494,7 @@ def test_model_manager_browse_buttons_populate_inputs_and_fallback_on_error(
 
             # 1) Directory picker for EasyOCR
             with patch(
-                "app.core.native_dialog.select_native_directory",
+                "smart_autosorter.core.native_dialog.select_native_directory",
                 return_value=chosen_ocr,
             ) as mock_dir:
                 modal.query_one("#btn-browse-easyocr", Button).press()
@@ -1514,7 +1517,7 @@ def test_model_manager_browse_buttons_populate_inputs_and_fallback_on_error(
             )
             for btn_id, inp_id, picked_path, expected_exts in file_cases:
                 with patch(
-                    "app.core.native_dialog.select_native_file",
+                    "smart_autosorter.core.native_dialog.select_native_file",
                     return_value=picked_path,
                 ) as mock_file:
                     modal.query_one(btn_id, Button).press()
@@ -1526,7 +1529,7 @@ def test_model_manager_browse_buttons_populate_inputs_and_fallback_on_error(
 
             # 3) NativeDialogError shows inline warning and focuses manual input without crashing
             with patch(
-                "app.core.native_dialog.select_native_file",
+                "smart_autosorter.core.native_dialog.select_native_file",
                 side_effect=NativeDialogError("No display"),
             ):
                 modal.query_one("#btn-browse-offline-zip", Button).press()
@@ -1563,7 +1566,7 @@ def test_model_manager_offline_zip_enter_submits_hydration(tmp_path) -> None:
             await pilot.pause(0.05)
 
             with patch(
-                "app.core.offline_loader.OfflineModelLoader.hydrate_sidecar_models",
+                "smart_autosorter.core.offline_loader.OfflineModelLoader.hydrate_sidecar_models",
                 return_value=True,
             ) as mock_hydrate:
                 await pilot.press("enter")

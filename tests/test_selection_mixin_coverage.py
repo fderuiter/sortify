@@ -1,10 +1,10 @@
-"""Unit and integration tests for SelectionActionsMixin in app/ui/mixins/selection.py."""
+"""Unit and integration tests for SelectionActionsMixin in smart_autosorter/ui/mixins/selection.py."""
 
 import pytest
 from textual.widgets import Tree
 
-from app.config import AppSettings
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.config import AppSettings
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 
 @pytest.fixture
@@ -217,7 +217,10 @@ async def test_executable_plan_filtering(sample_tui_app):
 
 
 def test_build_info_key_index_matches_find_key_for_info():
-    from app.ui.mixins.selection import _build_info_key_index, _find_key_for_info
+    from smart_autosorter.ui.mixins.selection import (
+        _build_info_key_index,
+        _find_key_for_info,
+    )
 
     root_file = {"__type__": "file", "target_filename": "root.pdf"}
     nested_file = {"__type__": "file", "target_filename": "nested.pdf"}
@@ -250,7 +253,7 @@ def test_build_info_key_index_matches_find_key_for_info():
 async def test_selection_loops_do_not_call_find_key_for_info(
     sample_tui_app, monkeypatch
 ):
-    from app.ui.mixins import selection as selection_mod
+    from smart_autosorter.ui.mixins import selection as selection_mod
 
     def _forbid_find_key_for_info(*_args, **_kwargs):
         raise AssertionError("_find_key_for_info must not be called in selection loops")
@@ -336,10 +339,12 @@ async def test_selection_loops_do_not_call_find_key_for_info(
 def test_unenriched_file_dicts_fallback_to_plan_index(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
-    from app.ui.mixins import selection as selection_mod
+    from smart_autosorter.ui.mixins import selection as selection_mod
 
     monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path))
-    monkeypatch.setattr("app.core.session_catalog.find_abandoned_sessions", lambda: [])
+    monkeypatch.setattr(
+        "smart_autosorter.core.session_catalog.find_abandoned_sessions", lambda: []
+    )
 
     def _forbid_find_key_for_info(*_args, **_kwargs):
         raise AssertionError("_find_key_for_info must not be called")
@@ -393,10 +398,12 @@ def test_unenriched_file_dicts_fallback_to_plan_index(tmp_path, monkeypatch):
 def test_plan_first_precedence_in_toggle_lock_and_rate_selected(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
-    from app.ui.mixins import selection as selection_mod
+    from smart_autosorter.ui.mixins import selection as selection_mod
 
     monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path))
-    monkeypatch.setattr("app.core.session_catalog.find_abandoned_sessions", lambda: [])
+    monkeypatch.setattr(
+        "smart_autosorter.core.session_catalog.find_abandoned_sessions", lambda: []
+    )
 
     settings = AppSettings()
     app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path))

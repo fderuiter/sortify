@@ -11,18 +11,18 @@ import pytest
 from reportlab.pdfgen import canvas
 from textual.widgets import Checkbox, Input, Select
 
-from app.config import AppSettings
-from app.core.daemon import ContinuousWatchdogDaemon, DaemonState
-from app.core.db_conn import get_db_connection
-from app.core.extractor import extract_file_text, get_file_hash
-from app.core.jev_classifier import JevClassificationResult
-from app.core.metadata import MetadataPass, evaluate_static_file_routing
-from app.core.pipeline import SortPipeline
-from app.core.policy_engine import PolicyEngine
-from app.core.session import AppSession
-from app.ui.modals.drop_zone import DropZoneModal
-from app.ui.modals.rules import RuleEditModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.daemon import ContinuousWatchdogDaemon, DaemonState
+from smart_autosorter.core.db_conn import get_db_connection
+from smart_autosorter.core.extractor import extract_file_text, get_file_hash
+from smart_autosorter.core.jev_classifier import JevClassificationResult
+from smart_autosorter.core.metadata import MetadataPass, evaluate_static_file_routing
+from smart_autosorter.core.pipeline import SortPipeline
+from smart_autosorter.core.policy_engine import PolicyEngine
+from smart_autosorter.core.session import AppSession
+from smart_autosorter.ui.modals.drop_zone import DropZoneModal
+from smart_autosorter.ui.modals.rules import RuleEditModal
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 pytestmark = pytest.mark.usefixtures("isolated_app_dir")
 
@@ -316,7 +316,7 @@ async def test_keyword_and_learned_rules_across_batch_daemon_and_rule_edit_modal
     )
     try:
         with patch(
-            "app.core.jev_classifier.JevClassifierEngine.classify",
+            "smart_autosorter.core.jev_classifier.JevClassifierEngine.classify",
             return_value=fake_jev,
         ):
             await daemon._triage_file_path(str(daemon_pdf))
@@ -394,7 +394,7 @@ def test_top_priority_static_policies_bypass_extraction_without_sqlite_poisoning
     try:
         pipeline = SortPipeline(session, base_dir=str(ws), settings=settings)
         with patch(
-            "app.core.extractor.extract_file_text", wraps=extract_file_text
+            "smart_autosorter.core.extractor.extract_file_text", wraps=extract_file_text
         ) as spy_extract:
             plan = pipeline.plan(run_metadata_pass=True)
             assert spy_extract.call_count == 0
@@ -519,7 +519,7 @@ def test_sparse_pdf_preserves_embedded_text_when_ocr_unavailable(
         pad_dense=False,
     )
     with patch(
-        "app.core.extractor_strategies.extract_text_from_image",
+        "smart_autosorter.core.extractor_strategies.extract_text_from_image",
         side_effect=FileNotFoundError("EasyOCR weights missing"),
     ):
         extracted = extract_file_text(str(sparse_pdf))

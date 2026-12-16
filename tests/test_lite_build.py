@@ -4,8 +4,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.core.extractor_strategies import ImageExtractor, XlsxExtractor
-from app.core.verifier import is_ml_available
+from smart_autosorter.core.extractor_strategies import ImageExtractor, XlsxExtractor
+from smart_autosorter.core.verifier import is_ml_available
 
 pytestmark = pytest.mark.cross_platform
 
@@ -34,7 +34,9 @@ def test_xlsx_extractor_fallback():
 
 def test_image_extractor_fallback():
     extractor = ImageExtractor()
-    with patch("app.core.extractor_strategies.get_ocr_reader", return_value=None):
+    with patch(
+        "smart_autosorter.core.extractor_strategies.get_ocr_reader", return_value=None
+    ):
         with patch("PIL.Image.open", return_value=MagicMock()):
             res = extractor.extract("dummy.png")
             assert res == "[STATUS:ERROR: Vision Model Offline]"

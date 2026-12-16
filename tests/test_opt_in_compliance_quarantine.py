@@ -8,23 +8,23 @@ import os
 import pytest
 from textual.widgets import Input, Switch
 
-from app.cli.quarantine_cli import handle_quarantine_command
-from app.config import AppSettings, Settings
-from app.core.daemon import ContinuousWatchdogDaemon, DaemonState
-from app.core.db import Database
-from app.core.db_conn import clear_connection_cache
-from app.core.db_worker import DBWorker
-from app.core.jev_classifier import JevClassifierEngine
-from app.core.mover import AsyncMoveEngine
-from app.core.pipeline import SortPipeline
-from app.core.quarantine_interceptor import QuarantineInterceptorService
-from app.core.rule_templates import apply_starter_templates
-from app.core.scanner import get_files_recursively
-from app.core.session import AppSession
-from app.ui.a11y import inspect_tui_component
-from app.ui.modals.settings import SettingsModal
-from app.ui.modals.wizard import WizardModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.cli.quarantine_cli import handle_quarantine_command
+from smart_autosorter.config import AppSettings, Settings
+from smart_autosorter.core.daemon import ContinuousWatchdogDaemon, DaemonState
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_conn import clear_connection_cache
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.jev_classifier import JevClassifierEngine
+from smart_autosorter.core.mover import AsyncMoveEngine
+from smart_autosorter.core.pipeline import SortPipeline
+from smart_autosorter.core.quarantine_interceptor import QuarantineInterceptorService
+from smart_autosorter.core.rule_templates import apply_starter_templates
+from smart_autosorter.core.scanner import get_files_recursively
+from smart_autosorter.core.session import AppSession
+from smart_autosorter.ui.a11y import inspect_tui_component
+from smart_autosorter.ui.modals.settings import SettingsModal
+from smart_autosorter.ui.modals.wizard import WizardModal
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 
 @pytest.fixture

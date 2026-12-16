@@ -215,7 +215,7 @@ def test_opt_in_bot_pr_is_eligible():
         title="refactor: improve internal helper",
         author="stitch",
         labels=["automerge"],
-        changed_files=["app/core/analyzer.py"],
+        changed_files=["smart_autosorter/core/analyzer.py"],
         additions=15,
         deletions=3,
     )
@@ -231,7 +231,7 @@ def test_production_pr_without_automerge_label_is_blocked():
         title="feat: new sorting heuristic",
         author="stitch",
         labels=[],
-        changed_files=["app/core/policy_engine.py"],
+        changed_files=["smart_autosorter/core/policy_engine.py"],
         additions=30,
         deletions=10,
     )
@@ -248,7 +248,7 @@ def test_draft_pr_is_blocked():
         author="jules",
         is_draft=True,
         labels=["automerge"],
-        changed_files=["app/core/resilient_file_ops.py"],
+        changed_files=["smart_autosorter/core/resilient_file_ops.py"],
         additions=10,
         deletions=2,
     )
@@ -263,7 +263,7 @@ def test_sensitive_path_is_blocked():
         title="fix: crypto initialization",
         author="stitch",
         labels=["automerge"],
-        changed_files=["app/core/crypto.py"],
+        changed_files=["smart_autosorter/core/crypto.py"],
         additions=5,
         deletions=1,
     )
@@ -466,11 +466,11 @@ def test_dependency_manifests_sensitive_unless_dependabot():
 @pytest.mark.parametrize(
     "path",
     [
-        "app/core/resilient_file_ops.py",
-        "app/core/ledger.py",
-        "app/core/db.py",
-        "app/core/db_conn.py",
-        "app/core/db_worker.py",
+        "smart_autosorter/core/resilient_file_ops.py",
+        "smart_autosorter/core/ledger.py",
+        "smart_autosorter/core/db.py",
+        "smart_autosorter/core/db_conn.py",
+        "smart_autosorter/core/db_worker.py",
     ],
 )
 def test_data_safety_modules_are_protected(path):
@@ -494,7 +494,7 @@ def test_dependencies_label_does_not_skip_the_opt_in():
         title="chore: bump helper",
         author="stitch",
         labels=["dependencies"],
-        changed_files=["app/core/analyzer.py"],
+        changed_files=["smart_autosorter/core/analyzer.py"],
         additions=2,
         deletions=1,
     )
@@ -628,7 +628,7 @@ def test_automated_security_patch_sensitive_path_is_blocked():
         author="github-actions[bot]",
         is_security_patch=True,
         labels=["security", "dependencies", "automerge"],
-        changed_files=["uv.lock", "app/core/crypto.py"],
+        changed_files=["uv.lock", "smart_autosorter/core/crypto.py"],
         additions=20,
         deletions=10,
         dependency_update_type="minor",

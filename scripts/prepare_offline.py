@@ -679,14 +679,14 @@ def stage_verified_onnx_model(
     """Stage and cryptographically verify the 7-file ONNX bundle into ``bundle_dir / 'model'``."""
     model_dest = bundle_dir / "model"
     try:
-        from app.core.downloader import (
+        from smart_autosorter.core.downloader import (
             _REQUIRED_BUNDLE_FILES,
             DEFAULT_MODEL_URL,
             provision_model_cli,
             resolve_default_model_dir,
             verify_downloaded_model,
         )
-        from app.core.shared_registry import SharedModelRegistry
+        from smart_autosorter.core.shared_registry import SharedModelRegistry
 
         expected_hashes = SharedModelRegistry.get_instance().get_expected_hashes(
             "model_download"

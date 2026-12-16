@@ -5,10 +5,10 @@ from unittest.mock import patch
 
 import pytest
 
-from app.config import AppSettings
-from app.core.analyzer_strategies import GenerativeNamingStrategy
-from app.core.db_conn import clear_connection_cache
-from app.core.session import AppSession
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.analyzer_strategies import GenerativeNamingStrategy
+from smart_autosorter.core.db_conn import clear_connection_cache
+from smart_autosorter.core.session import AppSession
 
 
 @pytest.fixture
@@ -38,8 +38,10 @@ def test_session_dual_path_resolution_local_priority(mock_app_session_env):
     settings.AI_CONSENT_GRANTED = True
 
     # Mock get_base_path and get_app_dir to control path resolution
-    with patch("app.config.get_app_dir", return_value=Path(app_temp)):
-        with patch("app.core.path_utils.get_base_path", return_value=base_temp):
+    with patch("smart_autosorter.config.get_app_dir", return_value=Path(app_temp)):
+        with patch(
+            "smart_autosorter.core.path_utils.get_base_path", return_value=base_temp
+        ):
             session = AppSession(settings, base_dir=base_temp)
             assert (
                 Path(session.analyzer.model_path).resolve()
@@ -57,8 +59,10 @@ def test_session_dual_path_resolution_user_fallback(mock_app_session_env):
     settings = AppSettings()
     settings.AI_CONSENT_GRANTED = True
 
-    with patch("app.config.get_app_dir", return_value=Path(app_temp)):
-        with patch("app.core.path_utils.get_base_path", return_value=base_temp):
+    with patch("smart_autosorter.config.get_app_dir", return_value=Path(app_temp)):
+        with patch(
+            "smart_autosorter.core.path_utils.get_base_path", return_value=base_temp
+        ):
             session = AppSession(settings, base_dir=base_temp)
             assert (
                 Path(session.analyzer.model_path).resolve()
@@ -72,8 +76,10 @@ def test_session_dual_path_resolution_no_model(mock_app_session_env):
     settings = AppSettings()
     settings.AI_CONSENT_GRANTED = True
 
-    with patch("app.config.get_app_dir", return_value=Path(app_temp)):
-        with patch("app.core.path_utils.get_base_path", return_value=base_temp):
+    with patch("smart_autosorter.config.get_app_dir", return_value=Path(app_temp)):
+        with patch(
+            "smart_autosorter.core.path_utils.get_base_path", return_value=base_temp
+        ):
             session = AppSession(settings, base_dir=base_temp)
             assert session.analyzer.model_path is None
 
@@ -87,8 +93,10 @@ def test_strategy_dual_path_resolution_local_priority(mock_app_session_env):
     user_model = os.path.join(app_temp, "model")
     os.makedirs(user_model)
 
-    with patch("app.config.get_app_dir", return_value=Path(app_temp)):
-        with patch("app.core.path_utils.get_base_path", return_value=base_temp):
+    with patch("smart_autosorter.config.get_app_dir", return_value=Path(app_temp)):
+        with patch(
+            "smart_autosorter.core.path_utils.get_base_path", return_value=base_temp
+        ):
             strategy = GenerativeNamingStrategy()
             assert Path(strategy.model_path).resolve() == Path(local_model).resolve()
 
@@ -99,7 +107,9 @@ def test_strategy_dual_path_resolution_user_fallback(mock_app_session_env):
     user_model = os.path.join(app_temp, "model")
     os.makedirs(user_model)
 
-    with patch("app.config.get_app_dir", return_value=Path(app_temp)):
-        with patch("app.core.path_utils.get_base_path", return_value=base_temp):
+    with patch("smart_autosorter.config.get_app_dir", return_value=Path(app_temp)):
+        with patch(
+            "smart_autosorter.core.path_utils.get_base_path", return_value=base_temp
+        ):
             strategy = GenerativeNamingStrategy()
             assert Path(strategy.model_path).resolve() == Path(user_model).resolve()

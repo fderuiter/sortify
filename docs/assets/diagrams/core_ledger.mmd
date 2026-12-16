@@ -6,7 +6,7 @@ flowchart TD
     crypto_event -->|Redact Secrets| sanitizer
     sanitizer -->|Commit Event| audit_table
     audit_table --> audit_query
-    click crypto_event "docs/api_reference.md#appcorecrypto" "Key Lifecycle Event"
-    click sanitizer "docs/api_reference.md#appcoreledger" "sanitize_audit_metadata"
-    click audit_table "docs/api_reference.md#appcoreledger" "Key Audit Table"
-    click audit_query "docs/api_reference.md#appcoreledger" "get_key_audit_events"
+    click crypto_event "docs/api_reference.md#smart_autosortercorecrypto" "Key Lifecycle Event"
+    click sanitizer "docs/api_reference.md#smart_autosortercoreledger" "sanitize_audit_metadata"
+    click audit_table "docs/api_reference.md#smart_autosortercoreledger" "Key Audit Table"
+    click audit_query "docs/api_reference.md#smart_autosortercoreledger" "get_key_audit_events"

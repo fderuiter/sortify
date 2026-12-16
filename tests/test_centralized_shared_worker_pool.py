@@ -4,9 +4,9 @@ import time
 
 import pytest
 
-from app.core.db_worker import DBWorker
-from app.core.mover import execute_moves
-from app.core.shared_registry import SharedWorkerPool
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.mover import execute_moves
+from smart_autosorter.core.shared_registry import SharedWorkerPool
 
 
 class DummyDB:
@@ -45,7 +45,7 @@ def test_db_worker_background_job_routes_through_shared_pool():
     sandboxed_states = []
 
     def background_task(arg):
-        from app.core.shared_registry import _thread_local
+        from smart_autosorter.core.shared_registry import _thread_local
 
         executed_threads.append(threading.current_thread().name)
         sandboxed_states.append(getattr(_thread_local, "sandboxed", False))
@@ -100,7 +100,7 @@ def test_mover_chunked_relocation_routes_through_shared_pool(tmp_path, monkeypat
     hm = DummyHistoryManager()
 
     executed_threads = set()
-    from app.core import mover
+    from smart_autosorter.core import mover
 
     orig_process = mover._process_move_item
 
@@ -155,7 +155,7 @@ def test_concurrent_high_load_thread_bound(tmp_path):
 
 def test_shared_worker_pool_wrap_offline():
     """Verify _wrap_offline helper enforces sandbox context and restores thread-local state."""
-    from app.core.network_guard import _thread_local
+    from smart_autosorter.core.network_guard import _thread_local
 
     pool = SharedWorkerPool.get_instance()
 

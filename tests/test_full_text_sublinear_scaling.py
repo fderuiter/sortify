@@ -2,9 +2,9 @@ from unittest.mock import MagicMock, patch
 
 from sklearn.feature_extraction.text import TfidfVectorizer
 
-from app.core.analyzer_strategies import GenerativeNamingStrategy
-from app.core.db import Database
-from app.core.db_worker import DBWorker
+from smart_autosorter.core.analyzer_strategies import GenerativeNamingStrategy
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_worker import DBWorker
 
 
 def test_tfidf_vocabulary_fitted_exclusively_on_historical(tmp_path):

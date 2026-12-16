@@ -1,6 +1,8 @@
 """Tests for clinical document renamer and metadata extraction."""
 
-from app.plugins.clinical_compliance.clinical_renamer import ClinicalRenamer
+from smart_autosorter.plugins.clinical_compliance.clinical_renamer import (
+    ClinicalRenamer,
+)
 
 
 def test_extract_protocol_id_from_filename():

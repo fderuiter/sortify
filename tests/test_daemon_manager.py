@@ -13,9 +13,9 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from textual.widgets import Button, DataTable, Input, Static
 
-from app.config import AppSettings
-from app.core.daemon import start_daemon, validate_watch_directory
-from app.core.ipc import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.daemon import start_daemon, validate_watch_directory
+from smart_autosorter.core.ipc import (
     DaemonIPCClient,
     get_daemons_dir,
     get_pid_file_path,
@@ -24,9 +24,9 @@ from app.core.ipc import (
     list_active_daemons,
     read_pid_file,
 )
-from app.ui.modals.daemon import DaemonWatchManagerModal
-from app.ui.modals.settings import SettingsModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.ui.modals.daemon import DaemonWatchManagerModal
+from smart_autosorter.ui.modals.settings import SettingsModal
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 pytestmark = pytest.mark.xdist_group(name="tui_scan_daemon")
 
@@ -94,7 +94,7 @@ def _run_cli(
     env["AUTOSORTER_APP_DIR"] = str(app_dir)
     env["PYTHON_KEYRING_BACKEND"] = "keyring.backends.fail.Keyring"
     return subprocess.run(
-        [sys.executable, "-m", "app.main", *args],
+        [sys.executable, "-m", "smart_autosorter.main", *args],
         cwd=str(cwd),
         env=env,
         capture_output=True,
@@ -323,7 +323,7 @@ def test_spawn_detached_daemon_settings_file_arg_and_deduplication(
     """spawn_detached_daemon passes --settings-file (never --config) unless extra_args sets a source."""
     from types import SimpleNamespace
 
-    from app.core.daemon import spawn_detached_daemon
+    from smart_autosorter.core.daemon import spawn_detached_daemon
 
     watch_dir = tmp_path / "watched"
     watch_dir.mkdir()
@@ -351,8 +351,8 @@ def test_spawn_detached_daemon_settings_file_arg_and_deduplication(
         return {"pid": 43210, "socket_path": "/tmp/fake.sock"}
 
     monkeypatch.setattr("subprocess.Popen", _fake_popen)
-    monkeypatch.setattr("app.core.ipc.read_pid_file", _fake_read_pid_file)
-    monkeypatch.setattr("app.core.ipc.is_process_alive", lambda _pid: True)
+    monkeypatch.setattr("smart_autosorter.core.ipc.read_pid_file", _fake_read_pid_file)
+    monkeypatch.setattr("smart_autosorter.core.ipc.is_process_alive", lambda _pid: True)
 
     result = spawn_detached_daemon(
         str(watch_dir),
@@ -379,7 +379,7 @@ def test_spawn_detached_daemon_skips_missing_settings_filepath(
     """spawn_detached_daemon omits --settings-file when settings.filepath is empty or missing."""
     from types import SimpleNamespace
 
-    from app.core.daemon import spawn_detached_daemon
+    from smart_autosorter.core.daemon import spawn_detached_daemon
 
     watch_dir = tmp_path / "watched"
     watch_dir.mkdir()
@@ -405,8 +405,12 @@ def test_spawn_detached_daemon_skips_missing_settings_filepath(
             return None if pid_calls == 1 else {"pid": 43211, "socket_path": None}
 
         monkeypatch.setattr("subprocess.Popen", _fake_popen)
-        monkeypatch.setattr("app.core.ipc.read_pid_file", _fake_read_pid_file)
-        monkeypatch.setattr("app.core.ipc.is_process_alive", lambda _pid: True)
+        monkeypatch.setattr(
+            "smart_autosorter.core.ipc.read_pid_file", _fake_read_pid_file
+        )
+        monkeypatch.setattr(
+            "smart_autosorter.core.ipc.is_process_alive", lambda _pid: True
+        )
 
         spawn_detached_daemon(str(watch_dir), fake_settings, startup_timeout=2.0)
         assert len(captured_cmds) == 1
@@ -421,7 +425,10 @@ def test_spawn_detached_daemon_surfaces_bounded_stderr_on_premature_exit(
     """Premature child exit includes bounded stderr output in RuntimeError and cleans up temp file."""
     from typing import Any
 
-    from app.core.daemon import _MAX_STARTUP_STDERR_BYTES, spawn_detached_daemon
+    from smart_autosorter.core.daemon import (
+        _MAX_STARTUP_STDERR_BYTES,
+        spawn_detached_daemon,
+    )
 
     watch_dir = tmp_path / "watched"
     watch_dir.mkdir()
@@ -443,7 +450,7 @@ def test_spawn_detached_daemon_surfaces_bounded_stderr_on_premature_exit(
         return _FailingProc()
 
     monkeypatch.setattr("subprocess.Popen", _fake_popen)
-    monkeypatch.setattr("app.core.ipc.read_pid_file", lambda _dir: None)
+    monkeypatch.setattr("smart_autosorter.core.ipc.read_pid_file", lambda _dir: None)
 
     with pytest.raises(RuntimeError) as exc_info:
         spawn_detached_daemon(str(watch_dir), None, startup_timeout=2.0)
@@ -462,7 +469,7 @@ def test_spawn_detached_daemon_real_child_premature_exit_surfaces_stderr(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A real detached child failing argument parsing surfaces argparse stderr in RuntimeError."""
-    from app.core.daemon import spawn_detached_daemon
+    from smart_autosorter.core.daemon import spawn_detached_daemon
 
     app_dir = tmp_path / "app_state"
     watch_dir = tmp_path / "watched"
@@ -576,10 +583,10 @@ def test_tui_poll_aggregates_watch_directories(
         }
 
         with (
-            patch("app.core.ipc.read_pid_file", side_effect=fake_read_pid),
-            patch("app.core.ipc.is_process_alive", return_value=True),
+            patch("smart_autosorter.core.ipc.read_pid_file", side_effect=fake_read_pid),
+            patch("smart_autosorter.core.ipc.is_process_alive", return_value=True),
             patch(
-                "app.core.ipc.DaemonIPCClient.send_command",
+                "smart_autosorter.core.ipc.DaemonIPCClient.send_command",
                 new_callable=AsyncMock,
                 return_value=telemetry,
             ),
@@ -671,11 +678,14 @@ def test_daemon_watch_manager_modal_add_start_toggle_stop_remove(
             return {}
 
         with (
-            patch("app.core.daemon.spawn_detached_daemon", side_effect=fake_spawn),
-            patch("app.core.ipc.read_pid_file", side_effect=fake_read_pid),
-            patch("app.core.ipc.is_process_alive", return_value=True),
             patch(
-                "app.core.ipc.DaemonIPCClient.send_command",
+                "smart_autosorter.core.daemon.spawn_detached_daemon",
+                side_effect=fake_spawn,
+            ),
+            patch("smart_autosorter.core.ipc.read_pid_file", side_effect=fake_read_pid),
+            patch("smart_autosorter.core.ipc.is_process_alive", return_value=True),
+            patch(
+                "smart_autosorter.core.ipc.DaemonIPCClient.send_command",
                 new_callable=AsyncMock,
                 side_effect=fake_send,
             ),
@@ -903,10 +913,10 @@ def test_daemon_watch_manager_modal_telemetry_detail_pane_and_states(
         app = AutoSorterTUI(settings=settings, base_dir=str(base_dir), skip_wizard=True)
 
         with (
-            patch("app.core.ipc.read_pid_file", side_effect=fake_read_pid),
-            patch("app.core.ipc.is_process_alive", return_value=True),
+            patch("smart_autosorter.core.ipc.read_pid_file", side_effect=fake_read_pid),
+            patch("smart_autosorter.core.ipc.is_process_alive", return_value=True),
             patch(
-                "app.core.ipc.DaemonIPCClient.send_command",
+                "smart_autosorter.core.ipc.DaemonIPCClient.send_command",
                 autospec=True,
                 side_effect=fake_send,
             ),
@@ -987,7 +997,7 @@ def test_daemon_watch_manager_modal_browse_button_selects_and_handles_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Browse button runs select_native_directory on a worker thread and populates #input-watch-dir."""
-    from app.core.native_dialog import NativeDialogError
+    from smart_autosorter.core.native_dialog import NativeDialogError
 
     monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_state"))
     base_dir = tmp_path / "workspace"
@@ -1009,7 +1019,7 @@ def test_daemon_watch_manager_modal_browse_button_selects_and_handles_error(
             modal = app.screen
 
             with patch(
-                "app.core.native_dialog.select_native_directory",
+                "smart_autosorter.core.native_dialog.select_native_directory",
                 return_value=str(chosen_dir),
             ) as mock_pick:
                 await pilot.click("#btn-browse-watch")
@@ -1021,7 +1031,7 @@ def test_daemon_watch_manager_modal_browse_button_selects_and_handles_error(
                 )
 
             with patch(
-                "app.core.native_dialog.select_native_directory",
+                "smart_autosorter.core.native_dialog.select_native_directory",
                 side_effect=NativeDialogError("No GUI available"),
             ):
                 await pilot.click("#btn-browse-watch")
@@ -1118,10 +1128,10 @@ def test_daemon_watch_manager_modal_surfaces_partial_ipc_errors(
         app = AutoSorterTUI(settings=settings, base_dir=str(base_dir), skip_wizard=True)
 
         with (
-            patch("app.core.ipc.read_pid_file", side_effect=fake_read_pid),
-            patch("app.core.ipc.is_process_alive", return_value=True),
+            patch("smart_autosorter.core.ipc.read_pid_file", side_effect=fake_read_pid),
+            patch("smart_autosorter.core.ipc.is_process_alive", return_value=True),
             patch(
-                "app.core.ipc.DaemonIPCClient.send_command",
+                "smart_autosorter.core.ipc.DaemonIPCClient.send_command",
                 autospec=True,
                 side_effect=fake_send,
             ),
@@ -1234,13 +1244,13 @@ def test_daemon_watch_manager_remove_aborts_on_ipc_stop_error_or_alive_process(
         app = AutoSorterTUI(settings=settings, base_dir=str(base_dir), skip_wizard=True)
 
         with (
-            patch("app.core.ipc.read_pid_file", side_effect=fake_read_pid),
+            patch("smart_autosorter.core.ipc.read_pid_file", side_effect=fake_read_pid),
             patch(
-                "app.core.ipc.is_process_alive",
+                "smart_autosorter.core.ipc.is_process_alive",
                 side_effect=lambda _pid: bool(scenario["alive"]),
             ),
             patch(
-                "app.core.ipc.DaemonIPCClient.send_command",
+                "smart_autosorter.core.ipc.DaemonIPCClient.send_command",
                 autospec=True,
                 side_effect=fake_send,
             ),
@@ -1485,11 +1495,14 @@ def test_daemon_watch_manager_syncs_lifecycle_buttons_across_states_and_busy_exi
         app = AutoSorterTUI(settings=settings, base_dir=str(base_dir), skip_wizard=True)
 
         with (
-            patch("app.core.daemon.spawn_detached_daemon", side_effect=fake_spawn),
-            patch("app.core.ipc.read_pid_file", side_effect=fake_read_pid),
-            patch("app.core.ipc.is_process_alive", return_value=True),
             patch(
-                "app.core.ipc.DaemonIPCClient.send_command",
+                "smart_autosorter.core.daemon.spawn_detached_daemon",
+                side_effect=fake_spawn,
+            ),
+            patch("smart_autosorter.core.ipc.read_pid_file", side_effect=fake_read_pid),
+            patch("smart_autosorter.core.ipc.is_process_alive", return_value=True),
+            patch(
+                "smart_autosorter.core.ipc.DaemonIPCClient.send_command",
                 autospec=True,
                 side_effect=fake_send,
             ),
@@ -1681,7 +1694,7 @@ def test_daemon_watch_manager_syncs_lifecycle_buttons_across_states_and_busy_exi
 
 def test_sort_override_registry_parity_with_parent_parser() -> None:
     """Every action on build_sort_override_parent() is covered by SORT_OVERRIDE_FLAG_REGISTRY."""
-    from app.cli.settings_args import (
+    from smart_autosorter.cli.settings_args import (
         SORT_OVERRIDE_FLAG_REGISTRY,
         build_sort_override_parent,
     )
@@ -1731,7 +1744,7 @@ def test_collect_daemon_forward_args_tri_state_and_existing_flags() -> None:
     """_collect_daemon_forward_args serializes tri-state booleans and preserves existing flags."""
     import argparse
 
-    from app.main import _collect_daemon_forward_args
+    from smart_autosorter.main import _collect_daemon_forward_args
 
     # Empty / None namespace produces no flags
     empty_ns = argparse.Namespace(
@@ -1866,8 +1879,8 @@ def test_handle_daemon_command_forwards_hierarchy_and_renaming_without_mutating_
     """Detached daemon start forwards hierarchy/renaming overrides and leaves settings.json untouched."""
     import json
 
-    from app.config import AppSettings
-    from app.main import build_parser, handle_daemon_command
+    from smart_autosorter.config import AppSettings
+    from smart_autosorter.main import build_parser, handle_daemon_command
 
     watch_dir = tmp_path / "watched"
     watch_dir.mkdir()
@@ -1897,7 +1910,9 @@ def test_handle_daemon_command_forwards_hierarchy_and_renaming_without_mutating_
             "socket_path": "/tmp/fake.sock",
         }
 
-    monkeypatch.setattr("app.core.daemon.spawn_detached_daemon", _fake_spawn)
+    monkeypatch.setattr(
+        "smart_autosorter.core.daemon.spawn_detached_daemon", _fake_spawn
+    )
 
     parser = build_parser()
     args = parser.parse_args(["daemon", "start", str(watch_dir), *cli_flags])
@@ -1995,8 +2010,8 @@ def test_detached_daemon_forwarded_args_roundtrip_matches_foreground(
     """Parsing forwarded child args and applying overrides matches foreground mode identically."""
     import json
 
-    from app.config import AppSettings
-    from app.main import (
+    from smart_autosorter.config import AppSettings
+    from smart_autosorter.main import (
         _collect_daemon_forward_args,
         apply_config_overrides,
         build_parser,
@@ -2068,8 +2083,8 @@ def test_daemon_start_warns_on_non_daemon_report_flags(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Passing --export-report or --report-format to daemon start emits a stderr warning and omits them."""
-    from app.config import AppSettings
-    from app.main import build_parser, handle_daemon_command
+    from smart_autosorter.config import AppSettings
+    from smart_autosorter.main import build_parser, handle_daemon_command
 
     watch_dir = tmp_path / "watched"
     watch_dir.mkdir()
@@ -2094,7 +2109,9 @@ def test_daemon_start_warns_on_non_daemon_report_flags(
             "socket_path": "/tmp/fake.sock",
         }
 
-    monkeypatch.setattr("app.core.daemon.spawn_detached_daemon", _fake_spawn)
+    monkeypatch.setattr(
+        "smart_autosorter.core.daemon.spawn_detached_daemon", _fake_spawn
+    )
 
     parser = build_parser()
     args = parser.parse_args(
@@ -2127,7 +2144,7 @@ def test_cli_daemon_watch_add_list_remove_and_errors(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """CLI daemon watch supports list, add (validated & deduplicated), remove, --json, and emit_cli_error."""
-    from app.main import build_parser, handle_daemon_command
+    from smart_autosorter.main import build_parser, handle_daemon_command
 
     d1 = tmp_path / "folder_a"
     d2 = tmp_path / "folder_b"
@@ -2200,7 +2217,7 @@ def test_cli_daemon_start_persists_watch_dir_and_respects_no_save(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """daemon start <dir> persists WATCH_DIRECTORIES by default and skips persistence with --no-save."""
-    from app.main import build_parser, handle_daemon_command
+    from smart_autosorter.main import build_parser, handle_daemon_command
 
     d1 = tmp_path / "save_default"
     d2 = tmp_path / "skip_save"
@@ -2225,7 +2242,9 @@ def test_cli_daemon_start_persists_watch_dir_and_respects_no_save(
             "socket_path": "/tmp/fake.sock",
         }
 
-    monkeypatch.setattr("app.core.daemon.spawn_detached_daemon", _fake_spawn)
+    monkeypatch.setattr(
+        "smart_autosorter.core.daemon.spawn_detached_daemon", _fake_spawn
+    )
     parser = build_parser()
 
     # --no-save leaves settings.json untouched
@@ -2248,7 +2267,7 @@ def test_cli_daemon_health_prints_last_error_and_preserves_json(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """daemon health prints Last Error when degraded and preserves last_error in --json mode."""
-    from app.main import build_parser, handle_daemon_command
+    from smart_autosorter.main import build_parser, handle_daemon_command
 
     watch_dir = tmp_path / "degraded_dir"
     watch_dir.mkdir()
@@ -2298,7 +2317,7 @@ def test_cli_daemon_events_limit_plain_and_json(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """daemon events --limit calls recent_events RPC and formats plain text and --json output."""
-    from app.main import build_parser, handle_daemon_command
+    from smart_autosorter.main import build_parser, handle_daemon_command
 
     watch_dir = tmp_path / "events_dir"
     watch_dir.mkdir()

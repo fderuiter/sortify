@@ -12,22 +12,22 @@ from unittest.mock import patch
 import pytest
 from textual.widgets import Button, DataTable, Label, TabbedContent
 
-from app.config import AppSettings
-from app.core.mover import execute_moves
-from app.core.moves import get_unresolved_failed_entries
-from app.core.services import acquire_services
-from app.core.session_catalog import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.mover import execute_moves
+from smart_autosorter.core.moves import get_unresolved_failed_entries
+from smart_autosorter.core.services import acquire_services
+from smart_autosorter.core.session_catalog import (
     RecoveryRollbackResult,
     find_abandoned_sessions,
 )
-from app.core.store import open_store
-from app.ui.modals.reports import AuditReportModal
-from app.ui.modals.session import (
+from smart_autosorter.core.store import open_store
+from smart_autosorter.ui.modals.reports import AuditReportModal
+from smart_autosorter.ui.modals.session import (
     MultiSessionRecoveryModal,
     RollbackConfirmModal,
     SessionRecoveryModal,
 )
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 pytestmark = [
     pytest.mark.xdist_group(name="tui_recovery_quarantine"),
@@ -161,7 +161,7 @@ async def test_incomplete_undo_rollback_routes_to_confirm_clean_only_and_restore
 
     app = AutoSorterTUI(settings=settings, base_dir=str(ws))
     with patch(
-        "app.core.session_catalog.find_abandoned_sessions",
+        "smart_autosorter.core.session_catalog.find_abandoned_sessions",
         return_value=abandoned,
     ):
         async with app.run_test(size=(100, 32)) as pilot:
@@ -237,7 +237,7 @@ async def test_real_permission_error_announces_specific_os_error_off_ui_thread(
 
     app = AutoSorterTUI(settings=settings, base_dir=str(ws))
     with patch(
-        "app.core.session_catalog.roll_back_abandoned_session",
+        "smart_autosorter.core.session_catalog.roll_back_abandoned_session",
         side_effect=_fake_rollback,
     ):
         async with app.run_test(size=(100, 30)) as pilot:
@@ -300,11 +300,11 @@ async def test_multi_session_rollback_all_skips_conflicted_and_runs_clean_on_wor
     app = AutoSorterTUI(settings=settings, base_dir=str(ws))
     with (
         patch(
-            "app.core.session_catalog.find_abandoned_sessions",
+            "smart_autosorter.core.session_catalog.find_abandoned_sessions",
             return_value=sessions,
         ),
         patch(
-            "app.core.session_catalog.roll_back_abandoned_session",
+            "smart_autosorter.core.session_catalog.roll_back_abandoned_session",
             side_effect=_fake_rollback,
         ),
     ):
@@ -362,7 +362,7 @@ async def test_persisted_move_ledger_audit_report_opens_failed_tab_and_async_ret
     retry_tids: list[int] = []
     controls_disabled_during_retry: list[bool] = []
 
-    from app.core.session import AppSession
+    from smart_autosorter.core.session import AppSession
 
     real_retry = AppSession.retry_failed_moves
 

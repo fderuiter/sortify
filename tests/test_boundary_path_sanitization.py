@@ -4,8 +4,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from app.core.path_utils import _sanitize_folder_key_with_base
-from app.core.verifier import VerificationEngine
+from smart_autosorter.core.path_utils import _sanitize_folder_key_with_base
+from smart_autosorter.core.verifier import VerificationEngine
 
 pytestmark = pytest.mark.cross_platform
 
@@ -161,9 +161,9 @@ def test_batch_moves_execute_without_invalid_path_errors():
             },
         }
 
-        from app.config import AppSettings
-        from app.core.history import HistoryManager
-        from app.core.mover import execute_moves
+        from smart_autosorter.config import AppSettings
+        from smart_autosorter.core.history import HistoryManager
+        from smart_autosorter.core.mover import execute_moves
 
         settings = AppSettings()
         history_mgr = MagicMock(spec=HistoryManager)

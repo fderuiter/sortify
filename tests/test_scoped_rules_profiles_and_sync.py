@@ -15,26 +15,29 @@ import pytest
 from pydantic import ValidationError
 from textual.widgets import Checkbox, DataTable, Input
 
-from app.config import (
+from smart_autosorter.config import (
     AppSettings,
     Settings,
     get_app_dir,
     normalize_folder_scope_key,
 )
-from app.core.db_conn import clear_connection_cache
-from app.core.downloader import resolve_default_model_dir
-from app.core.metadata import MetadataPass, matches_learned_rule_pattern
-from app.core.pipeline import SortPipeline
-from app.core.rule_scopes import resolve_profile_settings_path
-from app.core.rule_templates import apply_starter_templates, export_active_rules
-from app.core.scanner import get_files_recursively
-from app.core.services import acquire_services
-from app.core.session import AppSession
-from app.core.store import STORE_FILENAME
-from app.main import build_parser
-from app.ui.modals.edit import DirectorySelectModal
-from app.ui.modals.rules import ActiveRuleManagerModal, RuleImportModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.core.db_conn import clear_connection_cache
+from smart_autosorter.core.downloader import resolve_default_model_dir
+from smart_autosorter.core.metadata import MetadataPass, matches_learned_rule_pattern
+from smart_autosorter.core.pipeline import SortPipeline
+from smart_autosorter.core.rule_scopes import resolve_profile_settings_path
+from smart_autosorter.core.rule_templates import (
+    apply_starter_templates,
+    export_active_rules,
+)
+from smart_autosorter.core.scanner import get_files_recursively
+from smart_autosorter.core.services import acquire_services
+from smart_autosorter.core.session import AppSession
+from smart_autosorter.core.store import STORE_FILENAME
+from smart_autosorter.main import build_parser
+from smart_autosorter.ui.modals.edit import DirectorySelectModal
+from smart_autosorter.ui.modals.rules import ActiveRuleManagerModal, RuleImportModal
+from smart_autosorter.ui.tui import AutoSorterTUI
 from tests.cli_harness import run_cli
 
 

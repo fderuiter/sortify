@@ -11,22 +11,22 @@ import docx
 import openpyxl
 import pytest
 
-from app.config import AppSettings
-from app.core.analyzer import IncrementalAnalyzer, SortingPlan
-from app.core.db import Database
-from app.core.db_conn import clear_connection_cache
-from app.core.domain_contracts import SortingPlanNodeModel
-from app.core.metadata import MetadataPass
-from app.core.mover import execute_moves
-from app.core.pipeline import SortPipeline
-from app.core.plan_format import format_rule_tag
-from app.core.policy_engine import PolicyEvaluationResult
-from app.core.quarantine_interceptor import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.analyzer import IncrementalAnalyzer, SortingPlan
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_conn import clear_connection_cache
+from smart_autosorter.core.domain_contracts import SortingPlanNodeModel
+from smart_autosorter.core.metadata import MetadataPass
+from smart_autosorter.core.mover import execute_moves
+from smart_autosorter.core.pipeline import SortPipeline
+from smart_autosorter.core.plan_format import format_rule_tag
+from smart_autosorter.core.policy_engine import PolicyEvaluationResult
+from smart_autosorter.core.quarantine_interceptor import (
     QuarantineInterceptorService,
     _redact_document_to_path,
 )
-from app.core.session import AppSession
-from app.core.store import open_store
+from smart_autosorter.core.session import AppSession
+from smart_autosorter.core.store import open_store
 
 
 def _write_docx(path: Path, text: str) -> None:
@@ -299,7 +299,7 @@ def test_quarantine_interceptor_legacy_type_regex_and_unsafe_regex_fail_closed(
         source_path=str(legacy_file), base_dir=str(sample_dir)
     )
     with patch(
-        "app.core.quarantine_interceptor.PolicyEngine.evaluate_policies",
+        "smart_autosorter.core.quarantine_interceptor.PolicyEngine.evaluate_policies",
         return_value=legacy_rule,
     ):
         res_legacy = service.process_quarantine_job(staged_legacy["job_id"])
@@ -330,7 +330,7 @@ def test_quarantine_interceptor_legacy_type_regex_and_unsafe_regex_fail_closed(
         source_path=str(unsafe_file), base_dir=str(sample_dir)
     )
     with patch(
-        "app.core.quarantine_interceptor.PolicyEngine.evaluate_policies",
+        "smart_autosorter.core.quarantine_interceptor.PolicyEngine.evaluate_policies",
         return_value=unsafe_rule,
     ):
         res_unsafe = service.process_quarantine_job(staged_unsafe["job_id"])

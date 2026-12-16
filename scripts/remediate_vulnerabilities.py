@@ -164,9 +164,9 @@ def _scan_repo_ast_imports(
     tuple[tuple[str, frozenset[str]], ...],
     tuple[tuple[str, frozenset[str], frozenset[str]], ...],
 ]:
-    """Memoize AST import scans across app/, scripts/, and tests/ per repository root."""
+    """Memoize AST import scans across smart_autosorter/, scripts/, and tests/ per repository root."""
     first_party_entries: list[tuple[str, frozenset[str]]] = []
-    for folder in ("app", "scripts"):
+    for folder in ("smart_autosorter", "scripts"):
         base = resolved_root / folder
         if not base.is_dir():
             continue
@@ -327,7 +327,7 @@ def run_import_smoke_check(
     target_norm = normalize_package_name(package_name) if package_name else ""
     smoke_code = (
         "import importlib, importlib.metadata, re\n"
-        "import app, app.config, app.core, app.main\n"
+        "import smart_autosorter, smart_autosorter.config, smart_autosorter.core, smart_autosorter.main\n"
         f"target = {target_norm!r}\n"
         "if target:\n"
         "    for d in importlib.metadata.distributions():\n"
@@ -385,7 +385,7 @@ def run_local_tests(
             combined_output = (res.stdout + "\n" + res.stderr).strip()
             return res.returncode, combined_output
 
-        if (repo_root / "app").is_dir():
+        if (repo_root / "smart_autosorter").is_dir():
             smoke_rc, smoke_out = run_import_smoke_check(repo_root, package_name)
             if smoke_rc != 0:
                 logger.error(

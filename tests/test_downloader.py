@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.core.downloader import (
+from smart_autosorter.core.downloader import (
     DEFAULT_MODEL_URL,
     DiskSpaceError,
     DownloadCancelledError,
@@ -21,7 +21,7 @@ from app.core.downloader import (
     verify_downloaded_model,
     verify_temp_file_hash,
 )
-from app.core.shared_registry import SharedModelRegistry
+from smart_autosorter.core.shared_registry import SharedModelRegistry
 
 
 @pytest.fixture
@@ -34,9 +34,9 @@ def temp_model_dir():
 @pytest.fixture(autouse=True)
 def mock_security_advisory():
     with patch(
-        "app.core.security_advisory.SecurityAdvisoryClient.check_advisory"
+        "smart_autosorter.core.security_advisory.SecurityAdvisoryClient.check_advisory"
     ) as mock_check:
-        from app.core.security_advisory import SecurityAdvisoryResult
+        from smart_autosorter.core.security_advisory import SecurityAdvisoryResult
 
         mock_check.return_value = SecurityAdvisoryResult(
             has_advisory=False, details="Clean mock advisory for downloader tests"
@@ -222,7 +222,7 @@ def test_start_download_validation_prevents_downloading_state(temp_model_dir):
 
 def test_run_background_download_validation_prevents_network_unblock(temp_model_dir):
     """Verify that run_background_download rejects invalid URLs before network unblocking."""
-    from app.core.shared_registry import _thread_local
+    from smart_autosorter.core.shared_registry import _thread_local
 
     was_sandboxed = getattr(_thread_local, "sandboxed", False)
     _thread_local.sandboxed = True
@@ -276,7 +276,7 @@ def test_downloader_allowed_urls_pass_validation(valid_url):
 
 def test_downloader_sandboxing_bypass(temp_model_dir):
     # Set thread local sandboxed to True globally to simulate sandbox mode
-    from app.core.shared_registry import _thread_local
+    from smart_autosorter.core.shared_registry import _thread_local
 
     was_sandboxed = getattr(_thread_local, "sandboxed", False)
     _thread_local.sandboxed = True
@@ -579,7 +579,7 @@ def test_downloader_aborts_on_placeholder_proxy(temp_model_dir):
         captured_error.append(err)
         failure_called.set()
 
-    from app.core.downloader import NetworkError
+    from smart_autosorter.core.downloader import NetworkError
 
     run_background_download(
         DEFAULT_MODEL_URL,
@@ -678,7 +678,7 @@ def test_downloader_exponential_backoff_retry_exhausted(temp_model_dir):
     mock_opener = MagicMock()
     mock_opener.open.side_effect = open_side_effect
 
-    from app.core.downloader import NetworkError
+    from smart_autosorter.core.downloader import NetworkError
 
     with patch("urllib.request.build_opener", return_value=mock_opener):
         run_background_download(
@@ -888,7 +888,7 @@ def test_download_manager_concurrent_cancellation_guards(temp_model_dir):
         return MagicMock()
 
     with patch(
-        "app.core.downloader.run_background_download",
+        "smart_autosorter.core.downloader.run_background_download",
         side_effect=mock_run_background_download,
     ):
         dm.start_download(DEFAULT_MODEL_URL, temp_model_dir)
@@ -904,7 +904,7 @@ def test_download_manager_concurrent_cancellation_guards(temp_model_dir):
         assert dm.state["success"] is False
 
         # Stale progress update arrives from worker thread
-        from app.core.progress import ProgressUpdate
+        from smart_autosorter.core.progress import ProgressUpdate
 
         captured_callbacks["progress_callback"](
             ProgressUpdate(
@@ -958,7 +958,7 @@ def test_run_background_download_cancellation_before_completion(temp_model_dir):
     mock_opener.open.return_value.__enter__.return_value = mock_response
 
     # Intercept verify_downloaded_model so that cancel_event is set right before completion check
-    from app.core import downloader as dm_mod
+    from smart_autosorter.core import downloader as dm_mod
 
     orig_verify = dm_mod.verify_downloaded_model
 
@@ -970,7 +970,7 @@ def test_run_background_download_cancellation_before_completion(temp_model_dir):
         patch("urllib.request.build_opener", return_value=mock_opener),
         patch("shutil.disk_usage", return_value=(10000, 5000, 5000)),
         patch(
-            "app.core.downloader.verify_downloaded_model",
+            "smart_autosorter.core.downloader.verify_downloaded_model",
             side_effect=cancel_during_verification,
         ),
     ):
@@ -1234,7 +1234,7 @@ def test_is_optional_runtime_available_caches_and_resets(monkeypatch, module_nam
     import importlib.util
     import sys
 
-    from app.core.downloader import (
+    from smart_autosorter.core.downloader import (
         _RUNTIME_PROBE_CACHE,
         _is_optional_runtime_available,
         is_llama_cpp_available,
@@ -1315,7 +1315,7 @@ def test_remove_local_model_bundle_evicts_verification_cache_before_idle(
     temp_model_dir, monkeypatch
 ):
     """Verify remove_local_model_bundle evicts _VERIFICATION_CACHE before transitioning to IDLE."""
-    from app.core.downloader import (
+    from smart_autosorter.core.downloader import (
         _VERIFICATION_CACHE,
         _VERIFICATION_CACHE_LOCK,
         remove_local_model_bundle,

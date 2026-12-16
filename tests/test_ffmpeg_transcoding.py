@@ -2,7 +2,7 @@ import os
 import wave
 from unittest.mock import MagicMock, patch
 
-from app.core.extractor_strategies import AudioExtractor
+from smart_autosorter.core.extractor_strategies import AudioExtractor
 
 
 def create_compliant_wav(path):
@@ -34,7 +34,8 @@ def test_compliant_wav_bypasses_transcoding(tmp_path):
 
     with (
         patch(
-            "app.core.env_helper.spawn_background_process", return_value=mock_process
+            "smart_autosorter.core.env_helper.spawn_background_process",
+            return_value=mock_process,
         ) as mock_spawn,
         patch("shutil.which") as mock_which,
     ):
@@ -89,11 +90,12 @@ def test_non_compliant_mp3_transcoded_and_cleaned_up(tmp_path):
     with (
         patch("shutil.which", return_value="/usr/bin/ffmpeg"),
         patch(
-            "app.core.env_helper.run_background_process",
+            "smart_autosorter.core.env_helper.run_background_process",
             side_effect=mock_run_background_process,
         ) as mock_run,
         patch(
-            "app.core.env_helper.spawn_background_process", return_value=mock_whisper
+            "smart_autosorter.core.env_helper.spawn_background_process",
+            return_value=mock_whisper,
         ) as mock_spawn,
     ):
         text = extractor.extract(str(mp3_file))
@@ -140,11 +142,12 @@ def test_non_compliant_wav_transcoded_and_cleaned_up(tmp_path):
     with (
         patch("shutil.which", return_value="/usr/bin/ffmpeg"),
         patch(
-            "app.core.env_helper.run_background_process",
+            "smart_autosorter.core.env_helper.run_background_process",
             side_effect=mock_run_background_process,
         ) as mock_run,
         patch(
-            "app.core.env_helper.spawn_background_process", return_value=mock_whisper
+            "smart_autosorter.core.env_helper.spawn_background_process",
+            return_value=mock_whisper,
         ) as mock_spawn,
     ):
         text = extractor.extract(str(non_compliant_wav))
@@ -174,7 +177,7 @@ def test_ffmpeg_missing_returns_error(tmp_path):
 
     with (
         patch("shutil.which", return_value=None) as mock_which,
-        patch("app.core.env_helper.run_background_process") as mock_run,
+        patch("smart_autosorter.core.env_helper.run_background_process") as mock_run,
     ):
         text = extractor.extract(str(mp3_file))
 
@@ -197,8 +200,13 @@ def test_transcoding_failure_returns_error(tmp_path):
 
     with (
         patch("shutil.which", return_value="/usr/bin/ffmpeg"),
-        patch("app.core.env_helper.run_background_process", return_value=mock_result),
-        patch("app.core.env_helper.spawn_background_process") as mock_spawn,
+        patch(
+            "smart_autosorter.core.env_helper.run_background_process",
+            return_value=mock_result,
+        ),
+        patch(
+            "smart_autosorter.core.env_helper.spawn_background_process"
+        ) as mock_spawn,
     ):
         text = extractor.extract(str(mp3_file))
 

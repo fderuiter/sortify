@@ -8,10 +8,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.core.downloader import run_background_download
-from app.core.exceptions import ModelVerificationError
-from app.core.offline_loader import OfflineModelLoader
-from app.core.security_advisory import (
+from smart_autosorter.core.downloader import run_background_download
+from smart_autosorter.core.exceptions import ModelVerificationError
+from smart_autosorter.core.offline_loader import OfflineModelLoader
+from smart_autosorter.core.security_advisory import (
     ALLOWED_ADVISORY_HOSTS,
     SecurityAdvisoryClient,
     SecurityAdvisoryResult,
@@ -88,7 +88,7 @@ def test_active_security_advisory_blocks_and_raises_verification_error():
 
 def test_app_settings_default_policy_is_strict():
     """Verify that AppSettings.SECURITY_ADVISORY_FALLBACK_POLICY defaults to 'strict'."""
-    from app.config import AppSettings
+    from smart_autosorter.config import AppSettings
 
     settings = AppSettings()
     assert settings.SECURITY_ADVISORY_FALLBACK_POLICY == "strict"
@@ -126,7 +126,7 @@ def test_fallback_policy_strict_vs_permissive():
 
 def test_background_downloader_sandboxing_maintained_on_advisory_failure():
     """Verify that downloader thread sandboxing remains active and un-sandboxing is skipped on advisory check failure."""
-    from app.core.shared_registry import _thread_local
+    from smart_autosorter.core.shared_registry import _thread_local
 
     test_url = "https://huggingface.co/unreachable-org/model-x/resolve/main/model.onnx"
 
@@ -333,7 +333,7 @@ def test_non_json_response_handling_permissive_and_strict():
 
 def test_sandbox_state_restoration_during_advisory_check():
     """Verify thread-local sandbox state is cleanly restored after check_advisory under success and failure."""
-    from app.core.shared_registry import _thread_local
+    from smart_autosorter.core.shared_registry import _thread_local
 
     was_sandboxed = getattr(_thread_local, "sandboxed", False)
     was_reason = getattr(_thread_local, "reason", "")
@@ -577,7 +577,7 @@ def test_advisory_client_init_fails_fast_on_invalid_endpoint(invalid_endpoint):
 )
 def test_check_advisory_rejects_before_socket_unblocking(invalid_endpoint):
     """Verify check_advisory rejects invalid endpoints before socket sandboxing is unblocked."""
-    from app.core.shared_registry import _thread_local
+    from smart_autosorter.core.shared_registry import _thread_local
 
     was_sandboxed = getattr(_thread_local, "sandboxed", False)
     was_reason = getattr(_thread_local, "reason", "")
@@ -589,7 +589,9 @@ def test_check_advisory_rejects_before_socket_unblocking(invalid_endpoint):
         client = SecurityAdvisoryClient.get_instance()
         client._endpoint = invalid_endpoint
 
-        with patch("app.core.network_guard.unblock_external_network") as mock_unblock:
+        with patch(
+            "smart_autosorter.core.network_guard.unblock_external_network"
+        ) as mock_unblock:
             with pytest.raises(ModelVerificationError):
                 client.check_advisory(repo_id="test-org/test-model")
 
@@ -622,8 +624,8 @@ def test_check_advisory_cached_result_bypasses_url_validation():
 
 def test_default_advisory_endpoint_uses_hf_models_api():
     """Verify default advisory endpoint points to live Hugging Face models API."""
-    from app.config import AppSettings
-    from app.core.security_advisory import DEFAULT_ADVISORY_ENDPOINT
+    from smart_autosorter.config import AppSettings
+    from smart_autosorter.core.security_advisory import DEFAULT_ADVISORY_ENDPOINT
 
     assert DEFAULT_ADVISORY_ENDPOINT == "https://huggingface.co/api/models"
     settings = AppSettings()
@@ -711,7 +713,7 @@ def test_custom_advisory_mirror_with_trusted_model_hosts(tmp_path):
     """Verify custom HTTPS advisory mirrors work when listed in TRUSTED_MODEL_HOSTS while untrusted/HTTP remain blocked."""
     import json
 
-    from app.config import AppSettings
+    from smart_autosorter.config import AppSettings
 
     cfg_path = tmp_path / "settings.json"
     settings = AppSettings(filepath=str(cfg_path))
@@ -767,7 +769,7 @@ def test_advisory_decryption_failed_proxy_blocks_unproxied_requests():
     """Verify <DECRYPTION_FAILED> proxy raises NetworkError in _build_opener, raises in strict mode, and returns uncached fallback in permissive mode without socket traffic."""
     from types import SimpleNamespace
 
-    from app.core.downloader import NetworkError
+    from smart_autosorter.core.downloader import NetworkError
 
     broken_settings = SimpleNamespace(PROXY="<DECRYPTION_FAILED>")
 
@@ -812,13 +814,15 @@ def test_advisory_partial_settings_falls_back_to_app_settings_trusted_hosts(
     import json
     from types import SimpleNamespace
 
-    import app.config
+    import smart_autosorter.config
 
     fake_app_settings = SimpleNamespace(
         TRUSTED_MODEL_HOSTS=["mirror.partial.example.com"],
         PROXY="",
     )
-    monkeypatch.setattr(app.config, "AppSettings", lambda: fake_app_settings)
+    monkeypatch.setattr(
+        smart_autosorter.config, "AppSettings", lambda: fake_app_settings
+    )
 
     partial_settings = SimpleNamespace(SECURITY_ADVISORY_FALLBACK_POLICY="strict")
     client = SecurityAdvisoryClient(

@@ -6,9 +6,9 @@ from unittest.mock import MagicMock
 import pytest
 from textual.widgets import Button, DataTable, Input, Select
 
-from app.config import AppSettings
-from app.core.audit_reporter import generate_audit_report
-from app.ui.tui import AuditReportModal, AutoSorterTUI
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.audit_reporter import generate_audit_report
+from smart_autosorter.ui.tui import AuditReportModal, AutoSorterTUI
 
 pytestmark = pytest.mark.xdist_group(name="tui_recovery_quarantine")
 
@@ -145,7 +145,7 @@ def test_audit_report_modal_bindings_no_ctrl_c():
 
 def test_audit_report_modal_export_actions(sample_audit_report, tmp_path, monkeypatch):
     """Test JSON and CSV export buttons prompt with external path outside base_dir and block sorted-folder writes."""
-    from app.ui.modals.reports import ExportReportModal
+    from smart_autosorter.ui.modals.reports import ExportReportModal
 
     assert not any(
         getattr(b, "key", None) == "ctrl+c" for b in AuditReportModal.BINDINGS
@@ -268,7 +268,7 @@ def test_audit_report_modal_failed_queue_table_and_retry(tmp_path):
     async def _test():
         from textual.worker import WorkerCancelled
 
-        from app.core.extractor import get_file_hash
+        from smart_autosorter.core.extractor import get_file_hash
 
         src_file = tmp_path / "failed_doc.txt"
         src_file.write_text("retry content", encoding="utf-8")
@@ -329,13 +329,13 @@ def test_audit_report_modal_failed_queue_table_and_retry(tmp_path):
 
 def test_mover_retry_failed_moves(tmp_path):
     """Test mover engine retry_failed_moves re-attempting file moves."""
-    from app.core.mover import retry_failed_moves
+    from smart_autosorter.core.mover import retry_failed_moves
 
     src_file = tmp_path / "item_to_retry.pdf"
     src_file.write_text("pdf bytes content", encoding="utf-8")
     dst_file = tmp_path / "Output" / "item_to_retry.pdf"
 
-    from app.core.extractor import get_file_hash
+    from smart_autosorter.core.extractor import get_file_hash
 
     file_hash = get_file_hash(str(src_file))
 
@@ -368,7 +368,7 @@ def test_audit_report_modal_literal_status_badges_on_cards_filter_and_retry(
 
     from textual.widgets import Static
 
-    from app.core.extractor import get_file_hash
+    from smart_autosorter.core.extractor import get_file_hash
 
     def _svg_text(app: AutoSorterTUI) -> str:
         return re.sub(r"<[^>]+>", "", app.export_screenshot()).replace("&#160;", " ")

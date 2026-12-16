@@ -7,9 +7,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 from textual.widgets import ProgressBar
 
-from app.config import AppSettings
-from app.core.progress import ProgressUpdate
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.progress import ProgressUpdate
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 pytestmark = [
     pytest.mark.xdist_group(name="tui_snapshots_layout"),
@@ -110,7 +110,9 @@ def test_run_scan_worker_passes_progress_callback(tmp_path):
             f.write("test content")
 
         async with app.run_test() as pilot:
-            with patch("app.core.metadata.MetadataPass.run") as mock_meta_run:
+            with patch(
+                "smart_autosorter.core.metadata.MetadataPass.run"
+            ) as mock_meta_run:
                 worker = app.run_scan_worker()
                 await worker.wait()
 

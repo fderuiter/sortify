@@ -12,33 +12,37 @@ from unittest.mock import patch
 import pytest
 from textual.widgets import Button, DataTable, Select, Static, Tree
 
-from app.cli.quarantine_cli import handle_quarantine_command
-from app.config import AppSettings
-from app.core.audit_reporter import QUARANTINED, VERIFIED_PASS, generate_audit_report
-from app.core.db import Database
-from app.core.db_conn import clear_connection_cache
-from app.core.db_worker import DBWorker
-from app.core.domain_contracts import VALID_QUARANTINE_STATES
-from app.core.pipeline import SortResult
-from app.core.scanner import (
+from smart_autosorter.cli.quarantine_cli import handle_quarantine_command
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.audit_reporter import (
+    QUARANTINED,
+    VERIFIED_PASS,
+    generate_audit_report,
+)
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_conn import clear_connection_cache
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.domain_contracts import VALID_QUARANTINE_STATES
+from smart_autosorter.core.pipeline import SortResult
+from smart_autosorter.core.scanner import (
     ScanFilter,
     format_scan_diagnostics_summary,
     get_files_recursively,
 )
-from app.main import main
-from app.ui.markup_utils import (
+from smart_autosorter.main import main
+from smart_autosorter.ui.markup_utils import (
     format_file_inspector_lines,
     format_policy_action_label,
     format_routing_source_label,
 )
-from app.ui.mixins.tree_view import compute_routing_badge
-from app.ui.modals.quarantine import (
+from smart_autosorter.ui.mixins.tree_view import compute_routing_badge
+from smart_autosorter.ui.modals.quarantine import (
     QuarantineVaultModal,
     format_quarantine_job_label,
     format_quarantine_status_label,
 )
-from app.ui.modals.reports import AuditReportModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.ui.modals.reports import AuditReportModal
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 
 def test_scanner_counts_held_files_in_skipped_quarantine_folders(
@@ -195,8 +199,13 @@ def test_cli_sort_json_separates_quarantined_from_moved_count(
     }
 
     with (
-        patch("app.core.pipeline.SortPipeline.plan", return_value=fake_plan),
-        patch("app.core.pipeline.SortPipeline.execute", return_value=fake_outcome),
+        patch(
+            "smart_autosorter.core.pipeline.SortPipeline.plan", return_value=fake_plan
+        ),
+        patch(
+            "smart_autosorter.core.pipeline.SortPipeline.execute",
+            return_value=fake_outcome,
+        ),
         patch("sys.argv", ["smart-autosorter", "sort", str(ws), "--json"]),
         pytest.raises(SystemExit) as exc,
     ):

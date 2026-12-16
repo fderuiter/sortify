@@ -15,9 +15,9 @@ import pytest
 from textual.geometry import Spacing
 from textual.widgets import Button, Input, Static, Switch, Tree
 
-from app.config import AppSettings, Settings
-from app.core.pipeline import SortPipeline
-from app.core.scanner import (
+from smart_autosorter.config import AppSettings, Settings
+from smart_autosorter.core.pipeline import SortPipeline
+from smart_autosorter.core.scanner import (
     ScanFilter,
     discover_existing_folders,
     format_scan_diagnostics_summary,
@@ -25,13 +25,16 @@ from app.core.scanner import (
     get_files_recursively,
     get_last_scan_diagnostics,
 )
-from app.core.session import AppSession
-from app.ui.a11y import inspect_tui_component
-from app.ui.layout import ModalBox
-from app.ui.modals.edit import DirectorySelectModal, UnsavedWorkspaceSwitchModal
-from app.ui.modals.settings import SettingsModal
-from app.ui.modals.wizard import WizardModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.core.session import AppSession
+from smart_autosorter.ui.a11y import inspect_tui_component
+from smart_autosorter.ui.layout import ModalBox
+from smart_autosorter.ui.modals.edit import (
+    DirectorySelectModal,
+    UnsavedWorkspaceSwitchModal,
+)
+from smart_autosorter.ui.modals.settings import SettingsModal
+from smart_autosorter.ui.modals.wizard import WizardModal
+from smart_autosorter.ui.tui import AutoSorterTUI
 from tests.cli_harness import invoke_cli as _invoke_cli_inproc
 
 pytestmark = pytest.mark.xdist_group(name="tui_scan_daemon")
@@ -361,9 +364,9 @@ def test_single_pass_directory_checks_rel_path_samples_and_api_snapshot(
         "_Compliance_Quarantine"
     ]
 
-    # Verify lazy app.config import and intact scanner API snapshot
+    # Verify lazy smart_autosorter.config import and intact scanner API snapshot
     repo_root = Path(__file__).resolve().parents[1]
-    scanner_src = (repo_root / "app" / "core" / "scanner.py").read_text(
+    scanner_src = (repo_root / "smart_autosorter" / "core" / "scanner.py").read_text(
         encoding="utf-8"
     )
     scanner_ast = ast.parse(scanner_src)
@@ -374,9 +377,9 @@ def test_single_pass_directory_checks_rel_path_samples_and_api_snapshot(
     ]
     for imp in top_level_imports:
         if isinstance(imp, ast.ImportFrom):
-            assert imp.module != "app.config"
+            assert imp.module != "smart_autosorter.config"
         elif isinstance(imp, ast.Import):
-            assert all(alias.name != "app.config" for alias in imp.names)
+            assert all(alias.name != "smart_autosorter.config" for alias in imp.names)
 
     from scripts.validate_signatures import _extract_module_signatures_from_tree
 
@@ -844,8 +847,8 @@ def test_bounded_nested_file_counting_cap_and_symlink_safety(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Bounded nested-file counting stops at 500 regular files, ignores symlinks/junctions, and formats diagnostics."""
-    from app.core import scanner as scanner_mod
-    from app.core.scanner import (
+    from smart_autosorter.core import scanner as scanner_mod
+    from smart_autosorter.core.scanner import (
         ScanDiagnostics,
         _count_skipped_nested_files,
         format_scan_diagnostics_items,
@@ -1360,7 +1363,7 @@ def test_tui_mixed_folder_depth_badge_summary_footer_and_rescan(
             assert reloaded.SCAN_MAX_DEPTH == 0
 
         # Also verify 100-column layout: footer keeps ? Help visible/unclipped and tree summary shows readable [D] hint
-        from app.ui.modals.edit import NewFolderModal
+        from smart_autosorter.ui.modals.edit import NewFolderModal
 
         settings_100 = AppSettings(filepath=str(settings_file))
         settings_100._settings_model.AI_CONSENT_GRANTED = False

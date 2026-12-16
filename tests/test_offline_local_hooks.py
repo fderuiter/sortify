@@ -16,7 +16,6 @@ import yaml
 
 import scripts.diagram_schema as diagram_schema
 import scripts.run_actionlint as run_actionlint_mod
-from app.core.text_utils import contains_secrets, sanitize_secret_patterns
 from scripts.classify_pr import PRMetadata, classify_pr
 from scripts.install_git_hooks import install_git_hooks
 from scripts.run_actionlint import (
@@ -29,6 +28,7 @@ from scripts.run_secret_scan import (
     enumerate_working_tree_paths,
     run_secret_scan,
 )
+from smart_autosorter.core.text_utils import contains_secrets, sanitize_secret_patterns
 from tests.conftest import pytest_runtest_logreport
 from tests.synthetic_secrets import (
     make_anthropic_key,
@@ -73,10 +73,12 @@ def _init_temp_repo(repo_dir: Path) -> None:
     _git(repo_dir, "config", "user.email", "test@example.com")
     shutil.copy2(REPO_ROOT / ".gitignore", repo_dir / ".gitignore")
     shutil.copy2(REPO_ROOT / ".gitleaks.toml", repo_dir / ".gitleaks.toml")
-    (repo_dir / "app").mkdir(parents=True, exist_ok=True)
+    (repo_dir / "smart_autosorter").mkdir(parents=True, exist_ok=True)
     (repo_dir / "tests").mkdir(parents=True, exist_ok=True)
-    (repo_dir / "app" / "sample.py").write_text("VALUE = 1\n", encoding="utf-8")
-    _git(repo_dir, "add", ".gitignore", ".gitleaks.toml", "app/sample.py")
+    (repo_dir / "smart_autosorter" / "sample.py").write_text(
+        "VALUE = 1\n", encoding="utf-8"
+    )
+    _git(repo_dir, "add", ".gitignore", ".gitleaks.toml", "smart_autosorter/sample.py")
     _git(repo_dir, "commit", "--quiet", "-m", "init")
 
 
@@ -177,8 +179,9 @@ def test_precommit_config_uses_only_offline_local_hooks():
     catalog_hook = hooks["audit-tui-catalog"]
     assert catalog_hook.get("language") == "system"
     assert catalog_hook.get("pass_filenames") is False
-    assert "uv run --no-sync python -m app.ui.catalog --audit-only" == catalog_hook.get(
-        "entry"
+    assert (
+        "uv run --no-sync python -m smart_autosorter.ui.catalog --audit-only"
+        == catalog_hook.get("entry")
     )
 
     ty_hook = hooks["ty-check"]
@@ -483,10 +486,10 @@ def test_staged_secret_force_staged_dotenv_and_partial_staging_fail_both_modes(
     repo_tracked = tmp_path / "repo_tracked"
     _init_temp_repo(repo_tracked)
     secret = make_stripe_key("ABCDEF1234567890abcdef1234")
-    (repo_tracked / "app" / "sample.py").write_text(
+    (repo_tracked / "smart_autosorter" / "sample.py").write_text(
         f'API_TOKEN = "{secret}"\n', encoding="utf-8"
     )
-    _git(repo_tracked, "add", "app/sample.py")
+    _git(repo_tracked, "add", "smart_autosorter/sample.py")
 
     assert (
         run_secret_scan(
@@ -508,7 +511,9 @@ def test_staged_secret_force_staged_dotenv_and_partial_staging_fail_both_modes(
     )
 
     # Case 2: Partial staging edge case — secret remains staged in index while working-tree file is cleaned
-    (repo_tracked / "app" / "sample.py").write_text("VALUE = 2\n", encoding="utf-8")
+    (repo_tracked / "smart_autosorter" / "sample.py").write_text(
+        "VALUE = 2\n", encoding="utf-8"
+    )
     assert (
         run_secret_scan(
             mode="staged",
@@ -581,11 +586,15 @@ def test_sortify_key_document_filenames_allowed_while_credentials_rejected(
             "",
         ]
     )
-    (repo_dir / "app" / "benign_keys.py").write_text(benign_code, encoding="utf-8")
+    (repo_dir / "smart_autosorter" / "benign_keys.py").write_text(
+        benign_code, encoding="utf-8"
+    )
     (repo_dir / "tests" / "test_benign_keys.py").write_text(
         benign_code, encoding="utf-8"
     )
-    _git(repo_dir, "add", "app/benign_keys.py", "tests/test_benign_keys.py")
+    _git(
+        repo_dir, "add", "smart_autosorter/benign_keys.py", "tests/test_benign_keys.py"
+    )
 
     assert (
         run_secret_scan(
@@ -940,7 +949,7 @@ def test_pr_adding_key_fixture_and_redaction_test_stays_low_risk_eligible():
         author="contributor",
         labels=["automerge"],
         changed_files=[
-            "app/ui/catalog.py",
+            "smart_autosorter/ui/catalog.py",
             "tests/test_notifications.py",
         ],
         additions=28,
@@ -992,15 +1001,15 @@ def test_ty_check_hook_catches_broken_callers_fixed_diagnostics_and_deleted_file
         "[tool.ty.environment]\npython-version = '3.12'\n", encoding="utf-8"
     )
     (repo_dir / "README.md").write_text("# Sortify\n", encoding="utf-8")
-    (repo_dir / "app" / "__init__.py").write_text("", encoding="utf-8")
-    (repo_dir / "app" / "log_filter.py").write_text(
+    (repo_dir / "smart_autosorter" / "__init__.py").write_text("", encoding="utf-8")
+    (repo_dir / "smart_autosorter" / "log_filter.py").write_text(
         "def scrub_diagnostic_text(text: str, home_dir: str | None = None) -> str:\n"
         "    return text\n",
         encoding="utf-8",
     )
-    (repo_dir / "app" / "main.py").write_text(
+    (repo_dir / "smart_autosorter" / "main.py").write_text(
         "def write_smoke_test_error(message: str) -> str:\n"
-        "    from app.log_filter import scrub_diagnostic_text\n"
+        "    from smart_autosorter.log_filter import scrub_diagnostic_text\n"
         "    return scrub_diagnostic_text(message)\n",
         encoding="utf-8",
     )
@@ -1029,15 +1038,15 @@ def test_ty_check_hook_catches_broken_callers_fixed_diagnostics_and_deleted_file
     assert _run_precommit_ty(repo_dir) == 0
     _git(repo_dir, "commit", "--quiet", "-m", "readme")
 
-    # 2. Breaking signature in app/log_filter.py fails via unstaged caller app/main.py
-    (repo_dir / "app" / "log_filter.py").write_text(
+    # 2. Breaking signature in smart_autosorter/log_filter.py fails via unstaged caller smart_autosorter/main.py
+    (repo_dir / "smart_autosorter" / "log_filter.py").write_text(
         "def scrub_diagnostic_text(text: str, home_dir: str) -> str:\n"
         "    return text\n",
         encoding="utf-8",
     )
-    _git(repo_dir, "add", "app/log_filter.py")
+    _git(repo_dir, "add", "smart_autosorter/log_filter.py")
     assert _run_precommit_ty(repo_dir) == 1
-    _git(repo_dir, "checkout", "HEAD", "--", "app/log_filter.py")
+    _git(repo_dir, "checkout", "HEAD", "--", "smart_autosorter/log_filter.py")
     _git(repo_dir, "reset", "--quiet")
 
     # 3. Fixing baselined diagnostic in tests/test_docs_pipeline.py fails stale ceiling ratchet
@@ -1058,10 +1067,10 @@ def test_ty_check_hook_catches_broken_callers_fixed_diagnostics_and_deleted_file
     _git(repo_dir, "checkout", "HEAD", "--", "tests/test_docs_pipeline.py")
 
     # 5. Pure `git rm` of referenced Python module fails broken callers via ty-check-deletions
-    _git(repo_dir, "rm", "--quiet", "app/log_filter.py")
+    _git(repo_dir, "rm", "--quiet", "smart_autosorter/log_filter.py")
     assert _run_precommit_ty(repo_dir) == 1
-    _git(repo_dir, "reset", "--quiet", "HEAD", "app/log_filter.py")
-    _git(repo_dir, "checkout", "HEAD", "--", "app/log_filter.py")
+    _git(repo_dir, "reset", "--quiet", "HEAD", "smart_autosorter/log_filter.py")
+    _git(repo_dir, "checkout", "HEAD", "--", "smart_autosorter/log_filter.py")
 
 
 @pytest.mark.parametrize(
@@ -1156,9 +1165,9 @@ def test_offline_scanner_detects_all_hardened_credential_variants(
     repo_dir = tmp_path / variant_name
     _init_temp_repo(repo_dir)
 
-    probe_file = repo_dir / "app" / "leaked_probe.py"
+    probe_file = repo_dir / "smart_autosorter" / "leaked_probe.py"
     probe_file.write_text(f"{line_factory()}\n", encoding="utf-8")
-    _git(repo_dir, "add", "app/leaked_probe.py")
+    _git(repo_dir, "add", "smart_autosorter/leaked_probe.py")
 
     for scan_mode in ("staged", "working-tree"):
         assert (
@@ -1196,8 +1205,10 @@ def test_offline_scanner_allows_benign_expressions_placeholders_and_env_vars(
             "",
         ]
     )
-    (repo_dir / "app" / "benign_exprs.py").write_text(benign_lines, encoding="utf-8")
-    _git(repo_dir, "add", "app/benign_exprs.py")
+    (repo_dir / "smart_autosorter" / "benign_exprs.py").write_text(
+        benign_lines, encoding="utf-8"
+    )
+    _git(repo_dir, "add", "smart_autosorter/benign_exprs.py")
 
     for scan_mode in ("staged", "working-tree"):
         assert (
@@ -1220,24 +1231,24 @@ def test_working_tree_mode_skips_globally_ignored_and_reads_each_file_once(
     _init_temp_repo(repo_dir)
 
     # Globally ignored tracked file matching .gitleaks.toml [allowlist].paths
-    ignored_file = repo_dir / "app" / "core" / "hashes_registry.py"
+    ignored_file = repo_dir / "smart_autosorter" / "core" / "hashes_registry.py"
     ignored_file.parent.mkdir(parents=True, exist_ok=True)
     ignored_file.write_text(
         f'FAKE_HASH = "{make_stripe_key("ABCDEF1234567890abcdef1234")}"\n',
         encoding="utf-8",
     )
-    _git(repo_dir, "add", "app/core/hashes_registry.py")
+    _git(repo_dir, "add", "smart_autosorter/core/hashes_registry.py")
     _git(repo_dir, "commit", "--quiet", "-m", "add hashes registry")
 
     # Clean staged file (identical on disk and in index)
-    staged_clean = repo_dir / "app" / "staged_clean.py"
+    staged_clean = repo_dir / "smart_autosorter" / "staged_clean.py"
     staged_clean.write_text("STAGED_CLEAN = 42\n", encoding="utf-8")
-    _git(repo_dir, "add", "app/staged_clean.py")
+    _git(repo_dir, "add", "smart_autosorter/staged_clean.py")
 
     # Partially staged file (index differs from working tree, both clean)
-    partial_clean = repo_dir / "app" / "partial_clean.py"
+    partial_clean = repo_dir / "smart_autosorter" / "partial_clean.py"
     partial_clean.write_text("PARTIAL = 1\n", encoding="utf-8")
-    _git(repo_dir, "add", "app/partial_clean.py")
+    _git(repo_dir, "add", "smart_autosorter/partial_clean.py")
     partial_clean.write_text("PARTIAL = 2\n", encoding="utf-8")
 
     read_counts: dict[str, int] = {}
@@ -1263,14 +1274,14 @@ def test_working_tree_mode_skips_globally_ignored_and_reads_each_file_once(
         force_offline=True,
     )
     assert rc == 0
-    assert "app/core/hashes_registry.py" not in read_counts, (
+    assert "smart_autosorter/core/hashes_registry.py" not in read_counts, (
         "Globally ignored files must be skipped before reading bytes from disk"
     )
     for expected_rel in (
         ".gitignore",
-        "app/sample.py",
-        "app/staged_clean.py",
-        "app/partial_clean.py",
+        "smart_autosorter/sample.py",
+        "smart_autosorter/staged_clean.py",
+        "smart_autosorter/partial_clean.py",
     ):
         assert read_counts.get(expected_rel) == 1, (
             f"Expected {expected_rel!r} to be read exactly once, got {read_counts.get(expected_rel)!r}"
@@ -1308,7 +1319,7 @@ def test_secret_scan_cache_reuses_clean_files_catches_new_secrets_and_invalidate
         == 0
     )
     assert cache_file.is_file()
-    assert "app/sample.py" in scanned_paths
+    assert "smart_autosorter/sample.py" in scanned_paths
 
     # 2. Warm scan skips unchanged clean files
     scanned_paths.clear()
@@ -1324,7 +1335,7 @@ def test_secret_scan_cache_reuses_clean_files_catches_new_secrets_and_invalidate
     assert scanned_paths == []
 
     # 3. Synthetic secret in modified file is detected even with warm cache
-    (repo_dir / "app" / "sample.py").write_text(
+    (repo_dir / "smart_autosorter" / "sample.py").write_text(
         f'TOKEN = "{make_github_pat()}"\n', encoding="utf-8"
     )
     assert (
@@ -1338,8 +1349,10 @@ def test_secret_scan_cache_reuses_clean_files_catches_new_secrets_and_invalidate
     )
 
     # Restore clean working tree, stage secret only in index (clean on disk)
-    _git(repo_dir, "add", "app/sample.py")
-    (repo_dir / "app" / "sample.py").write_text("VALUE = 1\n", encoding="utf-8")
+    _git(repo_dir, "add", "smart_autosorter/sample.py")
+    (repo_dir / "smart_autosorter" / "sample.py").write_text(
+        "VALUE = 1\n", encoding="utf-8"
+    )
     assert (
         run_secret_scan(
             mode="working-tree",
@@ -1351,7 +1364,7 @@ def test_secret_scan_cache_reuses_clean_files_catches_new_secrets_and_invalidate
     )
 
     # Unstage and re-warm clean cache
-    _git(repo_dir, "reset", "--quiet", "HEAD", "app/sample.py")
+    _git(repo_dir, "reset", "--quiet", "HEAD", "smart_autosorter/sample.py")
     assert (
         run_secret_scan(
             mode="working-tree",
@@ -1376,7 +1389,7 @@ def test_secret_scan_cache_reuses_clean_files_catches_new_secrets_and_invalidate
         )
         == 0
     )
-    assert "app/sample.py" in scanned_paths
+    assert "smart_autosorter/sample.py" in scanned_paths
 
     # 5. Corrupt cache fails closed and falls back to full scan
     cache_file.write_text("{corrupt-json", encoding="utf-8")
@@ -1390,7 +1403,7 @@ def test_secret_scan_cache_reuses_clean_files_catches_new_secrets_and_invalidate
         )
         == 0
     )
-    assert "app/sample.py" in scanned_paths
+    assert "smart_autosorter/sample.py" in scanned_paths
 
     # 6. use_cache=False (--no-cache) always scans without reusing cache
     scanned_paths.clear()
@@ -1404,4 +1417,4 @@ def test_secret_scan_cache_reuses_clean_files_catches_new_secrets_and_invalidate
         )
         == 0
     )
-    assert "app/sample.py" in scanned_paths
+    assert "smart_autosorter/sample.py" in scanned_paths

@@ -8,10 +8,10 @@ from scipy.sparse import csr_matrix
 from sklearn.feature_extraction.text import TfidfTransformer, TfidfVectorizer
 from sklearn.preprocessing import normalize
 
-from app.core.analyzer import IncrementalAnalyzer
-from app.core.db import Database
-from app.core.db_conn import clear_connection_cache
-from app.core.db_worker import DBWorker
+from smart_autosorter.core.analyzer import IncrementalAnalyzer
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_conn import clear_connection_cache
+from smart_autosorter.core.db_worker import DBWorker
 
 
 def test_db_backed_sparse_csr_reconstruction_and_math():

@@ -1,5 +1,5 @@
-from app.core.extractor import extract_file_text
-from app.core.text_utils import sanitize_text
+from smart_autosorter.core.extractor import extract_file_text
+from smart_autosorter.core.text_utils import sanitize_text
 
 
 def test_sanitize_text_html_and_xml():
@@ -144,7 +144,7 @@ def test_sanitize_text_refined_regex_and_truncated_tags():
 
 def test_dense_vector_generation_sanitization():
     """Verify that generate_embedding strips vision prompt tags and coordinate tokens before embedding generation."""
-    from app.core.semantic_embeddings import SemanticEmbeddingManager
+    from smart_autosorter.core.semantic_embeddings import SemanticEmbeddingManager
 
     class MockDB:
         def get_model_metadata(self, key):
@@ -167,7 +167,7 @@ def test_dense_vector_generation_sanitization():
 
 def test_folder_keyword_generation_sanitization():
     """Verify that cluster keyword extraction produces titles free of task prompt tags and coordinate tokens."""
-    from app.core.analyzer_strategies import RecursiveKMeansStrategy
+    from smart_autosorter.core.analyzer_strategies import RecursiveKMeansStrategy
 
     strategy = RecursiveKMeansStrategy()
     strategy.stop_words = set()
@@ -195,7 +195,7 @@ def test_folder_keyword_generation_sanitization():
 
 def test_raw_payload_preservation():
     """Verify that raw extracted payloads retain original visual output markup and coordinate structures intact."""
-    from app.core.offline_loader import Florence2VisualProcessor
+    from smart_autosorter.core.offline_loader import Florence2VisualProcessor
 
     raw_florence_output = "Invoice <loc_100> <loc_200> <loc_300> <loc_400>"
     result = Florence2VisualProcessor.parse_and_sanitize(

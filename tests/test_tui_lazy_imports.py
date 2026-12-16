@@ -33,25 +33,25 @@ def _run_fresh_import_probe(import_stmt: str, prefixes: tuple[str, ...]) -> list
 
 
 def test_import_app_ui_defers_textual_and_heading() -> None:
-    """Importing app.ui must load neither textual nor app.ui.heading while lazy exports still resolve."""
+    """Importing smart_autosorter.ui must load neither textual nor smart_autosorter.ui.heading while lazy exports still resolve."""
     loaded = _run_fresh_import_probe(
-        "import app.ui",
-        ("textual", "app.ui.heading"),
+        "import smart_autosorter.ui",
+        ("textual", "smart_autosorter.ui.heading"),
     )
     assert loaded == []
 
     code = (
         "import json\n"
-        "import app.ui\n"
-        "from app.ui import Heading, SemanticHeading, create_heading\n"
-        "from app.ui import heading as heading_mod\n"
+        "import smart_autosorter.ui\n"
+        "from smart_autosorter.ui import Heading, SemanticHeading, create_heading\n"
+        "from smart_autosorter.ui import heading as heading_mod\n"
         "unknown_raised = False\n"
         "try:\n"
-        "    _ = getattr(app.ui, 'NonExistentUIExportXYZ')\n"
+        "    _ = getattr(smart_autosorter.ui, 'NonExistentUIExportXYZ')\n"
         "except AttributeError:\n"
         "    unknown_raised = True\n"
         "print(json.dumps({\n"
-        "    'all': list(app.ui.__all__),\n"
+        "    'all': list(smart_autosorter.ui.__all__),\n"
         "    'heading_match': Heading is heading_mod.Heading,\n"
         "    'semantic_match': SemanticHeading is heading_mod.SemanticHeading,\n"
         "    'create_match': create_heading is heading_mod.create_heading,\n"
@@ -75,10 +75,10 @@ def test_import_app_ui_defers_textual_and_heading() -> None:
 
 
 def test_import_tui_loads_no_modals_pypdf_or_markdown_it() -> None:
-    """Importing app.ui.tui in a fresh interpreter must not eagerly load modals, pypdf, or markdown_it."""
+    """Importing smart_autosorter.ui.tui in a fresh interpreter must not eagerly load modals, pypdf, or markdown_it."""
     loaded = _run_fresh_import_probe(
-        "import app.ui.tui",
-        ("app.ui.modals", "pypdf", "markdown_it"),
+        "import smart_autosorter.ui.tui",
+        ("smart_autosorter.ui.modals", "pypdf", "markdown_it"),
     )
     assert loaded == []
 
@@ -86,27 +86,31 @@ def test_import_tui_loads_no_modals_pypdf_or_markdown_it() -> None:
 def test_import_shortcut_cheat_sheet_modal_loads_no_markdown_it() -> None:
     """Importing ShortcutCheatSheetModal must not eagerly load markdown_it."""
     loaded = _run_fresh_import_probe(
-        "from app.ui.modals.help import ShortcutCheatSheetModal",
+        "from smart_autosorter.ui.modals.help import ShortcutCheatSheetModal",
         ("markdown_it",),
     )
     assert loaded == []
 
 
 def test_import_session_modal_loads_no_pydantic_settings_or_downloader() -> None:
-    """Importing app.ui.modals.session must not eagerly pull app.config, pydantic_settings, or downloader."""
+    """Importing smart_autosorter.ui.modals.session must not eagerly pull smart_autosorter.config, pydantic_settings, or downloader."""
     loaded = _run_fresh_import_probe(
-        "import app.ui.modals.session",
-        ("app.config", "pydantic_settings", "app.core.downloader"),
+        "import smart_autosorter.ui.modals.session",
+        (
+            "smart_autosorter.config",
+            "pydantic_settings",
+            "smart_autosorter.core.downloader",
+        ),
     )
     assert loaded == []
 
 
 def test_extractor_module_has_no_top_level_pypdf_import() -> None:
-    """app/core/extractor.py must not import pypdf at module top level."""
+    """smart_autosorter/core/extractor.py must not import pypdf at module top level."""
     import ast
     from pathlib import Path
 
-    source = Path("app/core/extractor.py").read_text(encoding="utf-8")
+    source = Path("smart_autosorter/core/extractor.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
     top_level_imports: list[str] = []
     for node in tree.body:
@@ -120,8 +124,8 @@ def test_extractor_module_has_no_top_level_pypdf_import() -> None:
 
 
 def test_tui_lazy_modal_reexports_resolve_and_unknown_raises() -> None:
-    """All legacy re-exported modal symbols on app.ui.tui resolve lazily via __getattr__."""
-    import app.ui.tui as tui_mod
+    """All legacy re-exported modal symbols on smart_autosorter.ui.tui resolve lazily via __getattr__."""
+    import smart_autosorter.ui.tui as tui_mod
 
     assert tui_mod._LAZY_MODAL_EXPORTS
     for symbol_name, module_name in tui_mod._LAZY_MODAL_EXPORTS.items():
@@ -134,13 +138,13 @@ def test_tui_lazy_modal_reexports_resolve_and_unknown_raises() -> None:
 
 
 def test_tui_lazy_reexport_in_fresh_subprocess() -> None:
-    """Importing a single re-exported modal from app.ui.tui loads only that modal module."""
+    """Importing a single re-exported modal from smart_autosorter.ui.tui loads only that modal module."""
     code = (
         "import json, sys\n"
-        "from app.ui.tui import WizardModal\n"
+        "from smart_autosorter.ui.tui import WizardModal\n"
         "loaded = sorted(\n"
         "    name for name in sys.modules\n"
-        "    if name.startswith('app.ui.modals.')\n"
+        "    if name.startswith('smart_autosorter.ui.modals.')\n"
         ")\n"
         "print(json.dumps({'name': WizardModal.__name__, 'loaded': loaded}))\n"
     )
@@ -152,18 +156,18 @@ def test_tui_lazy_reexport_in_fresh_subprocess() -> None:
     )
     payload = json.loads(proc.stdout)
     assert payload["name"] == "WizardModal"
-    assert "app.ui.modals.wizard" in payload["loaded"]
-    assert "app.ui.modals.help" not in payload["loaded"]
-    assert "app.ui.modals.session" not in payload["loaded"]
+    assert "smart_autosorter.ui.modals.wizard" in payload["loaded"]
+    assert "smart_autosorter.ui.modals.help" not in payload["loaded"]
+    assert "smart_autosorter.ui.modals.session" not in payload["loaded"]
 
 
 def test_is_screen_instance_avoids_importing_unloaded_modal(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """_is_screen_instance returns False without importing an unloaded modal module."""
-    from app.ui.tui import _is_screen_instance
+    from smart_autosorter.ui.tui import _is_screen_instance
 
-    fake_mod_name = "app.ui.modals._nonexistent_probe_modal"
+    fake_mod_name = "smart_autosorter.ui.modals._nonexistent_probe_modal"
     monkeypatch.delitem(sys.modules, fake_mod_name, raising=False)
 
     assert _is_screen_instance(object(), fake_mod_name, "FakeModal") is False
@@ -186,7 +190,7 @@ def test_is_pypdf_not_decrypted_error_helper(
     """_is_pypdf_not_decrypted_error checks loaded pypdf.errors without eager import."""
     import pypdf.errors
 
-    from app.core.extractor import _is_pypdf_not_decrypted_error
+    from smart_autosorter.core.extractor import _is_pypdf_not_decrypted_error
 
     loaded_pypdf_errors = pypdf.errors
 

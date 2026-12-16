@@ -6,10 +6,10 @@ from unittest.mock import patch
 
 import pytest
 
-from app.core.cache import CacheManager
-from app.core.db import Database
-from app.core.db_worker import DBWorker
-from app.core.history import HistoryManager
+from smart_autosorter.core.cache import CacheManager
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.history import HistoryManager
 
 HistoryEnv = tuple[str, Database, CacheManager, HistoryManager, DBWorker]
 
@@ -244,7 +244,7 @@ def test_concurrent_read_write_safety(cache_test_env):
         t.join()
 
     # Clear dead thread connections to release Windows file locks before asserting
-    from app.core.db_conn import clear_dead_thread_connections
+    from smart_autosorter.core.db_conn import clear_dead_thread_connections
 
     clear_dead_thread_connections()
 
@@ -378,7 +378,7 @@ def test_concurrent_mutating_read_write(cache_test_env):
     t_mutator.join()
 
     # Clear dead threads before asserting to avoid SQLite locking on Windows
-    from app.core.db_conn import clear_dead_thread_connections
+    from smart_autosorter.core.db_conn import clear_dead_thread_connections
 
     clear_dead_thread_connections()
 
@@ -436,7 +436,7 @@ def test_get_document_populated_cache_miss_updates_cache(cache_test_env):
     assert db._cached_base_dir == base_dir
 
     # Insert another document directly to DB bypassing cache invalidation to simulate cache miss
-    from app.core.db_conn import get_db_connection
+    from smart_autosorter.core.db_conn import get_db_connection
 
     encrypted_text2 = db.crypto.encrypt_text("text2")
     conn = get_db_connection(db.db_path)

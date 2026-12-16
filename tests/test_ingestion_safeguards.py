@@ -5,9 +5,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 from pydantic import ValidationError
 
-from app.config import Settings
-from app.core.extractor import build_corpus_generator
-from app.core.extractor_strategies import extract_text_from_image
+from smart_autosorter.config import Settings
+from smart_autosorter.core.extractor import build_corpus_generator
+from smart_autosorter.core.extractor_strategies import extract_text_from_image
 
 
 def test_config_safeguard_bounds():
@@ -33,8 +33,8 @@ def test_legacy_unknown_keys_ignored_on_load_and_rejected_by_cli(tmp_path, monke
     import json
     import sys
 
-    from app.config import AppSettings
-    from app.main import main
+    from smart_autosorter.config import AppSettings
+    from smart_autosorter.main import main
 
     legacy_key = "LEGACY_REMOVED_THRESHOLD"
     monkeypatch.setenv(f"SORTIFY_{legacy_key}", "3000")
@@ -81,7 +81,10 @@ def test_image_downscaling_oversized_resolution(caplog):
     ]
 
     with (
-        patch("app.core.extractor_strategies.get_ocr_reader", return_value=mock_reader),
+        patch(
+            "smart_autosorter.core.extractor_strategies.get_ocr_reader",
+            return_value=mock_reader,
+        ),
         patch("numpy.array") as mock_np_arr,
     ):
         mock_np_arr.return_value = "np_image"
@@ -103,7 +106,10 @@ def test_image_downscaling_aspect_ratio():
     settings = Settings(IMAGE_MAX_DIMENSION=1000)
 
     with (
-        patch("app.core.extractor_strategies.get_ocr_reader", return_value=MagicMock()),
+        patch(
+            "smart_autosorter.core.extractor_strategies.get_ocr_reader",
+            return_value=MagicMock(),
+        ),
         patch("numpy.array") as mock_np_arr,
     ):
         mock_np_arr.return_value = "np_image"
@@ -126,7 +132,10 @@ def test_image_downscaling_hard_minimum():
     settings = Settings(IMAGE_MAX_DIMENSION=1000)
 
     with (
-        patch("app.core.extractor_strategies.get_ocr_reader", return_value=MagicMock()),
+        patch(
+            "smart_autosorter.core.extractor_strategies.get_ocr_reader",
+            return_value=MagicMock(),
+        ),
         patch("numpy.array") as mock_np_arr,
     ):
         mock_np_arr.return_value = "np_image"
@@ -162,8 +171,11 @@ def test_parallel_future_collection_timeout(caplog):
             return item, "Fast text", "fast_hash"
 
     with (
-        patch("app.core.extractor.process_item_worker", side_effect=side_effect_worker),
-        patch("app.config.AppSettings", return_value=MagicMock()),
+        patch(
+            "smart_autosorter.core.extractor.process_item_worker",
+            side_effect=side_effect_worker,
+        ),
+        patch("smart_autosorter.config.AppSettings", return_value=MagicMock()),
     ):
         # We temporarily patch VISUAL_TIMEOUT to be 1 second for fast test execution
         settings.VISUAL_TIMEOUT = 1

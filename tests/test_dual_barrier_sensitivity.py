@@ -4,12 +4,12 @@ from pathlib import Path
 
 import pytest
 
-from app.config import Settings
-from app.core.analyzer import IncrementalAnalyzer
-from app.core.daemon import ContinuousWatchdogDaemon, DaemonState
-from app.core.db import Database
-from app.core.mover import AsyncMoveEngine
-from app.core.quarantine_interceptor import QuarantineInterceptorService
+from smart_autosorter.config import Settings
+from smart_autosorter.core.analyzer import IncrementalAnalyzer
+from smart_autosorter.core.daemon import ContinuousWatchdogDaemon, DaemonState
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.mover import AsyncMoveEngine
+from smart_autosorter.core.quarantine_interceptor import QuarantineInterceptorService
 
 
 def test_default_settings_disable_auto_quarantine_until_enabled(
@@ -82,7 +82,7 @@ def test_upstream_barrier_jev_classification_and_hold(
 @pytest.mark.anyio
 async def test_upstream_daemon_halts_on_sensitivity_hold(tmp_path: Path):
     """Requirement 2: ContinuousWatchdogDaemon treats sensitivity_hold as terminal and halts fast-path plan generation."""
-    from app.core.db_conn import clear_connection_cache
+    from smart_autosorter.core.db_conn import clear_connection_cache
 
     src_dir = tmp_path / "src"
     src_dir.mkdir()
@@ -140,7 +140,7 @@ def test_analyzer_plan_node_sensitivity_metadata(session_db: Database, tmp_path:
         ]
     )
 
-    from app.core.jev_classifier import JevClassifierEngine
+    from smart_autosorter.core.jev_classifier import JevClassifierEngine
 
     jev_classifier = JevClassifierEngine()
     jev_results = {

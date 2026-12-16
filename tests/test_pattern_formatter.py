@@ -1,8 +1,8 @@
-"""Unit tests for PatternTokenFormatter in app/core/pattern_formatter.py."""
+"""Unit tests for PatternTokenFormatter in smart_autosorter/core/pattern_formatter.py."""
 
 from datetime import datetime
 
-from app.core.pattern_formatter import PatternTokenFormatter
+from smart_autosorter.core.pattern_formatter import PatternTokenFormatter
 
 
 def test_parse_tokens():

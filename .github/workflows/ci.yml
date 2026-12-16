@@ -315,7 +315,7 @@ jobs:
       env:
         PYTHON_KEYRING_BACKEND: keyring.backends.fail.Keyring
       run: |
-        uv run python -m app.ui.catalog --audit-only
+        uv run python -m smart_autosorter.ui.catalog --audit-only
 
     - name: Validate Documentation and Integrity
       env:
@@ -399,7 +399,7 @@ jobs:
         # Full non-slow suite with branch coverage runs deterministically across
         # 4 ubuntu-latest shards; coverage-gate merges all shards and enforces
         # the global 70% threshold and per-module data-safety floors.
-        python scripts/run_pytest_with_failure_dump.py -m "not slow" -n auto --shard-index=${{ matrix.shard }} --shard-count=4 --cov=app --cov-branch --cov-report= tests/
+        python scripts/run_pytest_with_failure_dump.py -m "not slow" -n auto --shard-index=${{ matrix.shard }} --shard-count=4 --cov=smart_autosorter --cov-branch --cov-report= tests/
 
     - name: Upload Coverage Shard Artifact
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -578,7 +578,7 @@ jobs:
           ~/.cache/huggingface
         # No restore-keys: weights saved for another manifest must not be
         # restored and tested as if they were the pinned ones.
-        key: model-weights-heavy-tests-${{ runner.os }}-${{ hashFiles('app/core/hashes_registry.py', 'scripts/build.py') }}
+        key: model-weights-heavy-tests-${{ runner.os }}-${{ hashFiles('smart_autosorter/core/hashes_registry.py', 'scripts/build.py') }}
 
     - name: Set up Python and uv
       uses: ./.github/actions/setup-python-uv
@@ -621,7 +621,7 @@ jobs:
           ~/.smart-autosorter/model
         # No restore-keys: weights saved for another manifest must not be
         # restored and packaged as if they were the pinned ones.
-        key: model-weights-offline-bundle-${{ runner.os }}-${{ hashFiles('app/core/hashes_registry.py', 'scripts/prepare_offline.py') }}
+        key: model-weights-offline-bundle-${{ runner.os }}-${{ hashFiles('smart_autosorter/core/hashes_registry.py', 'scripts/prepare_offline.py') }}
 
     - name: Set up Python and uv
       uses: ./.github/actions/setup-python-uv
@@ -673,20 +673,26 @@ jobs:
         .venv/bin/smart-autosorter --smoke-test
         .venv/bin/python - <<'PY'
         from pathlib import Path
-        import app
-        import app.config
-        import app.core
-        import app.main
+        import zipfile
+        import smart_autosorter
+        import smart_autosorter.config
+        import smart_autosorter.core
+        import smart_autosorter.main
         import easyocr
         import llama_cpp
         import onnxruntime
         import torch
         import transformers
-        from app.core.verifier import is_ml_available
+        from smart_autosorter.core.verifier import is_ml_available
 
         venv_root = (Path.cwd() / ".venv").resolve()
-        app_path = Path(app.__file__).resolve()
-        assert app_path.is_relative_to(venv_root), f"Expected installed app inside {venv_root}, got {app_path}"
+        pkg_path = Path(smart_autosorter.__file__).resolve()
+        assert pkg_path.is_relative_to(venv_root), f"Expected installed smart_autosorter inside {venv_root}, got {pkg_path}"
+        wheels = list((Path.cwd() / "offline_bundle" / "wheels").glob("smart_autosorter-*.whl"))
+        if wheels:
+            with zipfile.ZipFile(wheels[0]) as zf:
+                top_levels = {name.split("/", 1)[0] for name in zf.namelist() if name}
+            assert "app" not in top_levels, f"Unexpected top-level 'app' entry in wheel: {sorted(top_levels)}"
         assert is_ml_available(), "Expected is_ml_available() to return True"
         assert torch.cuda.is_available() is False, "Expected CPU-only PyTorch build"
         print("Application and ML modules successfully imported from offline bundle environment!")

@@ -11,7 +11,7 @@ flowchart TD
     hash -->|Hash Match| complete
     hash -->|Hash Mismatch| rollback
     rollback -->|Retry| req
-    click req "docs/api_reference.md#appcoreresilient_file_ops" "Atomic Transaction Request"
+    click req "docs/api_reference.md#smart_autosortercoreresilient_file_ops" "Atomic Transaction Request"
     click lock tooltip "Acquire Lock"
     click transfer tooltip "Stream Transfer"
     click hash tooltip "Hash Check"

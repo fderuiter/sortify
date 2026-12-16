@@ -5,9 +5,9 @@ from unittest.mock import patch
 
 from textual.widgets import Button, Input, Label, Select
 
-from app.config import AppSettings
-from app.ui.modals.rules import ExportRulesModal, TemplateGalleryModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.config import AppSettings
+from smart_autosorter.ui.modals.rules import ExportRulesModal, TemplateGalleryModal
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 
 def test_export_rules_modal_initial_state(tmp_path):
@@ -322,7 +322,7 @@ def test_export_rules_modal_default_workspace_path_and_browse_picker(tmp_path):
     """Verify ExportRulesModal prefills workspace-rooted path and wires Save-As Browse picker with fallback."""
     from pathlib import Path
 
-    from app.core.native_dialog import NativeDialogError
+    from smart_autosorter.core.native_dialog import NativeDialogError
 
     async def _test():
         ws = tmp_path / "export_workspace"
@@ -349,7 +349,7 @@ def test_export_rules_modal_default_workspace_path_and_browse_picker(tmp_path):
             # 1. Native Save-As dialog succeeds and updates input path
             chosen = str(ws / "custom_backup.json")
             with patch(
-                "app.core.native_dialog.select_native_save_file",
+                "smart_autosorter.core.native_dialog.select_native_save_file",
                 return_value=chosen,
             ) as mock_save:
                 modal.action_browse_export_path()
@@ -359,7 +359,7 @@ def test_export_rules_modal_default_workspace_path_and_browse_picker(tmp_path):
 
             # 2. Native Save-As dialog unavailable falls back cleanly to manual input
             with patch(
-                "app.core.native_dialog.select_native_save_file",
+                "smart_autosorter.core.native_dialog.select_native_save_file",
                 side_effect=NativeDialogError("headless environment"),
             ):
                 modal.action_browse_export_path()

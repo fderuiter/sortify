@@ -7,11 +7,14 @@ import time
 
 import pytest
 
-from app.config import AppSettings
-from app.core.analyzer import IncrementalAnalyzer, SortingPlan
-from app.core.daemon import ContinuousWatchdogDaemon, DaemonState
-from app.core.jev_classifier import JevClassificationResult, JevClassifierEngine
-from app.core.shared_registry import SharedModelRegistry
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.analyzer import IncrementalAnalyzer, SortingPlan
+from smart_autosorter.core.daemon import ContinuousWatchdogDaemon, DaemonState
+from smart_autosorter.core.jev_classifier import (
+    JevClassificationResult,
+    JevClassifierEngine,
+)
+from smart_autosorter.core.shared_registry import SharedModelRegistry
 
 pytestmark = pytest.mark.xdist_group(name="jev_triage")
 
@@ -175,7 +178,7 @@ def test_file_analyzer_generate_sorting_plan_with_jev_results(tmp_path):
 @pytest.mark.anyio
 async def test_daemon_triage_file_path_jev_fast_path(tmp_path, monkeypatch):
     """Verify ContinuousWatchdogDaemon._triage_file_path routes via Jev fast-path triage."""
-    from app.core.db_conn import clear_connection_cache
+    from smart_autosorter.core.db_conn import clear_connection_cache
 
     SharedModelRegistry._instance = None
     base_dir = tmp_path / "monitored"
@@ -205,7 +208,7 @@ async def test_daemon_triage_file_path_jev_fast_path(tmp_path, monkeypatch):
 @pytest.mark.anyio
 async def test_daemon_triage_unclassified_fallback(tmp_path):
     """Verify ContinuousWatchdogDaemon._triage_file_path falls back cleanly when unclassified."""
-    from app.core.db_conn import clear_connection_cache
+    from smart_autosorter.core.db_conn import clear_connection_cache
 
     base_dir = tmp_path / "monitored"
     base_dir.mkdir()
@@ -237,7 +240,7 @@ async def test_daemon_triage_unclassified_fallback(tmp_path):
 
 @pytest.mark.anyio
 async def test_daemon_triage_leaves_no_duplicate(tmp_path):
-    from app.core.db_conn import clear_connection_cache
+    from smart_autosorter.core.db_conn import clear_connection_cache
 
     base_dir = tmp_path / "monitored"
     base_dir.mkdir()
@@ -536,7 +539,7 @@ def test_jev_fast_snippet_extraction_encrypted_and_corrupt(tmp_path):
 
 def test_build_jev_results_lookup_matching_and_precedence():
     """Verify _build_jev_results_lookup handles normalization, boundaries, precedence, and explicit None."""
-    from app.core.analyzer import _build_jev_results_lookup
+    from smart_autosorter.core.analyzer import _build_jev_results_lookup
 
     # Empty / None / empty-string-only maps
     assert _build_jev_results_lookup(None)("any/file.txt") == (False, None)

@@ -6,9 +6,9 @@ import os
 import pytest
 from textual.widgets import Button, Checkbox, Tree
 
-from app.config import AppSettings
-from app.core.sample_corpus import generate_sample_corpus
-from app.ui.tui import AutoSorterTUI, WizardModal, inspect_tui_component
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.sample_corpus import generate_sample_corpus
+from smart_autosorter.ui.tui import AutoSorterTUI, WizardModal, inspect_tui_component
 
 
 def test_generate_sample_corpus_engine(tmp_path):
@@ -111,7 +111,9 @@ def test_empty_workspace_guided_state_card_and_shortcut(tmp_path):
             await pilot.press("g")
             await pilot.pause(0.1)
 
-            from app.ui.modals.sample_playground import SamplePlaygroundModal
+            from smart_autosorter.ui.modals.sample_playground import (
+                SamplePlaygroundModal,
+            )
 
             assert isinstance(app.screen, SamplePlaygroundModal)
             btn_commit = app.screen.query_one("#btn-commit-playground", Button)

@@ -5,11 +5,11 @@ from unittest.mock import MagicMock
 
 from textual.widgets import Log
 
-from app.config import AppSettings
-from app.core.audit_reporter import generate_audit_report
-from app.ui.modals.edit import DirectorySelectModal
-from app.ui.notifications import NotificationManager, NotificationMode
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.audit_reporter import generate_audit_report
+from smart_autosorter.ui.modals.edit import DirectorySelectModal
+from smart_autosorter.ui.notifications import NotificationManager, NotificationMode
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 
 def test_run_execute_worker_logs_plain_summary_and_deduplicates_trash_warning(tmp_path):

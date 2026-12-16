@@ -6,7 +6,7 @@ import os
 
 import pytest
 
-from app.core.audit_reporter import (
+from smart_autosorter.core.audit_reporter import (
     MISMATCH_FAIL,
     SKIPPED,
     UNVERIFIED,
@@ -16,7 +16,7 @@ from app.core.audit_reporter import (
     export_audit_report_json,
     generate_audit_report,
 )
-from app.core.exceptions import AuditExportError
+from smart_autosorter.core.exceptions import AuditExportError
 
 
 def test_generate_audit_report_metrics_and_statuses():

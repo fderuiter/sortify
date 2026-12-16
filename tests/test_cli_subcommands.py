@@ -278,7 +278,7 @@ def test_quiet_flag_suppresses_informational_prints():
 @pytest.mark.xdist_group(name="cli_subcommands")
 def test_no_color_flag_and_env_var_strips_ansi():
     """Test that --no-color flag and NO_COLOR env var strip ANSI escape sequences."""
-    from app.main import strip_ansi_codes
+    from smart_autosorter.main import strip_ansi_codes
 
     ansi_text = "\x1b[31mRed Alert\x1b[0m \x1b[1mBold Text\x1b[0m"
     assert strip_ansi_codes(ansi_text) == "Red Alert Bold Text"
@@ -306,7 +306,7 @@ def test_build_parser_factory():
     """Test that build_parser() returns a fully configured ArgumentParser instance."""
     import argparse
 
-    from app.main import build_parser
+    from smart_autosorter.main import build_parser
 
     parser = build_parser()
     assert isinstance(parser, argparse.ArgumentParser)
@@ -404,7 +404,10 @@ def test_headless_positional_path_only_previews():
 @pytest.mark.xdist_group(name="cli_subcommands")
 def test_headless_tui_flag_honored():
     """Test non-interactive invocation with explicit --tui flag calls TUI app launcher."""
-    with mock_non_interactive_stdin(), patch("app.ui.tui.run_tui") as mock_run_tui:
+    with (
+        mock_non_interactive_stdin(),
+        patch("smart_autosorter.ui.tui.run_tui") as mock_run_tui,
+    ):
         code, stdout, stderr = run_cli(["--tui"])
         assert code == 0
         mock_run_tui.assert_called_once()
@@ -422,7 +425,10 @@ def test_headless_tui_flag_honored():
 def test_tui_flag_accepts_directory_in_any_position(tmp_path, argv):
     """Test top-level flags may come before or after the bare directory."""
     argv = [a.format(dir=tmp_path) for a in argv]
-    with mock_non_interactive_stdin(), patch("app.ui.tui.run_tui") as mock_run_tui:
+    with (
+        mock_non_interactive_stdin(),
+        patch("smart_autosorter.ui.tui.run_tui") as mock_run_tui,
+    ):
         code, stdout, stderr = run_cli(argv)
     assert code == 0, f"Expected exit code 0, got {code}. Stderr: {stderr}"
     mock_run_tui.assert_called_once()
@@ -498,7 +504,10 @@ def test_preset_demo_sort_tui_passes_resolved_directory(tmp_path, monkeypatch):
     create_sample_corpus(demo_dir)
     monkeypatch.chdir(tmp_path)
 
-    with mock_non_interactive_stdin(), patch("app.ui.tui.run_tui") as mock_run_tui:
+    with (
+        mock_non_interactive_stdin(),
+        patch("smart_autosorter.ui.tui.run_tui") as mock_run_tui,
+    ):
         code, stdout, stderr = run_cli(
             ["sort", "--preset", "demo", "--tui", "--duplicates", "review"]
         )
@@ -517,7 +526,10 @@ def test_preset_downloads_scan_interactive_passes_resolved_directory(
     create_sample_corpus(downloads_dir)
     monkeypatch.setattr(Path, "home", lambda: fake_home)
 
-    with mock_non_interactive_stdin(), patch("app.ui.tui.run_tui") as mock_run_tui:
+    with (
+        mock_non_interactive_stdin(),
+        patch("smart_autosorter.ui.tui.run_tui") as mock_run_tui,
+    ):
         code, stdout, stderr = run_cli(
             ["scan", "--preset", "downloads", "--interactive"]
         )
@@ -530,7 +542,10 @@ def test_preset_downloads_scan_interactive_passes_resolved_directory(
 @pytest.mark.parametrize("subcommand", ["sort", "scan"])
 def test_bare_subcommand_tui_passes_none_without_prompting(subcommand):
     """Bare sort --tui and scan --tui launch TUI with initial_dir=None in non-TTY mode."""
-    with mock_non_interactive_stdin(), patch("app.ui.tui.run_tui") as mock_run_tui:
+    with (
+        mock_non_interactive_stdin(),
+        patch("smart_autosorter.ui.tui.run_tui") as mock_run_tui,
+    ):
         code, stdout, stderr = run_cli([subcommand, "--tui"])
     assert code == 0, f"Expected exit code 0, got {code}. Stderr: {stderr}"
     mock_run_tui.assert_called_once()
@@ -545,7 +560,10 @@ def test_preset_nonexistent_directory_with_tui_exits_before_launch(
     fake_home = tmp_path / "missing_home"
     monkeypatch.setattr(Path, "home", lambda: fake_home)
 
-    with mock_non_interactive_stdin(), patch("app.ui.tui.run_tui") as mock_run_tui:
+    with (
+        mock_non_interactive_stdin(),
+        patch("smart_autosorter.ui.tui.run_tui") as mock_run_tui,
+    ):
         code, stdout, stderr = run_cli(["scan", "--preset", "downloads", "--tui"])
     assert code == 1
     assert "does not exist" in stderr
@@ -578,7 +596,10 @@ def test_preset_and_directory_conflict_rejected(tmp_path, monkeypatch):
     assert not (tmp_path / "sandbox" / "demo_workspace").exists()
 
     # TUI mode
-    with mock_non_interactive_stdin(), patch("app.ui.tui.run_tui") as mock_run_tui:
+    with (
+        mock_non_interactive_stdin(),
+        patch("smart_autosorter.ui.tui.run_tui") as mock_run_tui,
+    ):
         code_tui, _out_tui, err_tui = run_cli(
             ["sort", str(explicit_dir), "--preset", "demo", "--tui"]
         )
@@ -642,7 +663,7 @@ def test_drop_subcommand_dry_run_json(tmp_path):
 
 def test_format_plan_tree_renders_folders_files_and_renames():
     """Plans print as an indented tree with counts, renames shown inline."""
-    from app.main import format_plan_tree
+    from smart_autosorter.main import format_plan_tree
 
     plan = {
         "Finance": {
@@ -696,7 +717,15 @@ def test_config_set_persists_to_disk(tmp_path, monkeypatch):
     # A real process: the bug is the debounced save dying with the interpreter.
     repo_root = Path(__file__).parent.parent.resolve()
     result = subprocess.run(
-        [sys.executable, "-m", "app.main", "config", "--set", "MAX_FOLDERS", "7"],
+        [
+            sys.executable,
+            "-m",
+            "smart_autosorter.main",
+            "config",
+            "--set",
+            "MAX_FOLDERS",
+            "7",
+        ],
         capture_output=True,
         text=True,
         cwd=repo_root,
@@ -734,7 +763,7 @@ def test_one_off_flags_are_not_persisted(tmp_path, monkeypatch):
 @pytest.mark.xdist_group(name="cli_subcommands")
 def test_drop_preset_is_hidden_and_warns(tmp_path):
     """drop --preset never did anything: it is hidden from help and warns if used."""
-    from app.main import build_parser
+    from smart_autosorter.main import build_parser
 
     drop_parser = build_parser()._subparsers._group_actions[0].choices["drop"]
     assert "--preset" not in drop_parser.format_help()
@@ -752,7 +781,7 @@ def test_drop_preset_is_hidden_and_warns(tmp_path):
 @pytest.mark.xdist_group(name="cli_subcommands")
 def test_cli_ledger_status_and_purge_failure_flags(tmp_path):
     """Test ledger status and purge CLI commands with --failed, --aborted, and --json flags."""
-    from app.core.moves import MoveLedger
+    from smart_autosorter.core.moves import MoveLedger
 
     db_path = str(tmp_path / "ledger.db")
     ledger = MoveLedger(db_path, auto_init=True)
@@ -943,14 +972,14 @@ def test_drop_subcommand_tui_resolves_directory_and_passes_dropzone_args(
     tmp_path, monkeypatch
 ):
     """drop <file> --tui passes parent/dest directory (never file path) and open_dropzone=True to run_tui."""
-    import app.ui.tui
+    import smart_autosorter.ui.tui
 
     captured: list[dict] = []
 
     def fake_run_tui(settings, initial_dir=None, **kwargs):
         captured.append({"initial_dir": initial_dir, **kwargs})
 
-    monkeypatch.setattr(app.ui.tui, "run_tui", fake_run_tui)
+    monkeypatch.setattr(smart_autosorter.ui.tui, "run_tui", fake_run_tui)
     env = {"AUTOSORTER_APP_DIR": str(tmp_path / "app_drop_tui")}
 
     src_dir = tmp_path / "inbox"
@@ -1058,7 +1087,7 @@ def test_sort_conflict_policy_overwrite_displaces_existing_file_and_undo_restore
     tmp_path,
 ):
     """sort --conflict-policy overwrite replaces an existing destination file via .sortify_overwritten backup and undo --latest restores both files."""
-    from app.core.mover import OVERWRITE_BACKUP_DIR
+    from smart_autosorter.core.mover import OVERWRITE_BACKUP_DIR
 
     env = {"AUTOSORTER_APP_DIR": str(tmp_path / "app_overwrite_cli")}
     ws = tmp_path / "workspace"

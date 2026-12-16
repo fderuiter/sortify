@@ -1,9 +1,9 @@
-"""Unit tests for app/core/accessible_html.py and accessibility report verification."""
+"""Unit tests for smart_autosorter/core/accessible_html.py and accessibility report verification."""
 
 import re
 from pathlib import Path
 
-from app.core.accessible_html import (
+from smart_autosorter.core.accessible_html import (
     COLOR_AMBER_ACCESSIBLE,
     AccessibleHtmlBuilder,
     render_accessible_input,
@@ -12,8 +12,8 @@ from app.core.accessible_html import (
     render_table_header,
     render_warning_banner,
 )
-from app.core.simulation_exporter import SimulationExporter
-from app.plugins.clinical_compliance.clinical_compliance import (
+from smart_autosorter.core.simulation_exporter import SimulationExporter
+from smart_autosorter.plugins.clinical_compliance.clinical_compliance import (
     ClinicalComplianceEngine,
 )
 

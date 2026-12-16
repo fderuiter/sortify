@@ -2,11 +2,11 @@
 
 import pytest
 
-from app.config import AppSettings
-from app.core.db import Database
-from app.core.db_worker import DBWorker
-from app.core.shared_registry import SharedModelRegistry
-from app.ui.tui import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.shared_registry import SharedModelRegistry
+from smart_autosorter.ui.tui import (
     AutoSorterTUI,
     Button,
     ConsentRevocationModal,

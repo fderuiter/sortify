@@ -9,13 +9,13 @@ from pathlib import Path
 import pytest
 from textual.widgets import Tree
 
-from app.config import AppSettings
-from app.core.db_conn import get_db_connection
-from app.core.db_worker import DBWorker
-from app.core.moves import INTENT
-from app.core.session_catalog import list_sessions
-from app.core.store import STORE_MIGRATIONS, open_store
-from app.ui.tui import AutoSorterTUI, RollbackConfirmModal
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.db_conn import get_db_connection
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.moves import INTENT
+from smart_autosorter.core.session_catalog import list_sessions
+from smart_autosorter.core.store import STORE_MIGRATIONS, open_store
+from smart_autosorter.ui.tui import AutoSorterTUI, RollbackConfirmModal
 from tests.cli_harness import run_cli
 
 
@@ -158,7 +158,8 @@ def test_tui_preserve_hierarchy_consecutive_ctrl_e_and_ctrl_z_after_zero_move(
     app_dir = tmp_path / "app_tui"
     monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
     monkeypatch.setattr(
-        "app.core.session_catalog.find_abandoned_sessions", lambda *a, **k: []
+        "smart_autosorter.core.session_catalog.find_abandoned_sessions",
+        lambda *a, **k: [],
     )
 
     settings = _write_app_settings(

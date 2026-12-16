@@ -2,7 +2,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.core.analyzer_strategies import GenerativeNamingStrategy
+from smart_autosorter.core.analyzer_strategies import GenerativeNamingStrategy
 
 pytestmark = [pytest.mark.slow, pytest.mark.ml]
 
@@ -59,7 +59,7 @@ def test_coherence_routing_low_coherence():
     strategy.pre_fetched_corpus = pre_fetched_corpus
 
     with patch(
-        "app.core.semantic_embeddings.SemanticEmbeddingManager",
+        "smart_autosorter.core.semantic_embeddings.SemanticEmbeddingManager",
         return_value=mock_emb_mgr,
     ):
         with (
@@ -114,7 +114,7 @@ def test_coherence_routing_high_confidence_match():
     strategy.pre_fetched_corpus = pre_fetched_corpus
 
     with patch(
-        "app.core.semantic_embeddings.SemanticEmbeddingManager",
+        "smart_autosorter.core.semantic_embeddings.SemanticEmbeddingManager",
         return_value=mock_emb_mgr,
     ):
         with (
@@ -169,7 +169,7 @@ def test_coherence_routing_fallback_to_generative():
     strategy.pre_fetched_corpus = pre_fetched_corpus
 
     with patch(
-        "app.core.semantic_embeddings.SemanticEmbeddingManager",
+        "smart_autosorter.core.semantic_embeddings.SemanticEmbeddingManager",
         return_value=mock_emb_mgr,
     ):
         with (
@@ -228,7 +228,7 @@ def test_coherence_routing_fallback_to_tfidf():
     strategy.pre_fetched_corpus = pre_fetched_corpus
 
     with patch(
-        "app.core.semantic_embeddings.SemanticEmbeddingManager",
+        "smart_autosorter.core.semantic_embeddings.SemanticEmbeddingManager",
         return_value=mock_emb_mgr,
     ):
         with (

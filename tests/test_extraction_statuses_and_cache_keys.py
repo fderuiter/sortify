@@ -16,31 +16,31 @@ import pytest
 from reportlab.pdfgen import canvas
 from textual.widgets import DataTable, Input, Label, Static
 
-from app.cli.model_cli import handle_model_command
-from app.config import AppSettings, Settings
-from app.core.env_helper import _ensure_sandbox_executable
-from app.core.extractor import (
+from smart_autosorter.cli.model_cli import handle_model_command
+from smart_autosorter.config import AppSettings, Settings
+from smart_autosorter.core.env_helper import _ensure_sandbox_executable
+from smart_autosorter.core.extractor import (
     ExtractionStatus,
     _read_preview_text_offline,
     compute_extraction_cache_key,
     extract_file_text,
     process_item_worker,
 )
-from app.core.extractor_strategies import (
+from smart_autosorter.core.extractor_strategies import (
     AudioExtractor,
     PdfExtractor,
     TxtExtractor,
 )
-from app.core.model_registry import (
+from smart_autosorter.core.model_registry import (
     inspect_easyocr_runtime_state,
     inspect_whisper_runtime_state,
 )
-from app.core.plan_format import format_plan_tree
-from app.ui.markup_utils import format_file_inspector_lines
-from app.ui.modals.models import ModelManagerModal
-from app.ui.modals.reports import ExtractionPreviewModal
-from app.ui.tui import AutoSorterTUI
-from app.ui.widgets.density_slider import DensitySlider
+from smart_autosorter.core.plan_format import format_plan_tree
+from smart_autosorter.ui.markup_utils import format_file_inspector_lines
+from smart_autosorter.ui.modals.models import ModelManagerModal
+from smart_autosorter.ui.modals.reports import ExtractionPreviewModal
+from smart_autosorter.ui.tui import AutoSorterTUI
+from smart_autosorter.ui.widgets.density_slider import DensitySlider
 
 
 def _create_encrypted_pdf(path) -> str:
@@ -246,13 +246,16 @@ def test_audio_extractor_missing_whisper_reports_missing_cli_not_127(tmp_path):
     mock_proc.stdout.readline.side_effect = [""]
     mock_proc.returncode = 127
     mock_proc.wait.return_value = 127
-    with patch("app.core.env_helper.spawn_background_process", return_value=mock_proc):
+    with patch(
+        "smart_autosorter.core.env_helper.spawn_background_process",
+        return_value=mock_proc,
+    ):
         res_127 = extractor.extract(str(wav_file), settings=settings)
     assert "not found" in res_127
     assert "code 127" not in res_127
 
     # macOS darwin branch must also raise FileNotFoundError before sandbox-exec exits 71
-    from app.core import env_helper
+    from smart_autosorter.core import env_helper
 
     with (
         patch.object(env_helper.sys, "platform", "darwin"),
@@ -277,7 +280,7 @@ def test_easyocr_and_whisper_readiness_and_model_cli_status(tmp_path, capsys):
     empty_ocr_dir.mkdir()
     with (
         patch(
-            "app.core.model_registry.resolve_easyocr_model_dir",
+            "smart_autosorter.core.model_registry.resolve_easyocr_model_dir",
             return_value=str(empty_ocr_dir),
         ),
         patch("importlib.util.find_spec", return_value=None),
@@ -364,7 +367,7 @@ def test_preview_modal_offline_ocr_badges_live_text_and_encrypted_banner(tmp_pat
         }
 
         with patch(
-            "app.core.model_registry.inspect_easyocr_runtime_state",
+            "smart_autosorter.core.model_registry.inspect_easyocr_runtime_state",
             return_value=offline_ocr,
         ):
             async with app.run_test(size=(100, 35)) as pilot:
@@ -492,7 +495,9 @@ def test_composite_cache_key_invalidates_stale_pdf_cache(tmp_path):
         thresh = getattr(settings, "PDF_TEXT_DENSITY_THRESHOLD", 50)
         return f"extracted-at-threshold-{thresh}"
 
-    with patch("app.core.extractor.extract_file_text", side_effect=_fake_extract):
+    with patch(
+        "smart_autosorter.core.extractor.extract_file_text", side_effect=_fake_extract
+    ):
         _, txt1, hash1 = process_item_worker(
             str(tmp_path), "cached.pdf", lambda *a, **k: None, db, settings=s_50
         )

@@ -15,11 +15,11 @@ import os
 import numpy as np
 import pytest
 
-from app.core.analyzer_strategies import (
+from smart_autosorter.core.analyzer_strategies import (
     RecursiveKMeansStrategy,
     recursive_kmeans_worker_main,
 )
-from app.core.crypto import (
+from smart_autosorter.core.crypto import (
     EphemeralSessionCrypto,
     VectorBuffer,
     decrypt_ipc_payload,

@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.main import SortifyArgumentParser
+from smart_autosorter.main import SortifyArgumentParser
 from tests.cli_harness import invoke_cli, run_cli, run_interactive_cli
 
 
@@ -26,7 +26,7 @@ def test_run_cli_restores_state_after_uncaught_exception() -> None:
         raise RuntimeError("boom")
 
     with (
-        patch("app.main.main", side_effect=_boom),
+        patch("smart_autosorter.main.main", side_effect=_boom),
         pytest.raises(RuntimeError, match="boom"),
     ):
         run_cli(["--version"], env={"SORTIFY_HARNESS_TEST_ENV": "1"})
@@ -42,7 +42,9 @@ def test_run_cli_restores_state_after_uncaught_exception() -> None:
 
 def test_run_cli_catch_exceptions_converts_to_exit_code_1() -> None:
     """run_cli(catch_exceptions=True) turns uncaught exceptions into exit code 1 and stderr text."""
-    with patch("app.main.main", side_effect=RuntimeError("captured failure")):
+    with patch(
+        "smart_autosorter.main.main", side_effect=RuntimeError("captured failure")
+    ):
         code, stdout, stderr = run_cli(["sort"], catch_exceptions=True)
 
     assert code == 1
@@ -60,7 +62,10 @@ def test_run_cli_patch_stdin_false_preserves_outer_mock() -> None:
     def _inspect() -> None:
         observed_stdin.append(sys.stdin)
 
-    with patch("sys.stdin", outer_stdin), patch("app.main.main", side_effect=_inspect):
+    with (
+        patch("sys.stdin", outer_stdin),
+        patch("smart_autosorter.main.main", side_effect=_inspect),
+    ):
         code, _stdout, _stderr = run_cli([], patch_stdin=False)
 
     assert code == 0
@@ -86,7 +91,7 @@ def test_invoke_cli_restores_cwd_and_env(
         seen["app_dir"] = os.environ["AUTOSORTER_APP_DIR"]
         seen["keys_dir"] = os.environ["SORTIFY_KEYS_DIR"]
 
-    with patch("app.main.main", side_effect=_record):
+    with patch("smart_autosorter.main.main", side_effect=_record):
         code, _stdout, _stderr = invoke_cli(
             ["--help"],
             cwd=work_dir,
@@ -111,7 +116,7 @@ def test_run_interactive_cli_echoes_prompts_and_handles_eof() -> None:
         answers.append(input("First? "))
         answers.append(input("Second? "))
 
-    with patch("app.main.main", side_effect=_prompt_flow):
+    with patch("smart_autosorter.main.main", side_effect=_prompt_flow):
         code, stdout, stderr = run_interactive_cli([], inputs=["yes"])
 
     assert code == 1

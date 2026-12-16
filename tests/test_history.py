@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
-from app.core.db_conn import get_db_connection
+from smart_autosorter.core.db_conn import get_db_connection
 
 
 def test_incremental_sync_and_stop_on_failure(test_history_env):
@@ -49,7 +49,9 @@ def test_incremental_sync_and_stop_on_failure(test_history_env):
     db.upsert_document(base_dir, os.path.join("folder", "file2.txt"), "hash2", "text2")
 
     # Mock resilient_move to fail on file2 (the second move replayed backwards)
-    from app.core.resilient_file_ops import resilient_move as original_resilient_move
+    from smart_autosorter.core.resilient_file_ops import (
+        resilient_move as original_resilient_move,
+    )
 
     def mock_resilient_move(src, dst, *args, **kwargs):
         if "file2.txt" in str(src) or "file2.txt" in str(dst):
@@ -57,7 +59,7 @@ def test_incremental_sync_and_stop_on_failure(test_history_env):
         return original_resilient_move(src, dst, *args, **kwargs)
 
     with patch(
-        "app.core.resilient_file_ops.resilient_move",
+        "smart_autosorter.core.resilient_file_ops.resilient_move",
         side_effect=mock_resilient_move,
     ):
         with pytest.raises(PermissionError, match="Mocked permission error on file2"):
@@ -288,7 +290,7 @@ def test_age_based_snapshot_pruning(test_history_env):
     base_dir, db, cache, history_manager, db_worker = test_history_env
     import time
 
-    from app.core.db_conn import get_db_connection
+    from smart_autosorter.core.db_conn import get_db_connection
 
     now = time.time()
     day_sec = 86400
@@ -320,7 +322,7 @@ def test_divergent_branch_protection_from_pruning(test_history_env):
     base_dir, db, cache, history_manager, db_worker = test_history_env
     import time
 
-    from app.core.db_conn import get_db_connection
+    from smart_autosorter.core.db_conn import get_db_connection
 
     now = time.time()
     day_sec = 86400
@@ -436,12 +438,12 @@ def test_snapshot_pruning_respects_policy_engine_actions(test_history_env):
 
 
 def test_remove_staging_leftovers_oserror(caplog):
-    from app.core.history import _remove_staging_leftovers
+    from smart_autosorter.core.history import _remove_staging_leftovers
 
     with (
         patch("os.walk") as mock_walk,
         patch(
-            "app.core.resilient_file_ops.resilient_remove",
+            "smart_autosorter.core.resilient_file_ops.resilient_remove",
             side_effect=OSError("Access denied"),
         ),
     ):
@@ -451,13 +453,13 @@ def test_remove_staging_leftovers_oserror(caplog):
 
 
 def test_purge_overwrite_backups_oserror(caplog):
-    from app.core.history import _purge_overwrite_backups
+    from smart_autosorter.core.history import _purge_overwrite_backups
 
     with (
         patch("os.path.isdir", return_value=True),
         patch("os.path.islink", return_value=False),
         patch(
-            "app.core.resilient_file_ops.resilient_rmtree",
+            "smart_autosorter.core.resilient_file_ops.resilient_rmtree",
             side_effect=OSError("RMDIR error"),
         ),
     ):
@@ -577,7 +579,7 @@ def test_history_manager_get_sessions_legacy_database_missing_tables(
     test_history_env, tmp_path
 ):
     """Maintain backward compatibility with older database files lacking child tables."""
-    from app.core.history import HistoryManager
+    from smart_autosorter.core.history import HistoryManager
 
     base_dir, db, cache, _, _ = test_history_env
     legacy_db = tmp_path / "legacy_hist.db"

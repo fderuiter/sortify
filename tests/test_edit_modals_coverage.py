@@ -4,7 +4,7 @@ import pytest
 from textual.app import App
 from textual.widgets import Button, Input, Select, Static
 
-from app.ui.modals.edit import (
+from smart_autosorter.ui.modals.edit import (
     DirectorySelectModal,
     InteractiveCollisionResolverModal,
     ManualPathFallbackModal,

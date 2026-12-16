@@ -4,11 +4,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from app.core.extractor import process_item_worker
-from app.core.forensic_scanner import ForensicScanner
-from app.core.metadata import MetadataPass
-from app.core.progress import ProgressUpdate, emit_progress
-from app.plugins.clinical_compliance.cro_multi_study_pipeline import (
+from smart_autosorter.core.extractor import process_item_worker
+from smart_autosorter.core.forensic_scanner import ForensicScanner
+from smart_autosorter.core.metadata import MetadataPass
+from smart_autosorter.core.progress import ProgressUpdate, emit_progress
+from smart_autosorter.plugins.clinical_compliance.cro_multi_study_pipeline import (
     CROMultiStudyPipeline,
 )
 

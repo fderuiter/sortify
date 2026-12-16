@@ -15,22 +15,25 @@ from pydantic import ValidationError
 from textual.widgets import Button, DataTable
 from textual.worker import WorkerCancelled
 
-from app.config import AppSettings, Settings
-from app.core.db_conn import clear_connection_cache, get_db_connection
-from app.core.moves import FAILED, VERIFIED
-from app.core.pipeline import PipelineLifecycleState, SortPipeline
-from app.core.session import AppSession
-from app.core.session_catalog import (
+from smart_autosorter.config import AppSettings, Settings
+from smart_autosorter.core.db_conn import clear_connection_cache, get_db_connection
+from smart_autosorter.core.moves import FAILED, VERIFIED
+from smart_autosorter.core.pipeline import PipelineLifecycleState, SortPipeline
+from smart_autosorter.core.session import AppSession
+from smart_autosorter.core.session_catalog import (
     UNFINISHED_STATUSES,
     find_abandoned_sessions,
     get_session_moves,
     has_remaining_undo_moves,
     list_sessions,
 )
-from app.main import build_parser, handle_undo_command
-from app.ui.modals.reports import AuditReportModal
-from app.ui.modals.session import RollbackConfirmModal, SessionRecoveryModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.main import build_parser, handle_undo_command
+from smart_autosorter.ui.modals.reports import AuditReportModal
+from smart_autosorter.ui.modals.session import (
+    RollbackConfirmModal,
+    SessionRecoveryModal,
+)
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 
 @pytest.fixture
@@ -43,7 +46,7 @@ def isolated_app_store(
     monkeypatch.setenv("SORTIFY_KEYS_DIR", str(keys_dir))
     clear_connection_cache()
     yield tmp_path
-    from app.core import services
+    from smart_autosorter.core import services
 
     for graph in list(services._services.values()):
         graph.worker.stop(stop_embeddings=False)
@@ -369,7 +372,7 @@ def test_cli_undo_list_moves_dry_run_step_id_and_file_text_and_json(
 
 def test_resolve_session_id_exact_prefix_ambiguous_and_not_found():
     """Shared session resolver returns distinct outcomes for exact, prefix, ambiguous, and not_found queries."""
-    from app.core.session_catalog import resolve_session_id
+    from smart_autosorter.core.session_catalog import resolve_session_id
 
     sessions = [
         {"session_id": "a1b2c3d4-1111-4000-8000-000000000001", "status": "completed"},
@@ -414,9 +417,9 @@ def test_cli_undo_session_resolver_unknown_prefix_ambiguous_export_and_abandoned
     isolated_app_store: Path, capsys: pytest.CaptureFixture[str]
 ):
     """CLI undo rejects unknown/ambiguous IDs across --list-moves/--dry-run/--export, resolves unique 8-char prefixes, and checks abandoned status before selective matching."""
-    from app.core.db_conn import get_db_connection
-    from app.core.session_catalog import mark_session_abandoned
-    from app.core.store import open_store
+    from smart_autosorter.core.db_conn import get_db_connection
+    from smart_autosorter.core.session_catalog import mark_session_abandoned
+    from smart_autosorter.core.store import open_store
 
     workspace = isolated_app_store / "resolver_ws"
     workspace.mkdir()
@@ -567,7 +570,7 @@ def test_single_file_partial_commit_failure_transitions_failed_to_completed_on_r
         pipeline.transition_to(PipelineLifecycleState.PLANNED)
 
         with patch(
-            "app.core.resilient_file_ops.resilient_move",
+            "smart_autosorter.core.resilient_file_ops.resilient_move",
             side_effect=PermissionError("Locked"),
         ):
             res = pipeline.execute(plan)
@@ -614,7 +617,9 @@ def test_interactive_partial_commit_opens_audit_modal_and_journals_retry_for_und
     settings = AppSettings()
     settings._settings_model.AI_CONSENT_GRANTED = True
 
-    from app.core.resilient_file_ops import resilient_move as real_resilient_move
+    from smart_autosorter.core.resilient_file_ops import (
+        resilient_move as real_resilient_move,
+    )
 
     fail_b_once = {"locked": True}
 
@@ -638,7 +643,7 @@ def test_interactive_partial_commit_opens_audit_modal_and_journals_retry_for_und
             app.pipeline.transition_to(PipelineLifecycleState.PLANNED)
 
             with patch(
-                "app.core.resilient_file_ops.resilient_move",
+                "smart_autosorter.core.resilient_file_ops.resilient_move",
                 side_effect=flaky_resilient_move,
             ):
                 worker = app.run_execute_worker()
@@ -690,7 +695,7 @@ def test_interactive_partial_commit_opens_audit_modal_and_journals_retry_for_und
             assert modal.report_data["mismatch_fail_count"] == 0
 
             # Criterion 6: Verify MoveLedger recorded a 'verified' row for the retried file!
-            from app.core.history import open_session_history
+            from smart_autosorter.core.history import open_session_history
 
             with open_session_history() as history_mgr:
                 raw_moves = history_mgr.moves.list_moves(session_id)
@@ -757,7 +762,9 @@ def test_partial_commit_preserves_duplicate_when_primary_fails_in_chunked_ledger
     settings = AppSettings()
     settings._settings_model.MOVE_ERROR_POLICY = "partial_commit"
 
-    from app.core.resilient_file_ops import resilient_move as real_resilient_move
+    from smart_autosorter.core.resilient_file_ops import (
+        resilient_move as real_resilient_move,
+    )
 
     def fail_primary_only(src: str, dst: str) -> str:
         if os.path.basename(src) == "contract_primary.txt":
@@ -769,7 +776,7 @@ def test_partial_commit_preserves_duplicate_when_primary_fails_in_chunked_ledger
         pipeline = SortPipeline(session)
         pipeline.transition_to(PipelineLifecycleState.PLANNED)
         with patch(
-            "app.core.resilient_file_ops.resilient_move",
+            "smart_autosorter.core.resilient_file_ops.resilient_move",
             side_effect=fail_primary_only,
         ):
             res = pipeline.execute(plan)
@@ -784,7 +791,7 @@ def test_partial_commit_preserves_duplicate_when_primary_fails_in_chunked_ledger
         assert dup.exists()
         assert not (workspace / ".trash").exists()
 
-        from app.core.history import open_session_history
+        from smart_autosorter.core.history import open_session_history
 
         with open_session_history() as history_mgr:
             ledger_rows = history_mgr.moves.list_moves(session_id)
@@ -818,7 +825,9 @@ def test_retry_failed_moves_on_partially_rolled_back_session_journals_verified_a
     settings = AppSettings()
     settings._settings_model.MOVE_ERROR_POLICY = "partial_commit"
 
-    from app.core.resilient_file_ops import resilient_move as real_resilient_move
+    from smart_autosorter.core.resilient_file_ops import (
+        resilient_move as real_resilient_move,
+    )
 
     def fail_c_once(src: str, dst: str) -> str:
         if os.path.basename(src) == "summary_c.txt":
@@ -830,7 +839,7 @@ def test_retry_failed_moves_on_partially_rolled_back_session_journals_verified_a
         pipeline = SortPipeline(session)
         pipeline.transition_to(PipelineLifecycleState.PLANNED)
         with patch(
-            "app.core.resilient_file_ops.resilient_move",
+            "smart_autosorter.core.resilient_file_ops.resilient_move",
             side_effect=fail_c_once,
         ):
             res = pipeline.execute(plan)
@@ -911,9 +920,9 @@ def test_record_partial_commit_failure_and_mover_retry_delegate(
     """Cover record_partial_commit_failure bookkeeping and mover.retry_failed_moves fallback/boundary paths."""
     import threading
 
-    from app.core.move_retry import record_partial_commit_failure
-    from app.core.mover import retry_failed_moves
-    from app.core.moves import FAILED
+    from smart_autosorter.core.move_retry import record_partial_commit_failure
+    from smart_autosorter.core.mover import retry_failed_moves
+    from smart_autosorter.core.moves import FAILED
 
     workspace = isolated_app_store / "workspace_unit"
     workspace.mkdir()
@@ -998,12 +1007,12 @@ def test_partial_commit_failure_logging_uses_indexed_lookup_and_single_chunk_com
     """Partial-commit failure logging avoids list_moves scans and commits once per chunk or standalone call."""
     import threading
 
-    from app.core.move_retry import (
+    from smart_autosorter.core.move_retry import (
         _flush_partial_commit_failures,
         _record_partial_commit_failure_impl,
         record_partial_commit_failure,
     )
-    from app.core.moves import FAILED, VERIFIED
+    from smart_autosorter.core.moves import FAILED, VERIFIED
 
     workspace = isolated_app_store / "workspace_batched_failures"
     workspace.mkdir()
@@ -1154,9 +1163,9 @@ def test_execute_journaled_retry_batches_intents_before_moving_files(
     monkeypatch: pytest.MonkeyPatch,
 ):
     """execute_journaled_retry commits all intents in 1 batch before any resilient_move (ADR 0006)."""
-    import app.core.resilient_file_ops as rfo
-    from app.core.move_retry import execute_journaled_retry
-    from app.core.moves import INTENT, VERIFIED
+    import smart_autosorter.core.resilient_file_ops as rfo
+    from smart_autosorter.core.move_retry import execute_journaled_retry
+    from smart_autosorter.core.moves import INTENT, VERIFIED
 
     workspace = isolated_app_store / "workspace_batched_retry"
     workspace.mkdir()

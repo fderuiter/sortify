@@ -5,8 +5,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.core.offline_loader import ModelWeightsNotFoundError, OfflineModelLoader
-from app.core.shared_registry import SharedModelRegistry
+from smart_autosorter.core.offline_loader import (
+    ModelWeightsNotFoundError,
+    OfflineModelLoader,
+)
+from smart_autosorter.core.shared_registry import SharedModelRegistry
 
 
 @pytest.fixture
@@ -42,7 +45,10 @@ def test_unresolved_model_is_not_loaded_from_cwd(registry, tmp_path, monkeypatch
     (cwd / "offline_bundle" / "easyocr").mkdir(parents=True)
     monkeypatch.chdir(cwd)
 
-    with patch("app.core.path_utils.get_base_path", return_value=str(tmp_path / "app")):
+    with patch(
+        "smart_autosorter.core.path_utils.get_base_path",
+        return_value=str(tmp_path / "app"),
+    ):
         reg.get_ocr_reader()
 
     assert "downloads" not in _storage_dir(mock_easyocr)

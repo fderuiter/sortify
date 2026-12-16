@@ -7,9 +7,9 @@ from unittest.mock import patch
 
 import pytest
 
-from app.core.db import Database
-from app.core.db_worker import DBWorker
-from app.core.semantic_embeddings import SemanticEmbeddingManager
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.semantic_embeddings import SemanticEmbeddingManager
 
 pytestmark = [pytest.mark.slow, pytest.mark.ml]
 
@@ -18,7 +18,7 @@ pytestmark = [pytest.mark.slow, pytest.mark.ml]
 def temp_dir():
     dir_path = tempfile.mkdtemp()
     yield Path(dir_path)
-    from app.core.db_conn import clear_connection_cache
+    from smart_autosorter.core.db_conn import clear_connection_cache
 
     clear_connection_cache()
     shutil.rmtree(dir_path, ignore_errors=True)
@@ -35,7 +35,7 @@ def db_worker():
 def db(temp_dir, db_worker):
     database = Database(temp_dir / "test.db", db_worker)
     yield database
-    from app.core.db_conn import clear_connection_cache
+    from smart_autosorter.core.db_conn import clear_connection_cache
 
     clear_connection_cache()
 
@@ -107,7 +107,7 @@ def test_swapping_model_triggers_purge_and_reconstruction(db, temp_dir):
     # Now, let's simulate swapping the model by instantiating a manager with different active properties
     # Let's patch get_active_model_properties to return new properties (different signature and dimensions)
     with patch(
-        "app.core.semantic_embeddings.get_active_model_properties"
+        "smart_autosorter.core.semantic_embeddings.get_active_model_properties"
     ) as mock_props:
         mock_props.return_value = ("new_onnx_sig_hash", 128, "2.0.0")
 
@@ -173,7 +173,7 @@ def test_background_reconstruction_spawns(db, temp_dir):
 
 def test_graceful_fallback_during_reconstruction(db, temp_dir):
     """Requirement 5: Document sorting/similarity requests completed during background reconstruction fall back gracefully to text similarity."""
-    from app.core.analyzer import IncrementalAnalyzer
+    from smart_autosorter.core.analyzer import IncrementalAnalyzer
 
     analyzer = IncrementalAnalyzer(
         max_folders=5, stop_words={"the"}, db=db, model_path=None
@@ -297,10 +297,12 @@ def test_real_onnx_inference_pipeline_math(db, temp_dir):
     with (
         patch.dict(sys.modules, {"transformers": mock_transformers}),
         patch(
-            "app.core.shared_registry.SharedModelRegistry.get_onnx_session",
+            "smart_autosorter.core.shared_registry.SharedModelRegistry.get_onnx_session",
             return_value=mock_session,
         ) as mock_get_sess,
-        patch("app.core.semantic_embeddings.get_active_model_properties") as mock_props,
+        patch(
+            "smart_autosorter.core.semantic_embeddings.get_active_model_properties"
+        ) as mock_props,
     ):
         mock_props.return_value = ("mock_sig_hash", 2, "1.0.0")
 
@@ -389,10 +391,12 @@ def test_real_onnx_pipeline_unrelated_and_similar_matching(db, temp_dir):
     with (
         patch.dict(sys.modules, {"transformers": mock_transformers}),
         patch(
-            "app.core.shared_registry.SharedModelRegistry.get_onnx_session",
+            "smart_autosorter.core.shared_registry.SharedModelRegistry.get_onnx_session",
             return_value=mock_session,
         ),
-        patch("app.core.semantic_embeddings.get_active_model_properties") as mock_props,
+        patch(
+            "smart_autosorter.core.semantic_embeddings.get_active_model_properties"
+        ) as mock_props,
     ):
         mock_props.return_value = ("mock_sig_hash", 2, "1.0.0")
         manager = SemanticEmbeddingManager(db, model_path=str(model_dir))
@@ -437,12 +441,14 @@ def test_real_onnx_pipeline_graceful_fallback(db, temp_dir):
 
     with (
         patch.dict(sys.modules, {"transformers": None}),
-        patch("app.core.semantic_embeddings.get_active_model_properties") as mock_props,
+        patch(
+            "smart_autosorter.core.semantic_embeddings.get_active_model_properties"
+        ) as mock_props,
     ):
         mock_props.return_value = ("faulty_sig_hash", 384, "1.0.0")
 
         # When model_path is specified, initializing SemanticEmbeddingManager with a faulty setup must raise ModelValidationError
-        from app.core.semantic_embeddings import ModelValidationError
+        from smart_autosorter.core.semantic_embeddings import ModelValidationError
 
         with pytest.raises(ModelValidationError):
             manager = SemanticEmbeddingManager(
@@ -456,7 +462,7 @@ def test_vector_field_level_encryption_raw_db(db, temp_dir):
     db.upsert_document_vectors("/base", [("doc_test.txt", [0.1, 0.2, 0.3, 0.4])])
 
     # Direct DB select to verify it is NOT plain text (not parseable as plain JSON)
-    from app.core.db_conn import get_db_connection
+    from smart_autosorter.core.db_conn import get_db_connection
 
     conn = get_db_connection(db.db_path)
     with conn:
@@ -487,10 +493,10 @@ def test_vector_unencrypted_purge_on_startup(temp_dir, db_worker):
     """Verify that upgrading from prior schema version purges plaintext JSON vectors while preserving encrypted vectors."""
     import json
 
-    from app.core.db import MAIN_DB_MIGRATIONS
-    from app.core.db_conn import clear_connection_cache, get_db_connection
-    from app.core.migrations import schema_version
-    from app.core.store import STORE_MIGRATIONS, open_store
+    from smart_autosorter.core.db import MAIN_DB_MIGRATIONS
+    from smart_autosorter.core.db_conn import clear_connection_cache, get_db_connection
+    from smart_autosorter.core.migrations import schema_version
+    from smart_autosorter.core.store import STORE_MIGRATIONS, open_store
 
     db_file = temp_dir / "migration_test.db"
 
@@ -576,7 +582,7 @@ def test_global_model_properties_cache_and_thread_safety(temp_dir):
     import threading
     from unittest.mock import patch
 
-    from app.core.semantic_embeddings import (
+    from smart_autosorter.core.semantic_embeddings import (
         _model_properties_cache,
         _model_properties_cache_lock,
         get_active_model_properties,
@@ -657,7 +663,7 @@ def test_global_model_properties_cache_and_thread_safety(temp_dir):
 
 def test_strict_model_signature_validation_fails_for_unregistered_hash(db, temp_dir):
     """Verify that startup validation successfully blocks model initialization if the model file does not match the expected SHA-256 signature."""
-    from app.core.semantic_embeddings import ModelValidationError
+    from smart_autosorter.core.semantic_embeddings import ModelValidationError
 
     model_dir = temp_dir / "unregistered_model_dir"
     model_dir.mkdir()
@@ -680,7 +686,7 @@ def test_strict_model_signature_validation_fails_for_unregistered_hash(db, temp_
     mock_session.get_outputs.return_value = [out_node]
 
     with patch(
-        "app.core.shared_registry.SharedModelRegistry.get_onnx_session",
+        "smart_autosorter.core.shared_registry.SharedModelRegistry.get_onnx_session",
         return_value=mock_session,
     ):
         # Initializing manager with force_validation=True should raise ModelValidationError due to signature mismatch
@@ -693,14 +699,14 @@ def test_strict_model_signature_validation_fails_for_unregistered_hash(db, temp_
 
 def test_tokenizer_files_missing_raises_validation_error(db, temp_dir):
     """Verify that startup validation fails if required tokenizer files are missing."""
-    from app.core.semantic_embeddings import ModelValidationError
+    from smart_autosorter.core.semantic_embeddings import ModelValidationError
 
     model_dir = temp_dir / "missing_tokenizer_model_dir"
     model_dir.mkdir()
     onnx_file = model_dir / "model.onnx"
 
     # Write registered model.onnx hash content to pass signature check
-    from app.core.hashes_registry import HASHES
+    from smart_autosorter.core.hashes_registry import HASHES
 
     expected_hash = HASHES["model_download"]["model.onnx"]
     from unittest.mock import MagicMock, patch
@@ -712,7 +718,8 @@ def test_tokenizer_files_missing_raises_validation_error(db, temp_dir):
     onnx_file.write_text("dummy onnx content")
 
     with patch(
-        "app.core.resilient_file_ops.resilient_file_hash", return_value=expected_hash
+        "smart_autosorter.core.resilient_file_ops.resilient_file_hash",
+        return_value=expected_hash,
     ):
         # Initializing should raise ModelValidationError because required tokenizer files are missing
         with pytest.raises(ModelValidationError) as exc_info:
@@ -744,9 +751,11 @@ def test_fast_path_bypass_verification(db, temp_dir):
     with (
         patch.dict(sys.modules, {"transformers": mock_transformers}),
         patch(
-            "app.core.shared_registry.SharedModelRegistry.get_onnx_session"
+            "smart_autosorter.core.shared_registry.SharedModelRegistry.get_onnx_session"
         ) as mock_get_sess,
-        patch("app.core.semantic_embeddings.get_active_model_properties") as mock_props,
+        patch(
+            "smart_autosorter.core.semantic_embeddings.get_active_model_properties"
+        ) as mock_props,
     ):
         mock_props.return_value = ("mock_sig_hash", 128, "1.0.0")
         mock_get_sess.side_effect = AssertionError(
@@ -786,7 +795,7 @@ def test_unit_normalization_and_whitespace_equivalence_for_fallback_embeddings(d
     """Verify that fallback vectors for empty/whitespace inputs are unit-normalized (L2 norm = 1.0) and produce identical representations."""
     import math
 
-    from app.core.semantic_embeddings import SemanticEmbeddingManager
+    from smart_autosorter.core.semantic_embeddings import SemanticEmbeddingManager
 
     manager = SemanticEmbeddingManager(db, model_path=None)
 
@@ -854,10 +863,12 @@ def test_fully_masked_inputs_safety(db, temp_dir):
     with (
         patch.dict(sys.modules, {"transformers": mock_transformers}),
         patch(
-            "app.core.shared_registry.SharedModelRegistry.get_onnx_session",
+            "smart_autosorter.core.shared_registry.SharedModelRegistry.get_onnx_session",
             return_value=mock_session,
         ),
-        patch("app.core.semantic_embeddings.get_active_model_properties") as mock_props,
+        patch(
+            "smart_autosorter.core.semantic_embeddings.get_active_model_properties"
+        ) as mock_props,
     ):
         mock_props.return_value = ("mock_sig_hash", 4, "1.0.0")
 
@@ -935,7 +946,7 @@ def test_batch_retrieval_and_caching_priority(db, temp_dir):
         # Now invalidate cache to simulate what happens when we must read from disk
         db.invalidate_cache()
         # Delete vectors for a chunk (e.g., first 3) to force reconstruction from disk
-        from app.core.db_conn import get_db_connection
+        from smart_autosorter.core.db_conn import get_db_connection
 
         conn = get_db_connection(db.db_path)
         with conn:
@@ -971,7 +982,7 @@ def test_adaptive_onnx_compatibility(db, temp_dir):
 
     import numpy as np
 
-    from app.core.semantic_embeddings import SemanticEmbeddingManager
+    from smart_autosorter.core.semantic_embeddings import SemanticEmbeddingManager
 
     # Set up mock tokenizer returning standard int64 input_ids but missing other keys
     mock_tokenizer = MagicMock()
@@ -1021,10 +1032,12 @@ def test_adaptive_onnx_compatibility(db, temp_dir):
     with (
         patch.dict(sys.modules, {"transformers": mock_transformers}),
         patch(
-            "app.core.shared_registry.SharedModelRegistry.get_onnx_session",
+            "smart_autosorter.core.shared_registry.SharedModelRegistry.get_onnx_session",
             return_value=mock_session,
         ),
-        patch("app.core.semantic_embeddings.get_active_model_properties") as mock_props,
+        patch(
+            "smart_autosorter.core.semantic_embeddings.get_active_model_properties"
+        ) as mock_props,
     ):
         mock_props.return_value = ("mock_compat_sig", 2, "1.0.0")
 
@@ -1071,8 +1084,8 @@ def test_onnx_central_registry_session_routing_and_unloading(db, temp_dir):
     pytest.importorskip("onnxruntime")
     from unittest.mock import MagicMock, patch
 
-    from app.core.semantic_embeddings import get_active_model_properties
-    from app.core.shared_registry import SharedModelRegistry
+    from smart_autosorter.core.semantic_embeddings import get_active_model_properties
+    from smart_autosorter.core.shared_registry import SharedModelRegistry
 
     model_dir = temp_dir / "routing_model_dir"
     model_dir.mkdir()
@@ -1101,11 +1114,11 @@ def test_onnx_central_registry_session_routing_and_unloading(db, temp_dir):
         assert registry.is_model_loaded("onnx") is True
 
         # 2. Asset validation uses central registry (reuses or loads into registry)
-        from app.core.hashes_registry import HASHES
+        from smart_autosorter.core.hashes_registry import HASHES
 
         expected_hash = HASHES["model_download"]["model.onnx"]
         with patch(
-            "app.core.resilient_file_ops.resilient_file_hash",
+            "smart_autosorter.core.resilient_file_ops.resilient_file_hash",
             return_value=expected_hash,
         ):
             SemanticEmbeddingManager(
@@ -1126,8 +1139,8 @@ def test_malformed_model_validation_failure_cleans_up_registry(db, temp_dir):
     pytest.importorskip("onnxruntime")
     from unittest.mock import MagicMock, patch
 
-    from app.core.semantic_embeddings import ModelValidationError
-    from app.core.shared_registry import SharedModelRegistry
+    from smart_autosorter.core.semantic_embeddings import ModelValidationError
+    from smart_autosorter.core.shared_registry import SharedModelRegistry
 
     model_dir = temp_dir / "malformed_model_dir"
     model_dir.mkdir()
@@ -1145,7 +1158,7 @@ def test_malformed_model_validation_failure_cleans_up_registry(db, temp_dir):
     out_node.shape = [1]  # Incompatible shape (< 2D)
     mock_session.get_outputs.return_value = [out_node]
 
-    from app.core.hashes_registry import HASHES
+    from smart_autosorter.core.hashes_registry import HASHES
 
     expected_hash = HASHES["model_download"]["model.onnx"]
     expected_key = f"onnx_{onnx_file}"
@@ -1156,7 +1169,7 @@ def test_malformed_model_validation_failure_cleans_up_registry(db, temp_dir):
     with (
         patch.dict(sys.modules, {"onnxruntime": mock_ort}),
         patch(
-            "app.core.resilient_file_ops.resilient_file_hash",
+            "smart_autosorter.core.resilient_file_ops.resilient_file_hash",
             return_value=expected_hash,
         ),
     ):
@@ -1177,11 +1190,11 @@ def test_session_startup_missing_vocab_and_missing_onnxruntime_degrades_to_tfidf
     import sys
     from unittest.mock import patch
 
-    from app.config import AppSettings
-    from app.core.hashes_registry import HASHES
-    from app.core.semantic_embeddings import SemanticEmbeddingManager
-    from app.core.session import AppSession
-    from app.core.shared_registry import SharedModelRegistry
+    from smart_autosorter.config import AppSettings
+    from smart_autosorter.core.hashes_registry import HASHES
+    from smart_autosorter.core.semantic_embeddings import SemanticEmbeddingManager
+    from smart_autosorter.core.session import AppSession
+    from smart_autosorter.core.shared_registry import SharedModelRegistry
 
     monkeypatch.setattr(SemanticEmbeddingManager, "validate_on_init", True)
 
@@ -1216,7 +1229,7 @@ def test_session_startup_missing_vocab_and_missing_onnxruntime_degrades_to_tfidf
     caplog.set_level(logging.WARNING)
     caplog.clear()
     with patch(
-        "app.core.resilient_file_ops.resilient_file_hash",
+        "smart_autosorter.core.resilient_file_ops.resilient_file_hash",
         return_value=expected_onnx_hash,
     ):
         session = AppSession(settings, base_dir=str(workspace))
@@ -1231,7 +1244,7 @@ def test_session_startup_missing_vocab_and_missing_onnxruntime_degrades_to_tfidf
                 "falling back to TF-IDF" in rec.message for rec in caplog.records
             )
 
-            from app.core.extractor import build_corpus_generator
+            from smart_autosorter.core.extractor import build_corpus_generator
 
             ingested: dict[str, dict[str, str]] = {}
             for chunk in build_corpus_generator(
@@ -1260,7 +1273,7 @@ def test_session_startup_missing_vocab_and_missing_onnxruntime_degrades_to_tfidf
     with (
         patch.dict(sys.modules, {"onnxruntime": None}),
         patch(
-            "app.core.resilient_file_ops.resilient_file_hash",
+            "smart_autosorter.core.resilient_file_ops.resilient_file_hash",
             return_value=expected_onnx_hash,
         ),
     ):
@@ -1288,12 +1301,12 @@ def test_cold_init_walks_and_hashes_onnx_once(db, temp_dir):
     import os
     from unittest.mock import MagicMock, patch
 
-    from app.core.hashes_registry import HASHES
-    from app.core.semantic_embeddings import (
+    from smart_autosorter.core.hashes_registry import HASHES
+    from smart_autosorter.core.semantic_embeddings import (
         _model_properties_cache,
         _model_properties_cache_lock,
     )
-    from app.core.shared_registry import SharedModelRegistry
+    from smart_autosorter.core.shared_registry import SharedModelRegistry
 
     model_dir = temp_dir / "cold_single_pass_model"
     model_dir.mkdir()
@@ -1336,7 +1349,7 @@ def test_cold_init_walks_and_hashes_onnx_once(db, temp_dir):
         patch.dict(sys.modules, {"onnxruntime": mock_ort}),
         patch("os.walk", side_effect=counting_walk),
         patch(
-            "app.core.resilient_file_ops.resilient_file_hash",
+            "smart_autosorter.core.resilient_file_ops.resilient_file_hash",
             side_effect=counting_hash,
         ),
     ):
@@ -1353,7 +1366,7 @@ def test_runtime_inference_failure_marks_invalid_and_skips_batch_retries(db, tem
     """Runtime ONNX error marks is_model_valid False so a 25-doc batch runs 1 attempt instead of 25."""
     from unittest.mock import MagicMock, patch
 
-    from app.core.shared_registry import SharedModelRegistry
+    from smart_autosorter.core.shared_registry import SharedModelRegistry
 
     model_dir = temp_dir / "runtime_fail_model"
     model_dir.mkdir()
@@ -1399,7 +1412,7 @@ def test_missing_onnxruntime_after_weight_error_preserves_re_download_model(
     """Missing onnxruntime after a prior weight validation error preserves RE_DOWNLOAD_MODEL."""
     import importlib.util
 
-    from app.core.shared_registry import SharedModelRegistry
+    from smart_autosorter.core.shared_registry import SharedModelRegistry
 
     model_dir = temp_dir / "weight_error_model"
     model_dir.mkdir()
@@ -1535,7 +1548,7 @@ def test_reconstruction_multi_batch_keyset_cursor_advancement(db, temp_dir):
 
     db.get_documents_missing_vectors = spied_get_missing
     try:
-        with patch("app.core.semantic_embeddings.time.sleep"):
+        with patch("smart_autosorter.core.semantic_embeddings.time.sleep"):
             manager._run_reconstruction(base_dir)
     finally:
         db.get_documents_missing_vectors = original_get_missing
@@ -1584,7 +1597,7 @@ def test_reconstruction_cooperative_stop_mid_pass_preserves_uncommitted_batch(
     db.get_documents_missing_vectors = spied_get_missing
     try:
         with (
-            patch("app.core.semantic_embeddings.time.sleep"),
+            patch("smart_autosorter.core.semantic_embeddings.time.sleep"),
             patch.object(manager, "generate_embedding", side_effect=stopping_generate),
         ):
             manager._run_reconstruction(base_dir)
@@ -1599,7 +1612,7 @@ def test_reconstruction_cooperative_stop_mid_pass_preserves_uncommitted_batch(
         with manager._lock:
             manager._stop_requested = False
         recorded_cursors.clear()
-        with patch("app.core.semantic_embeddings.time.sleep"):
+        with patch("smart_autosorter.core.semantic_embeddings.time.sleep"):
             manager._run_reconstruction(base_dir)
 
         assert recorded_cursors == [None, "doc_099.txt", "doc_109.txt"]
@@ -1616,7 +1629,7 @@ def test_reconstruction_cooperative_stop_mid_pass_preserves_uncommitted_batch(
 
 def test_get_documents_missing_vectors_explain_query_plan_uses_primary_key_seek(db):
     """Verify EXPLAIN QUERY PLAN seeks on the (base_dir, filepath) primary key without temp sorting."""
-    from app.core.db_conn import get_db_connection
+    from smart_autosorter.core.db_conn import get_db_connection
 
     base_dir = "/base_plan"
     db.upsert_documents(

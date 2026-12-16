@@ -11,10 +11,10 @@ from unittest.mock import MagicMock, patch
 import pytest
 from textual.widgets import Button, Input, Select, Static, Switch, Tree
 
-from app.config import AppSettings
-from app.plugins.clinical_compliance.tui_views import CROForensicModal
-from app.ui.notifications import TROUBLESHOOTING_URL
-from app.ui.tui import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.plugins.clinical_compliance.tui_views import CROForensicModal
+from smart_autosorter.ui.notifications import TROUBLESHOOTING_URL
+from smart_autosorter.ui.tui import (
     AutoSorterTUI,
     DropZoneModal,
     NewFolderModal,
@@ -487,7 +487,7 @@ def test_tui_cro_forensic_modal(temp_workspace):
             )
 
             with patch(
-                "app.plugins.clinical_compliance.cro_multi_study_pipeline.CROMultiStudyPipeline.run_pipeline"
+                "smart_autosorter.plugins.clinical_compliance.cro_multi_study_pipeline.CROMultiStudyPipeline.run_pipeline"
             ) as mock_run:
                 mock_res = MagicMock()
                 mock_res.total_scanned_files = 5
@@ -505,7 +505,7 @@ def test_tui_cro_forensic_modal(temp_workspace):
 
 def test_tui_modals_render_on_small_viewports(temp_workspace):
     """Verify all TUI modal screens render without errors on 70x20 and 80x24 viewports."""
-    from app.ui.tui import DirectorySelectModal
+    from smart_autosorter.ui.tui import DirectorySelectModal
 
     settings = AppSettings()
     settings._settings_model.AI_CONSENT_GRANTED = True
@@ -555,12 +555,12 @@ def test_tui_modals_render_on_small_viewports(temp_workspace):
 
 
 def test_main_cli_tui_invocation():
-    """Verify app/main.py launches run_tui when --tui argument is supplied."""
-    from app.main import main
+    """Verify smart_autosorter/main.py launches run_tui when --tui argument is supplied."""
+    from smart_autosorter.main import main
 
     with (
         patch("sys.argv", ["smart-autosorter", "--tui"]),
-        patch("app.ui.tui.run_tui") as mock_run_tui,
+        patch("smart_autosorter.ui.tui.run_tui") as mock_run_tui,
     ):
         main()
         mock_run_tui.assert_called_once()
@@ -568,7 +568,7 @@ def test_main_cli_tui_invocation():
 
 def test_tui_screen_reader_announcements(temp_workspace):
     """Verify state transitions and user actions emit auditory screen reader announcements."""
-    from app.ui.tui import DirectorySelectModal
+    from smart_autosorter.ui.tui import DirectorySelectModal
 
     async def _test():
         settings = AppSettings()
@@ -643,7 +643,7 @@ def test_tui_modal_escape_key_navigation(temp_workspace):
 
 def test_tui_wcag_tooltips_and_attributes(temp_workspace):
     """Verify tooltips and explicit accessibility attributes are attached to all modal controls."""
-    from app.ui.tui import DirectorySelectModal
+    from smart_autosorter.ui.tui import DirectorySelectModal
 
     settings = AppSettings()
     settings._settings_model.AI_CONSENT_GRANTED = True
@@ -681,7 +681,7 @@ def test_tui_wcag_tooltips_and_attributes(temp_workspace):
 
 def test_tui_automated_audit_hooks(temp_workspace):
     """Verify automated audit hooks pass with zero WCAG 2.1 violations across all TUI components."""
-    from app.ui.tui import DirectorySelectModal, inspect_tui_component
+    from smart_autosorter.ui.tui import DirectorySelectModal, inspect_tui_component
 
     settings = AppSettings()
     settings._settings_model.AI_CONSENT_GRANTED = True
@@ -980,7 +980,7 @@ def test_tui_settings_modal_ai_consent_toggle_flow(temp_workspace):
                 assert "[AI: Fallback]" in str(sb.render())
 
                 with patch(
-                    "app.core.downloader.inspect_local_model_bundle",
+                    "smart_autosorter.core.downloader.inspect_local_model_bundle",
                     return_value={
                         "status": "verified",
                         "verified": True,
@@ -1053,12 +1053,12 @@ def test_tui_jev_partial_metadata(temp_workspace):
 
 def test_main_cli_interactive_subcommand_flags(tmp_path):
     """Verify smart-autosorter sort <dir> --interactive and --tui launch run_tui."""
-    from app.main import main
+    from smart_autosorter.main import main
 
     for flag in ["--tui", "--interactive"]:
         with (
             patch("sys.argv", ["smart-autosorter", "sort", str(tmp_path), flag]),
-            patch("app.ui.tui.run_tui") as mock_run_tui,
+            patch("smart_autosorter.ui.tui.run_tui") as mock_run_tui,
         ):
             try:
                 main()
@@ -1069,7 +1069,7 @@ def test_main_cli_interactive_subcommand_flags(tmp_path):
 
 def test_run_tui_guardrails(monkeypatch):
     """Verify non-TTY and small terminal dimension guardrails in run_tui."""
-    from app.ui.tui import run_tui
+    from smart_autosorter.ui.tui import run_tui
 
     settings = AppSettings()
 
@@ -1097,7 +1097,7 @@ def test_run_tui_guardrails(monkeypatch):
 
 def test_run_tui_starts_resource_tracker_before_textual(monkeypatch):
     """Verify run_tui starts the multiprocessing resource tracker before app.run()."""
-    from app.ui import tui
+    from smart_autosorter.ui import tui
 
     monkeypatch.setenv("FORCE_TUI", "1")
     monkeypatch.setenv("IGNORE_TERMINAL_SIZE", "1")
@@ -1135,7 +1135,7 @@ def test_spawn_works_after_stderr_is_replaced_once_tracker_started():
 
         if __name__ == "__main__":
             if sys.argv[1] == "fixed":
-                from app.ui.tui import _start_multiprocessing_resource_tracker
+                from smart_autosorter.ui.tui import _start_multiprocessing_resource_tracker
                 _start_multiprocessing_resource_tracker()
             sys.stderr = Captured()
             ctx = multiprocessing.get_context("spawn")
@@ -1435,7 +1435,7 @@ def test_tui_vim_tree_navigation(temp_workspace):
 
 def test_tui_scoped_hotkeys_ctrl_combinations(temp_workspace):
     """Verify remapped Ctrl+... modifier hotkey actions."""
-    from app.ui.tui import DirectorySelectModal
+    from smart_autosorter.ui.tui import DirectorySelectModal
 
     async def _test():
         settings = AppSettings()
@@ -1983,7 +1983,7 @@ def test_directory_select_modal_demo_preset_auto_creation(
     """Verify selecting Demo Workspace preset auto-creates sandbox/demo_workspace if missing, sets base_dir, and scans."""
     import shutil
 
-    from app.ui.tui import AutoSorterTUI, DirectorySelectModal
+    from smart_autosorter.ui.tui import AutoSorterTUI, DirectorySelectModal
 
     demo_dir = tmp_path / "sandbox" / "demo_workspace"
     if demo_dir.exists():
@@ -2042,7 +2042,7 @@ def test_directory_select_modal_demo_preset_existing_directory(
     temp_workspace, monkeypatch, tmp_path
 ):
     """Verify re-selecting Demo Workspace preset defers generation to confirm and preserves existing files."""
-    from app.ui.tui import AutoSorterTUI, DirectorySelectModal
+    from smart_autosorter.ui.tui import AutoSorterTUI, DirectorySelectModal
 
     demo_dir = tmp_path / "sandbox" / "demo_workspace"
     demo_dir.mkdir(parents=True, exist_ok=True)
@@ -2102,7 +2102,7 @@ def test_directory_select_modal_demo_preset_cancel_leaves_disk_unchanged(
     temp_workspace, monkeypatch, tmp_path
 ):
     """Clicking #preset-demo and then #btn-cancel creates no files and leaves existing files unmodified."""
-    from app.ui.tui import AutoSorterTUI, DirectorySelectModal
+    from smart_autosorter.ui.tui import AutoSorterTUI, DirectorySelectModal
 
     demo_dir = tmp_path / "sandbox" / "demo_workspace"
     orig_abspath = os.path.abspath
@@ -2145,7 +2145,7 @@ def test_directory_select_modal_preset_creation_error_graceful_handling(
     """Verify permission errors during deferred demo preset creation show inline error and keep modal open."""
     from textual.widgets import Static
 
-    from app.ui.tui import AutoSorterTUI, DirectorySelectModal
+    from smart_autosorter.ui.tui import AutoSorterTUI, DirectorySelectModal
 
     def mock_makedirs(path, exist_ok=True):
         raise PermissionError("Permission denied creating directory")
@@ -2200,7 +2200,7 @@ def test_directory_select_modal_demo_corpus_write_error_keeps_modal_open(
     """Write failure during deferred demo corpus generation shows #lbl-error, unstages path, and stays open."""
     from textual.widgets import Static
 
-    from app.ui.tui import AutoSorterTUI, DirectorySelectModal
+    from smart_autosorter.ui.tui import AutoSorterTUI, DirectorySelectModal
 
     demo_dir = tmp_path / "sandbox" / "demo_workspace"
     orig_abspath = os.path.abspath
@@ -2212,7 +2212,7 @@ def test_directory_select_modal_demo_corpus_write_error_keeps_modal_open(
 
     monkeypatch.setattr(os.path, "abspath", mock_abspath)
     monkeypatch.setattr(
-        "app.core.sample_corpus.generate_sample_corpus",
+        "smart_autosorter.core.sample_corpus.generate_sample_corpus",
         lambda *a, **kw: (_ for _ in ()).throw(PermissionError("Read-only disk")),
     )
 
@@ -2247,8 +2247,8 @@ def test_empty_state_sample_tree_node_opens_playground_without_writing(tmp_path)
     """Activating the empty-state sample tree node opens SamplePlaygroundModal without writing to disk."""
     from textual.widgets import Tree
 
-    from app.ui.modals.sample_playground import SamplePlaygroundModal
-    from app.ui.tui import AutoSorterTUI
+    from smart_autosorter.ui.modals.sample_playground import SamplePlaygroundModal
+    from smart_autosorter.ui.tui import AutoSorterTUI
 
     empty_ws = tmp_path / "empty_tree_ws"
     empty_ws.mkdir()
@@ -2282,7 +2282,7 @@ def test_directory_select_modal_nonexistent_custom_directory(temp_workspace, tmp
     """Verify entering a non-existent custom path keeps modal open and displays inline error."""
     from textual.widgets import Static
 
-    from app.ui.tui import AutoSorterTUI, DirectorySelectModal
+    from smart_autosorter.ui.tui import AutoSorterTUI, DirectorySelectModal
 
     non_existent_path = str(tmp_path / "non_existent_dir_12345")
 
@@ -2322,7 +2322,7 @@ def test_directory_select_modal_file_path_validation(temp_workspace, tmp_path):
     """Verify entering a file path instead of directory displays inline error and keeps modal open."""
     from textual.widgets import Static
 
-    from app.ui.tui import AutoSorterTUI, DirectorySelectModal
+    from smart_autosorter.ui.tui import AutoSorterTUI, DirectorySelectModal
 
     test_file = tmp_path / "sample_file.txt"
     test_file.write_text("hello world")
@@ -2355,7 +2355,7 @@ def test_directory_select_modal_permission_error_validation(
     """Verify entering a directory path with permission denied displays inline error and keeps modal open."""
     from textual.widgets import Static
 
-    from app.ui.tui import AutoSorterTUI, DirectorySelectModal
+    from smart_autosorter.ui.tui import AutoSorterTUI, DirectorySelectModal
 
     restricted_dir = tmp_path / "restricted_dir"
     restricted_dir.mkdir()
@@ -2397,7 +2397,7 @@ def test_directory_select_modal_error_banner_clearance_on_input_changed(
     """Verify inline error banner clears when input text changes."""
     from textual.widgets import Static
 
-    from app.ui.tui import AutoSorterTUI, DirectorySelectModal
+    from smart_autosorter.ui.tui import AutoSorterTUI, DirectorySelectModal
 
     non_existent_path = str(tmp_path / "invalid_path_xyz")
 
@@ -2431,7 +2431,7 @@ def test_directory_select_modal_add_invalid_dir(temp_workspace, tmp_path):
     """Verify clicking Add Path with an invalid path shows error and does not add to selected_sources."""
     from textual.widgets import Static
 
-    from app.ui.tui import AutoSorterTUI, DirectorySelectModal
+    from smart_autosorter.ui.tui import AutoSorterTUI, DirectorySelectModal
 
     non_existent_path = str(tmp_path / "invalid_add_dir")
 
@@ -2460,7 +2460,7 @@ def test_directory_select_modal_add_invalid_dir(temp_workspace, tmp_path):
 
 def test_directory_select_modal_native_browse_success(temp_workspace):
     """Verify pressing Native Browse populates decoded directory path."""
-    from app.ui.tui import AutoSorterTUI, DirectorySelectModal
+    from smart_autosorter.ui.tui import AutoSorterTUI, DirectorySelectModal
 
     target_path = os.path.join(temp_workspace, "Données_Selection")
 
@@ -2475,7 +2475,7 @@ def test_directory_select_modal_native_browse_success(temp_workspace):
             await pilot.pause(0.05)
 
             with patch(
-                "app.core.native_dialog.select_native_directory",
+                "smart_autosorter.core.native_dialog.select_native_directory",
                 return_value=target_path,
             ):
                 modal._on_native_dir_selected(target_path)
@@ -2489,7 +2489,7 @@ def test_directory_select_modal_native_browse_success(temp_workspace):
 
 def test_manual_path_fallback_modal(temp_workspace):
     """Verify ManualPathFallbackModal renders and handles confirmation and cancel."""
-    from app.ui.tui import AutoSorterTUI, ManualPathFallbackModal
+    from smart_autosorter.ui.tui import AutoSorterTUI, ManualPathFallbackModal
 
     target_path = os.path.join(temp_workspace, "Manual_Fallback_Dir")
 
@@ -2603,7 +2603,7 @@ def test_scan_and_execute_are_refused_while_moves_are_running(temp_workspace):
 
             with (
                 patch(
-                    "app.core.verifier.VerificationEngine.get_duplicate_groups",
+                    "smart_autosorter.core.verifier.VerificationEngine.get_duplicate_groups",
                     return_value=[],
                 ),
                 patch.object(app, "run_scan_worker") as scan_worker,
@@ -3007,7 +3007,7 @@ def test_execute_button_waits_for_a_plan(temp_workspace):
                 }
             }
             with patch(
-                "app.core.verifier.VerificationEngine.verify_plan_integrity",
+                "smart_autosorter.core.verifier.VerificationEngine.verify_plan_integrity",
                 return_value={},
             ):
                 app.rebuild_tree()
@@ -3106,7 +3106,7 @@ def test_ai_provisioning_idle_poll_executes_zero_stat_calls_and_tracks_transitio
     temp_workspace,
 ):
     """Verify 0.5s AI status polling executes zero os.stat calls when idle and updates on DownloadManager state changes."""
-    from app.core.downloader import DownloadManager
+    from smart_autosorter.core.downloader import DownloadManager
 
     async def _test():
         settings = AppSettings()
@@ -3145,8 +3145,8 @@ def test_tui_all_five_contextual_help_actions_open_offline_modal_and_optional_br
     temp_workspace,
 ):
     """Verify all 5 contextual Help actions open TroubleshootingHelpModal offline without auto-launching a browser."""
-    from app.ui.modals.help import TroubleshootingHelpModal
-    from app.ui.modals.session import MultiSessionRecoveryModal
+    from smart_autosorter.ui.modals.help import TroubleshootingHelpModal
+    from smart_autosorter.ui.modals.session import MultiSessionRecoveryModal
 
     settings = AppSettings()
     settings._settings_model.AI_CONSENT_GRANTED = True
@@ -3229,7 +3229,7 @@ def test_tui_all_five_contextual_help_actions_open_offline_modal_and_optional_br
 
 def test_tui_shortcut_cheat_sheet_includes_all_dialog_sections(temp_workspace):
     """Verify ShortcutCheatSheetModal renders all 5 dialog level-2 headings and 16 dialog shortcuts."""
-    from app.ui.heading import Heading
+    from smart_autosorter.ui.heading import Heading
 
     settings = AppSettings()
     settings._settings_model.AI_CONSENT_GRANTED = True
@@ -3297,9 +3297,9 @@ def test_tui_rollback_error_modal_help_and_scrubbed_diagnostics_export(
     """Verify RollbackErrorModal opens #session-recovery help and exports 0o600 scrubbed diagnostics."""
     import stat
 
-    import app.ui.modals.session as session_mod
-    from app.ui.modals.help import TroubleshootingHelpModal
-    from app.ui.modals.session import RollbackErrorModal
+    import smart_autosorter.ui.modals.session as session_mod
+    from smart_autosorter.ui.modals.help import TroubleshootingHelpModal
+    from smart_autosorter.ui.modals.session import RollbackErrorModal
 
     settings = AppSettings()
     settings._settings_model.AI_CONSENT_GRANTED = True
@@ -3405,8 +3405,8 @@ def test_tui_auto_rescans_unedited_mock_plan_when_ai_becomes_active_and_respects
     """AC 5 / Req 7: Completing a background download with onnxruntime installed automatically re-scans an unedited mock TUI plan, while skipping edited, locked, nested-empty-folder, or busy sessions."""
     from types import SimpleNamespace
 
-    from app.core.downloader import DownloadManager, DownloadState
-    from app.core.pipeline import PipelineLifecycleState
+    from smart_autosorter.core.downloader import DownloadManager, DownloadState
+    from smart_autosorter.core.pipeline import PipelineLifecycleState
 
     async def _test():
         settings = AppSettings()
@@ -3465,7 +3465,7 @@ def test_tui_auto_rescans_unedited_mock_plan_when_ai_becomes_active_and_respects
             dm.transition_to(DownloadState.COMPLETED)
             with (
                 patch(
-                    "app.core.downloader.get_ai_runtime_state",
+                    "smart_autosorter.core.downloader.get_ai_runtime_state",
                     return_value={
                         "state": "active",
                         "badge": "[AI: Active]",
@@ -3487,7 +3487,7 @@ def test_tui_auto_rescans_unedited_mock_plan_when_ai_becomes_active_and_respects
             app._last_ai_poll_token = None
             with (
                 patch(
-                    "app.core.downloader.get_ai_runtime_state",
+                    "smart_autosorter.core.downloader.get_ai_runtime_state",
                     return_value={
                         "state": "active",
                         "badge": "[AI: Active]",
@@ -3553,10 +3553,10 @@ def test_tui_contextual_help_key_routing_and_visible_help_buttons(temp_workspace
     """Verify ? and F1 route topic modals to TroubleshootingHelpModal while preserving non-topic cheat sheet behavior."""
     from textual.widgets import Button, Input
 
-    from app.ui.modals.command_palette import CommandPaletteModal
-    from app.ui.modals.help import TroubleshootingHelpModal
-    from app.ui.modals.models import ModelManagerModal
-    from app.ui.modals.wizard import WizardModal
+    from smart_autosorter.ui.modals.command_palette import CommandPaletteModal
+    from smart_autosorter.ui.modals.help import TroubleshootingHelpModal
+    from smart_autosorter.ui.modals.models import ModelManagerModal
+    from smart_autosorter.ui.modals.wizard import WizardModal
 
     settings = AppSettings()
     settings._settings_model.AI_CONSENT_GRANTED = True
@@ -3650,7 +3650,7 @@ def test_tui_troubleshooting_modal_offline_relative_link_navigation_and_guards(
     """Verify relative docs/ links render in place with #btn-back, outside paths are blocked, and https links open browser."""
     from textual.widgets import Button, Markdown
 
-    from app.ui.modals.help import TroubleshootingHelpModal
+    from smart_autosorter.ui.modals.help import TroubleshootingHelpModal
 
     settings = AppSettings()
     settings._settings_model.AI_CONSENT_GRANTED = True
@@ -3718,8 +3718,8 @@ def test_tui_troubleshooting_modal_offline_relative_link_navigation_and_guards(
 
 def test_tui_model_manager_download_error_includes_help_url(temp_workspace):
     """Verify ModelManagerModal passes #model-download-failures help_url on download errors."""
-    from app.core.downloader import DownloadManager
-    from app.ui.modals.models import ModelManagerModal
+    from smart_autosorter.core.downloader import DownloadManager
+    from smart_autosorter.ui.modals.models import ModelManagerModal
 
     settings = AppSettings()
     settings._settings_model.AI_CONSENT_GRANTED = True
@@ -3740,7 +3740,7 @@ def test_tui_model_manager_download_error_includes_help_url(temp_workspace):
                     "start_download",
                     side_effect=RuntimeError("network unreachable"),
                 ),
-                patch("app.ui.notifications.notify") as mock_notify,
+                patch("smart_autosorter.ui.notifications.notify") as mock_notify,
             ):
                 modal.action_start_download()
                 await pilot.pause(0.05)
@@ -3766,7 +3766,7 @@ def test_tui_settings_modal_max_workers_tooltip_and_restart_announcement(
     """SettingsModal MAX_WORKERS tooltip mentions daemon restart and saving a new MAX_WORKERS appends a restart note."""
     from textual.widgets import Input
 
-    from app.ui.modals.settings import SettingsModal
+    from smart_autosorter.ui.modals.settings import SettingsModal
 
     settings = AppSettings()
     settings._settings_model.AI_CONSENT_GRANTED = True

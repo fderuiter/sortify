@@ -10,15 +10,18 @@ from unittest.mock import MagicMock
 import pytest
 from textual.widgets import Button, DataTable, Input, Select
 
-from app.config import AppSettings
-from app.core.db_conn import get_db_connection
-from app.core.history import open_session_history
-from app.core.moves import list_session_moves_readonly, search_moves_by_path
-from app.core.session_catalog import list_sessions
-from app.core.store import open_store
-from app.ui.heading import Heading
-from app.ui.modals.session import HistoryModal, RollbackConfirmModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.db_conn import get_db_connection
+from smart_autosorter.core.history import open_session_history
+from smart_autosorter.core.moves import (
+    list_session_moves_readonly,
+    search_moves_by_path,
+)
+from smart_autosorter.core.session_catalog import list_sessions
+from smart_autosorter.core.store import open_store
+from smart_autosorter.ui.heading import Heading
+from smart_autosorter.ui.modals.session import HistoryModal, RollbackConfirmModal
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 
 def _seed_multi_session_store(

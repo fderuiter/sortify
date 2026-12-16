@@ -9,20 +9,20 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from pydantic import ValidationError
 
-from app.config import AppSettings, Settings
-from app.core.daemon import ContinuousWatchdogDaemon
-from app.core.db_conn import clear_connection_cache
-from app.core.mover import _prune_emptied_dirs, execute_moves
-from app.core.pipeline import SortPipeline
-from app.core.scanner import (
+from smart_autosorter.config import AppSettings, Settings
+from smart_autosorter.core.daemon import ContinuousWatchdogDaemon
+from smart_autosorter.core.db_conn import clear_connection_cache
+from smart_autosorter.core.mover import _prune_emptied_dirs, execute_moves
+from smart_autosorter.core.pipeline import SortPipeline
+from smart_autosorter.core.scanner import (
     MACOS_PACKAGE_SUFFIXES,
     PROJECT_SENTINELS,
     ScanFilter,
     discover_existing_folders,
     get_files_recursively,
 )
-from app.core.session import AppSession
-from app.main import build_parser
+from smart_autosorter.core.session import AppSession
+from smart_autosorter.main import build_parser
 from tests.cli_harness import invoke_cli as _invoke_cli
 
 
@@ -612,7 +612,7 @@ def test_cli_depth_flags_transient_across_sort_scan_drop_daemon_and_rejected_els
 
     # 5. daemon accepts --max-depth / --recursive / --no-recursive
     with patch(
-        "app.core.ipc.DaemonIPCClient.send_command",
+        "smart_autosorter.core.ipc.DaemonIPCClient.send_command",
         new=AsyncMock(
             return_value={
                 "status": "running",

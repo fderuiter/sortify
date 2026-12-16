@@ -8,8 +8,8 @@ from unittest.mock import patch
 
 import pytest
 
-from app.core import db_conn
-from app.core.db_conn import clear_connection_cache, get_db_connection
+from smart_autosorter.core import db_conn
+from smart_autosorter.core.db_conn import clear_connection_cache, get_db_connection
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -34,7 +34,7 @@ def test_importing_db_conn_does_not_touch_the_network():
         "socket.socket.connect = _no_network\n"
         "socket.create_connection = _no_network\n"
         "before = {k: os.environ.get(k) for k in ('PATH', 'LD_LIBRARY_PATH', 'DYLD_LIBRARY_PATH')}\n"
-        "import app.core.db_conn\n"
+        "import smart_autosorter.core.db_conn\n"
         "after = {k: os.environ.get(k) for k in before}\n"
         "assert before == after, (before, after)\n"
     )
@@ -54,8 +54,10 @@ def test_get_db_connection_graceful_fallback_cross_platform(tmp_path, caplog):
     for platform_name in ("linux", "darwin", "win32"):
         caplog.clear()
         with patch("sys.platform", platform_name):
-            with patch("app.core.db_conn.HAS_SQLCIPHER", False):
-                with patch("app.core.db_conn._disable_pytest_win_fallback", False):
+            with patch("smart_autosorter.core.db_conn.HAS_SQLCIPHER", False):
+                with patch(
+                    "smart_autosorter.core.db_conn._disable_pytest_win_fallback", False
+                ):
                     try:
                         conn = get_db_connection(str(test_db))
                         assert conn is not None

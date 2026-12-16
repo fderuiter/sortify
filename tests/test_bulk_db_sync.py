@@ -3,7 +3,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from app.core.mover import execute_moves
+from smart_autosorter.core.mover import execute_moves
 
 
 class MockDB:
@@ -69,7 +69,9 @@ def test_successful_folder_relocation(tmp_path, db, history_manager, monkeypatch
 
     # Stub the mover's file move so nothing moves on disk, and track calls
     move_mock = MagicMock(side_effect=lambda src, dst: dst)
-    monkeypatch.setattr("app.core.resilient_file_ops.resilient_move", move_mock)
+    monkeypatch.setattr(
+        "smart_autosorter.core.resilient_file_ops.resilient_move", move_mock
+    )
 
     execute_moves(base_dir, plan, db, history_manager)
 
@@ -121,7 +123,9 @@ def test_interrupted_folder_relocation(tmp_path, db, history_manager, monkeypatc
             raise OSError("Disk full")
         return dst
 
-    monkeypatch.setattr("app.core.resilient_file_ops.resilient_move", mock_move)
+    monkeypatch.setattr(
+        "smart_autosorter.core.resilient_file_ops.resilient_move", mock_move
+    )
 
     with pytest.raises(OSError, match="Disk full"):
         execute_moves(base_dir, plan, db, history_manager)
@@ -220,7 +224,9 @@ def test_chunked_batching_120_files(tmp_path, db, history_manager, monkeypatch):
     db.execute_batch_updates = mock_execute
 
     move_mock = MagicMock(side_effect=lambda src, dst: dst)
-    monkeypatch.setattr("app.core.resilient_file_ops.resilient_move", move_mock)
+    monkeypatch.setattr(
+        "smart_autosorter.core.resilient_file_ops.resilient_move", move_mock
+    )
 
     execute_moves(base_dir, plan, db, history_manager)
 
@@ -266,7 +272,9 @@ def test_interrupted_large_move_preserves_committed_chunks(
             raise OSError("Disk failure mid-operation")
         return dst
 
-    monkeypatch.setattr("app.core.resilient_file_ops.resilient_move", mock_move)
+    monkeypatch.setattr(
+        "smart_autosorter.core.resilient_file_ops.resilient_move", mock_move
+    )
 
     with pytest.raises(OSError, match="Disk failure mid-operation"):
         execute_moves(base_dir, plan, db, history_manager)
@@ -290,8 +298,8 @@ def test_cache_invalidation_on_chunk_flush(tmp_path, history_manager, monkeypatc
     Scenario: Document path cache clears immediately following each completed database commit chunk.
     Verify that Database.invalidate_cache is called during each chunk flush.
     """
-    from app.core.db import Database
-    from app.core.db_worker import DBWorker
+    from smart_autosorter.core.db import Database
+    from smart_autosorter.core.db_worker import DBWorker
 
     db_file = tmp_path / "test.db"
     worker = DBWorker()
@@ -325,7 +333,9 @@ def test_cache_invalidation_on_chunk_flush(tmp_path, history_manager, monkeypatc
     monkeypatch.setattr(db, "invalidate_cache", mock_invalidate)
 
     move_mock = MagicMock(side_effect=lambda src, dst: dst)
-    monkeypatch.setattr("app.core.resilient_file_ops.resilient_move", move_mock)
+    monkeypatch.setattr(
+        "smart_autosorter.core.resilient_file_ops.resilient_move", move_mock
+    )
 
     execute_moves(str(tmp_path), plan, db, history_manager)
 

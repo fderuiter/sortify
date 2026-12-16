@@ -96,9 +96,11 @@ Migrating from another tool? Sortify imports existing rule files from Hazel (`.h
 
 ## Quick Start
 
-Install from PyPI in an isolated environment with [uv](https://docs.astral.sh/uv/) or [pipx](https://pipx.pypa.io/) (Python 3.12+):
+Install from PyPI with `pip`, [uv](https://docs.astral.sh/uv/), or [pipx](https://pipx.pypa.io/) (Python 3.12+):
 
 ```bash
+pip install smart-autosorter
+# or as an isolated CLI tool:
 uv tool install smart-autosorter
 # or: pipx install smart-autosorter
 # or run once without installing:
@@ -107,7 +109,7 @@ uvx smart-autosorter --help
 
 Standalone binaries for Windows, macOS, and Linux (with `.sha256` checksums, CycloneDX SBOMs, and provenance attestations) are published on [GitHub Releases](https://github.com/fderuiter/sortify/releases).
 
-**Package name note:** The Python distribution package name is `smart-autosorter`, which installs both the `sortify` and `smart-autosorter` CLI commands. Do not install the unrelated `sortify` package on PyPI. Prefer isolated tool installs (`uv tool install`, `pipx`, or `uvx`) over installing into a shared Python environment, as the `v0.1.0` wheel exposes the top-level `app` package.
+**Package name note:** The Python distribution package name is `smart-autosorter`, which exposes the `smart_autosorter` Python package and installs both the `sortify` and `smart-autosorter` CLI commands. Do not install the unrelated `sortify` package on PyPI.
 
 To run from source (or try the bundled `sandbox/demo_workspace` fixture directly), clone the repository with [uv](https://docs.astral.sh/uv/) (uv reads `.python-version` and installs Python 3.12 automatically):
 
@@ -235,7 +237,7 @@ EasyOCR looks for local `.pth` weights in `~/.EasyOCR/model` or `EASYOCR_MODULE_
 
 Settings resolve in order from lowest to highest precedence:
 
-1. Built-in defaults in `app/config.py` (`app/config_schema.json`)
+1. Built-in defaults in `smart_autosorter/config.py` (`smart_autosorter/config_schema.json`)
 2. `SORTIFY_`-prefixed environment variables or `~/.autosorter/.env`
 3. `~/.autosorter/settings.json` (or `--profile <name>` / `--settings-file <path>`)
 4. CLI flags (such as `--max-folders`, which caps folders per level and defaults to `12`)
@@ -259,12 +261,12 @@ In headless or CI environments without a desktop keyring daemon, set `PYTHON_KEY
 
 | Path | Responsibility |
 |---|---|
-| `app/main.py` | CLI entry point, global flags, and subcommand dispatch |
-| `app/cli/` | Subcommand handlers (`rules`, `quarantine`, `ledger`, `undo`, `model`) |
-| `app/core/` | Pipeline composition root, scanning, extraction, clustering, verifier, mover, ledger, SQLCipher DB, crypto, daemon |
-| `app/ui/` | Textual terminal UI, modals, accessibility catalog, and notifications |
-| `app/plugins/` | Bundled compliance plugins (clinical TMF/ISF) |
-| `app/config.py` | Pydantic settings model paired with `app/config_schema.json` |
+| `smart_autosorter/main.py` | CLI entry point, global flags, and subcommand dispatch |
+| `smart_autosorter/cli/` | Subcommand handlers (`rules`, `quarantine`, `ledger`, `undo`, `model`) |
+| `smart_autosorter/core/` | Pipeline composition root, scanning, extraction, clustering, verifier, mover, ledger, SQLCipher DB, crypto, daemon |
+| `smart_autosorter/ui/` | Textual terminal UI, modals, accessibility catalog, and notifications |
+| `smart_autosorter/plugins/` | Bundled compliance plugins (clinical TMF/ISF) |
+| `smart_autosorter/config.py` | Pydantic settings model paired with `smart_autosorter/config_schema.json` |
 | `scripts/` | Build, docs generation, diagram toolchain, asset capture, and repository validators |
 | `tests/` | Pytest suite including deterministic Textual SVG snapshots under `tests/snapshots/` |
 | `examples/rules/` | Sample rule packs for Sortify JSON v2, Hazel, DropIt, and Organize |
@@ -274,7 +276,7 @@ Browse the full searchable documentation at [fderuiter.github.io/sortify](https:
 
 ## Roadmap and Status
 
-Sortify is at `0.1.0` (Alpha). Tagged releases publish the `smart-autosorter` package to PyPI via OIDC Trusted Publishing (`.github/workflows/pypi.yml`) and self-contained Windows, Linux, and macOS archives (`smart-autosorter-<OS>`) with SHA-256 checksums, provenance attestations, and SBOMs on [GitHub Releases](https://github.com/fderuiter/sortify/releases) (`.github/workflows/release.yml`).
+Sortify is at `0.2.0` (Alpha). Tagged releases publish the `smart-autosorter` package to PyPI via OIDC Trusted Publishing (`.github/workflows/pypi.yml`) and self-contained Windows, Linux, and macOS archives (`smart-autosorter-<OS>`) with SHA-256 checksums, provenance attestations, and SBOMs on [GitHub Releases](https://github.com/fderuiter/sortify/releases) (`.github/workflows/release.yml`).
 
 Current focus areas:
 

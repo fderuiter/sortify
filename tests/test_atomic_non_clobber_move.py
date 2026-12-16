@@ -5,8 +5,8 @@ from unittest.mock import patch
 
 import pytest
 
-import app.core.resilient_file_ops as rfo
-from app.core.resilient_file_ops import (
+import smart_autosorter.core.resilient_file_ops as rfo
+from smart_autosorter.core.resilient_file_ops import (
     _cross_volume_atomic_move,
     atomic_move_non_clobber,
     resilient_move,
@@ -118,7 +118,7 @@ def test_cross_volume_collision_cleans_staging_and_preserves_source(tmp_path):
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_text("Existing Target Photo Data", encoding="utf-8")
 
-    with patch("app.core.resilient_file_ops.IS_WINDOWS", False):
+    with patch("smart_autosorter.core.resilient_file_ops.IS_WINDOWS", False):
         with patch("os.link", side_effect=OSError(18, "Invalid cross-device link")):
             with pytest.raises(FileExistsError):
                 _cross_volume_atomic_move(str(src), str(dst))
@@ -141,7 +141,7 @@ def test_unrecoverable_conflict_logs_warning_and_preserves_source(tmp_path, capl
 
     # Simulate permission error during atomic move
     with patch(
-        "app.core.resilient_file_ops.atomic_move_non_clobber",
+        "smart_autosorter.core.resilient_file_ops.atomic_move_non_clobber",
         side_effect=PermissionError("Permission denied"),
     ):
         with caplog.at_level(logging.WARNING):
@@ -157,7 +157,7 @@ def test_unrecoverable_conflict_logs_warning_and_preserves_source(tmp_path, capl
 
 def test_batch_execution_resilience_under_move_conflicts(tmp_path):
     """Requirement 5 & Acceptance Criteria: Batch execution proceeds safely without file destruction under move conflicts."""
-    from app.core.mover import execute_moves
+    from smart_autosorter.core.mover import execute_moves
 
     base_dir = tmp_path / "base"
     base_dir.mkdir()

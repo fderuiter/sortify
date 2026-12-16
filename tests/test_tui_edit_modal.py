@@ -6,15 +6,15 @@ from unittest.mock import MagicMock
 import pytest
 from textual.widgets import Label
 
-from app.config import AppSettings
-from app.ui.modals.edit import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.ui.modals.edit import (
     ReassignModal,
     RenameModal,
     _set_collision_warning,
     _set_collision_warning_helper,
     _update_collision_warning,
 )
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 pytestmark = [
     pytest.mark.xdist_group(name="tui_snapshots_layout"),

@@ -46,7 +46,7 @@ _SORTIFY_KEY_IDENTS = frozenset(
 
 _PUBLIC_KEY_IDENT_RE = re.compile(r"(?:^|[_-])public[_-]?key(?:$|[_-])", re.IGNORECASE)
 
-# Built-in offline Python secret rules aligned with Gitleaks rule IDs and app.core.text_utils.
+# Built-in offline Python secret rules aligned with Gitleaks rule IDs and smart_autosorter.core.text_utils.
 _OFFLINE_SECRET_RULES: tuple[tuple[str, re.Pattern[str], float], ...] = (
     (
         "stripe-access-token",

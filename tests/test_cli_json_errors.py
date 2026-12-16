@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.cli.error_emitter import emit_cli_error
+from smart_autosorter.cli.error_emitter import emit_cli_error
 from tests.cli_harness import run_cli as _harness_run_cli
 
 run_cli = partial(
@@ -75,7 +75,7 @@ class TestCliJsonErrors:
                 )
                 assert data.get("job_id") == "invalid_job_999"
             finally:
-                from app.core.db_conn import clear_connection_cache
+                from smart_autosorter.core.db_conn import clear_connection_cache
 
                 clear_connection_cache(only_current_and_inactive=False)
 
@@ -94,7 +94,7 @@ class TestCliJsonErrors:
                     in stderr
                 )
             finally:
-                from app.core.db_conn import clear_connection_cache
+                from smart_autosorter.core.db_conn import clear_connection_cache
 
                 clear_connection_cache(only_current_and_inactive=False)
 
@@ -166,7 +166,7 @@ class TestCliJsonErrors:
     def test_exception_boundary_json_interception(self):
         """Verify uncaught exceptions during command execution are intercepted in --json mode."""
         with patch(
-            "app.main.handle_sort_command",
+            "smart_autosorter.main.handle_sort_command",
             side_effect=RuntimeError("Simulated unexpected crash"),
         ):
             code, stdout, stderr = run_cli(["sort", "/dummy/path", "--json"])
@@ -178,7 +178,7 @@ class TestCliJsonErrors:
     def test_exception_boundary_non_json_propagates(self):
         """Verify uncaught exceptions in non-JSON mode are not formatted as JSON."""
         with patch(
-            "app.main.handle_sort_command",
+            "smart_autosorter.main.handle_sort_command",
             side_effect=RuntimeError("Simulated unexpected crash"),
         ):
             code, stdout, stderr = run_cli(["sort", "/dummy/path"])
@@ -248,7 +248,7 @@ class TestCliJsonErrors:
         with (
             caplog.at_level("ERROR"),
             patch(
-                "app.main.handle_sort_command",
+                "smart_autosorter.main.handle_sort_command",
                 side_effect=RuntimeError("Simulated unexpected crash"),
             ),
         ):
@@ -273,18 +273,18 @@ class TestCliJsonErrors:
         with (
             patch("sys.argv", ["main.py", "sort", "/dummy/path"]),
             patch(
-                "app.main.handle_sort_command",
+                "smart_autosorter.main.handle_sort_command",
                 side_effect=RuntimeError("Debuggable crash"),
             ),
             pytest.raises(RuntimeError, match="Debuggable crash"),
         ):
-            from app.main import main
+            from smart_autosorter.main import main
 
             main()
 
     def test_sort_partial_failure_exit_code_3_json_and_text(self, tmp_path):
         """Verify sort exits with code 3, status partial_success, failure payload, and retry hint on partial failure."""
-        from app.core.pipeline import SortResult
+        from smart_autosorter.core.pipeline import SortResult
 
         target = tmp_path / "inbox"
         target.mkdir()
@@ -299,8 +299,11 @@ class TestCliJsonErrors:
         )
 
         with (
-            patch("app.core.pipeline.SortPipeline.plan", return_value={}),
-            patch("app.core.pipeline.SortPipeline.execute", return_value=fake_outcome),
+            patch("smart_autosorter.core.pipeline.SortPipeline.plan", return_value={}),
+            patch(
+                "smart_autosorter.core.pipeline.SortPipeline.execute",
+                return_value=fake_outcome,
+            ),
         ):
             code, stdout, stderr = run_cli(["sort", str(target), "--json"])
             assert code == 3
@@ -328,7 +331,7 @@ class TestCliJsonErrors:
 
     def test_sort_total_failure_exit_code_1_json_and_text(self, tmp_path):
         """Verify sort exits with code 1 and status failed when all planned moves fail."""
-        from app.core.pipeline import SortResult
+        from smart_autosorter.core.pipeline import SortResult
 
         target = tmp_path / "inbox_fail"
         target.mkdir()
@@ -342,8 +345,11 @@ class TestCliJsonErrors:
         )
 
         with (
-            patch("app.core.pipeline.SortPipeline.plan", return_value={}),
-            patch("app.core.pipeline.SortPipeline.execute", return_value=fake_outcome),
+            patch("smart_autosorter.core.pipeline.SortPipeline.plan", return_value={}),
+            patch(
+                "smart_autosorter.core.pipeline.SortPipeline.execute",
+                return_value=fake_outcome,
+            ),
         ):
             code, stdout, _stderr = run_cli(["sort", str(target), "--json"])
             assert code == 1

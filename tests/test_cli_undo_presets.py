@@ -11,7 +11,7 @@ from tests.test_cli_subcommands import create_sample_corpus
 
 @pytest.mark.xdist_group(name="cli_undo_presets")
 def test_undo_default_to_latest(tmp_path, monkeypatch):
-    """Verify executing bare 'app/main.py undo' without action flags exits with code 2 and a hint."""
+    """Verify executing bare 'smart_autosorter/main.py undo' without action flags exits with code 2 and a hint."""
     app_dir = tmp_path / "app_dir"
     monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
 
@@ -33,7 +33,7 @@ def test_undo_default_to_latest(tmp_path, monkeypatch):
 
 @pytest.mark.xdist_group(name="cli_undo_presets")
 def test_undo_latest_explicit_flag(tmp_path, monkeypatch):
-    """Verify executing 'app/main.py undo --latest' rolls back the last sorting session."""
+    """Verify executing 'smart_autosorter/main.py undo --latest' rolls back the last sorting session."""
     app_dir = tmp_path / "app_dir"
     monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
 
@@ -93,7 +93,7 @@ def test_preset_documents_tui_resolution_and_conflict(tmp_path, monkeypatch):
     other_dir.mkdir()
     monkeypatch.setattr(Path, "home", lambda: fake_home)
 
-    with patch("app.ui.tui.run_tui") as mock_run_tui:
+    with patch("smart_autosorter.ui.tui.run_tui") as mock_run_tui:
         code, _stdout, stderr = run_cli(["sort", "--preset", "documents", "--tui"])
     assert code == 0, f"Expected 0 exit code, got {code}. Stderr: {stderr}"
     mock_run_tui.assert_called_once()
@@ -145,8 +145,8 @@ def test_undo_list_prints_move_and_file_counts_and_guards_non_undoable_sessions(
     tmp_path, monkeypatch
 ):
     """Plain-text `undo --list` prints move/file counts, hides undo_snapshot rows, and `undo` guards non-undoable sessions without InvalidStateTransitionError."""
-    from app.core.db_conn import get_db_connection
-    from app.core.store import open_store
+    from smart_autosorter.core.db_conn import get_db_connection
+    from smart_autosorter.core.store import open_store
 
     app_dir = tmp_path / "app_dir"
     monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))

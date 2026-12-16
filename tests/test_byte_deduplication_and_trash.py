@@ -14,14 +14,14 @@ from unittest import mock
 
 import pytest
 
-from app.config import AppSettings, PolicyRule
-from app.core.extractor import get_file_hash
-from app.core.ledger import KeyAuditLedger
-from app.core.mover import DUPLICATE_STAGING_DIR, _stage_disposal_item
-from app.core.moves import INTENT, MoveLedger
-from app.core.pipeline import SortPipeline
-from app.core.policy_engine import PolicyEngine
-from app.core.resilient_file_ops import (
+from smart_autosorter.config import AppSettings, PolicyRule
+from smart_autosorter.core.extractor import get_file_hash
+from smart_autosorter.core.ledger import KeyAuditLedger
+from smart_autosorter.core.mover import DUPLICATE_STAGING_DIR, _stage_disposal_item
+from smart_autosorter.core.moves import INTENT, MoveLedger
+from smart_autosorter.core.pipeline import SortPipeline
+from smart_autosorter.core.policy_engine import PolicyEngine
+from smart_autosorter.core.resilient_file_ops import (
     DETECT_ORIGINAL_BY_MODES,
     group_byte_identical_files,
     raw_file_hash,
@@ -29,23 +29,23 @@ from app.core.resilient_file_ops import (
     select_original_from_cluster,
     send_to_os_trash,
 )
-from app.core.rule_importers import (
+from smart_autosorter.core.rule_importers import (
     DropItRuleImporter,
     HazelRuleImporter,
     SortifyRuleImporter,
 )
-from app.core.scanner import get_files_recursively
-from app.core.session import AppSession
-from app.core.verifier import VerificationEngine, VirtualFilesystemTracker
-from app.main import apply_config_overrides, build_parser
-from app.plugins.clinical_compliance.cro_multi_study_pipeline import (
+from smart_autosorter.core.scanner import get_files_recursively
+from smart_autosorter.core.session import AppSession
+from smart_autosorter.core.verifier import VerificationEngine, VirtualFilesystemTracker
+from smart_autosorter.main import apply_config_overrides, build_parser
+from smart_autosorter.plugins.clinical_compliance.cro_multi_study_pipeline import (
     CROMultiStudyPipeline,
 )
-from app.ui.modals.edit import (
+from smart_autosorter.ui.modals.edit import (
     DuplicateReviewModal,
     InteractiveCollisionResolverModal,
 )
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 
 def _write_docx_with_metadata(path: Path, body_xml: str, author: str) -> None:
@@ -184,7 +184,7 @@ def test_detect_original_by_all_modes(tmp_path: Path):
         os.path.normpath(str(f_gamma)): 100.0,
     }
     with mock.patch(
-        "app.core.resilient_file_ops._file_created_timestamp",
+        "smart_autosorter.core.resilient_file_ops._file_created_timestamp",
         side_effect=lambda p: created_map[os.path.normpath(p)],
     ):
         orig_c, _ = select_original_from_cluster(candidates, "created")
@@ -641,7 +641,7 @@ def test_cli_scan_and_sort_duplicates_flags(tmp_path: Path):
         [
             sys.executable,
             "-m",
-            "app.main",
+            "smart_autosorter.main",
             "scan",
             str(target_dir),
             "--duplicates",
@@ -662,7 +662,7 @@ def test_cli_scan_and_sort_duplicates_flags(tmp_path: Path):
     assert scan_json["files_scanned"] == 2
 
     # Test CLI sort --duplicates trash --flush-trash calls send2trash and logs handoff
-    from app.main import handle_sort_command
+    from smart_autosorter.main import handle_sort_command
 
     cli_trash_args = parser.parse_args(
         [
@@ -772,7 +772,7 @@ def test_cro_multi_study_pipeline_duplicate_suppression_and_archive(
 
 def test_resilient_file_ops_verifier_and_history_edge_branches(tmp_path: Path):
     """Cover edge branches in resilient_file_ops, VerificationEngine, and HistoryManager."""
-    from app.core.resilient_file_ops import duplicate_staging_relpath
+    from smart_autosorter.core.resilient_file_ops import duplicate_staging_relpath
 
     # 1. raw_file_hash non-sha256, real _file_created_timestamp, empty cluster, symlinks & duplicate refs
     f1 = tmp_path / "doc1.txt"
@@ -993,7 +993,7 @@ def test_group_byte_identical_files_zero_inode_fallback(tmp_path: Path):
         )
 
     with mock.patch(
-        "app.core.resilient_file_ops.os.lstat", side_effect=_zero_ino_lstat
+        "smart_autosorter.core.resilient_file_ops.os.lstat", side_effect=_zero_ino_lstat
     ):
         clusters = group_byte_identical_files(
             [
@@ -1035,9 +1035,12 @@ def test_group_byte_identical_files_linear_lstat_without_samefile(tmp_path: Path
         return real_lstat(path)
 
     with (
-        mock.patch("app.core.resilient_file_ops.os.lstat", side_effect=_counting_lstat),
         mock.patch(
-            "app.core.resilient_file_ops.os.path.samefile",
+            "smart_autosorter.core.resilient_file_ops.os.lstat",
+            side_effect=_counting_lstat,
+        ),
+        mock.patch(
+            "smart_autosorter.core.resilient_file_ops.os.path.samefile",
             side_effect=AssertionError("os.path.samefile must not be called"),
         ),
     ):

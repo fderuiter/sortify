@@ -67,7 +67,7 @@ def _module_parts_for_doc_path(file_path: str) -> tuple[str, ...]:
 
 def generate_api_docs():
     """Generate API reference markdown from python modules."""
-    app_dir = "app"
+    app_dir = "smart_autosorter"
     output_file = _resolve_output_path(os.path.join("docs", "api_reference.md"))
 
     with open(output_file, "w", encoding="utf-8", newline="\n") as f:
@@ -78,7 +78,7 @@ def generate_api_docs():
         f.write(
             "![Core Architecture Diagram](assets/diagrams/core_architecture.svg)\n\n"
         )
-        f.write('<a id="appcoresanitizer"></a>\n\n')
+        f.write('<a id="smart_autosortercoresanitizer"></a>\n\n')
 
         # Find all python files except ui and binaries; include __init__.py modules defining __all__
         py_files = glob.glob(os.path.join(app_dir, "**", "*.py"), recursive=True)
@@ -88,7 +88,12 @@ def generate_api_docs():
             if (not p.endswith("__init__.py") or _init_defines_dunder_all(p))
             and "/ui/" not in p
             and "\\ui\\" not in p
-            and not p.endswith(("app/ui/__init__.py", "app\\ui\\__init__.py"))
+            and not p.endswith(
+                (
+                    "smart_autosorter/ui/__init__.py",
+                    "smart_autosorter\\ui\\__init__.py",
+                )
+            )
             and "/binaries/" not in p
             and "\\binaries\\" not in p
         ]
@@ -119,7 +124,7 @@ def sync_config_schema():
 
     if _CHECK_STAGE_DIR is not None:
         staged_schema = Path(
-            _resolve_output_path(os.path.join("app", "config_schema.json"))
+            _resolve_output_path(os.path.join("smart_autosorter", "config_schema.json"))
         )
         _sync_schema(schema_path=staged_schema)
     else:
@@ -130,8 +135,8 @@ generate_config_schema = sync_config_schema
 
 
 def generate_ui_docs():
-    """Generate UI Reference from app/ui/*.py."""
-    app_dir = os.path.join("app", "ui")
+    """Generate UI Reference from smart_autosorter/ui/*.py."""
+    app_dir = os.path.join("smart_autosorter", "ui")
     output_file = _resolve_output_path(os.path.join("docs", "ui.md"))
 
     with open(output_file, "w", encoding="utf-8", newline="\n") as f:
@@ -224,7 +229,9 @@ def _collect_bindings(source_path: str) -> dict:
 def generate_keyboard_docs():
     """Generate the keyboard shortcut reference from the TUI ``BINDINGS``."""
     bindings = {}
-    ui_files = glob.glob(os.path.join("app", "ui", "**", "*.py"), recursive=True)
+    ui_files = glob.glob(
+        os.path.join("smart_autosorter", "ui", "**", "*.py"), recursive=True
+    )
     for source_path in sorted(ui_files):
         bindings.update(_collect_bindings(source_path))
     output_file = _resolve_output_path(os.path.join("docs", "keyboard_shortcuts.md"))
@@ -239,7 +246,7 @@ def generate_keyboard_docs():
         f.write("# Keyboard Shortcuts\n\n")
         f.write(
             "This page is generated from the terminal UI's key bindings "
-            "(`app/ui/`). Do not edit it manually.\n\n"
+            "(`smart_autosorter/ui/`). Do not edit it manually.\n\n"
         )
         f.write("Press `?` or `F1` in the app to see these shortcuts.\n\n")
 
@@ -270,7 +277,7 @@ def _describe_type(annotation) -> str:
         text = str(annotation)
     else:
         text = getattr(annotation, "__name__", None) or str(annotation)
-    text = text.replace("typing.", "").replace("app.config.", "")
+    text = text.replace("typing.", "").replace("smart_autosorter.config.", "")
     # Annotated item types (e.g. constrained strings) add noise, not meaning:
     # keep the base type and drop the bracketed metadata.
     while "Annotated[" in text:
@@ -327,7 +334,7 @@ def _describe_default(field) -> str:
             except ValueError:
                 continue
     if isinstance(default, (list, dict)) and len(repr(default)) > 80:
-        return f"{len(default)} built-in entries (see `app/config.py`)"
+        return f"{len(default)} built-in entries (see `smart_autosorter/config.py`)"
     return f"`{default!r}`" if isinstance(default, str) else f"`{default}`"
 
 
@@ -358,7 +365,7 @@ def _generate_admin_guide_impl():
     output_file = _resolve_output_path(os.path.join("docs", "admin_guide.md"))
 
     # Import config safely
-    from app.config import Settings
+    from smart_autosorter.config import Settings
 
     with open(output_file, "w", encoding="utf-8", newline="\n") as f:
         f.write("# Administrator Guide\n\n")
@@ -367,7 +374,7 @@ def _generate_admin_guide_impl():
         f.write("## Configuration Parameters\n\n")
         f.write(
             "The following parameters are extracted directly from the application's "
-            "configuration schema (`app.config.Settings`). Set them with "
+            "configuration schema (`smart_autosorter.config.Settings`). Set them with "
             "`smart-autosorter config --set NAME VALUE`, in "
             "`~/.autosorter/settings.json`, or as an environment variable with "
             "the `SORTIFY_` prefix (for example `SORTIFY_MAX_FOLDERS`). "
@@ -405,19 +412,19 @@ def _generate_admin_guide_impl():
             "In addition to `SORTIFY_<SETTING>` overrides for every field in `Settings`, the runtime inspects the following environment variables:\n\n"
             "| Variable | Source | Behavior |\n"
             "|---|---|---|\n"
-            "| `SORTIFY_<SETTING>` | `app/config.py` | Per-run override for any `Settings` schema field (for example `SORTIFY_MAX_FOLDERS=9` or `SORTIFY_MAX_WORKERS=8`), read from the environment or `$AUTOSORTER_APP_DIR/.env`. |\n"
-            "| `SORTIFY_AI_CONSENT` | `app/main.py`, `app/ui/tui.py` | Per-run AI consent override (`1`/`true`/`yes`/`on` grants consent; `0`/`false`/`no`/`off` declines consent). CLI `--accept-ai-consent` and `--decline-ai-consent` flags take higher precedence. |\n"
-            "| `AUTOSORTER_APP_DIR` | `app/config.py`, `app/core/path_utils.py` | Overrides the application configuration and state directory (default `~/.autosorter`), relocating `settings.json`, `.env`, SQLite databases, and logs. |\n"
-            "| `NON_INTERACTIVE` | `app/main.py`, `app/ui/tui.py` | When set to `1`, `true`, `yes`, or `on`, enables headless non-interactive mode, bypasses the onboarding wizard, and defaults unset `AI_CONSENT_GRANTED` to `False`. |\n"
-            "| `NO_COLOR` | `app/main.py` | When non-empty, disables ANSI color codes and rich terminal styling across CLI output (equivalent to `--no-color`). |\n"
-            "| `FORCE_TUI` | `app/ui/tui.py` | When non-empty, bypasses the interactive TTY check (`isatty()`) when launching the Textual TUI in non-TTY streams. |\n"
-            "| `IGNORE_TERMINAL_SIZE` | `app/ui/tui.py` | When non-empty, bypasses the minimum `80x24` terminal dimension check during TUI startup. |\n"
-            "| `LITE_BUILD` | `app/core/verifier.py` | When set to `1`, marks packaged or sandboxed execution as a lite distribution so missing optional ML dependencies (`torch`, `easyocr`) fall back cleanly instead of failing startup verification. |\n"
-            "| `EASYOCR_MODULE_PATH` | `app/core/verifier.py`, `app/core/model_registry.py` | Custom base directory containing the `model/` folder for offline EasyOCR weights (`craft_mlt_25k.pth`, `english_g2.pth`) when `offline_bundle/easyocr` is absent. |\n"
-            "| `SMART_AUTOSORTER_MODELS_ZIP` | `app/core/offline_loader.py` | Explicit file path override pointing to a sidecar `smart-autosorter-models.zip` offline model archive. |\n"
-            "| `MODELS_ZIP_PATH` | `app/core/offline_loader.py` | Alternate environment variable pointing to a sidecar `smart-autosorter-models.zip` offline model archive. |\n"
-            "| `<MODEL_ID>_PATH` / `MODEL_PATH` | `app/core/offline_loader.py` | Highest-precedence directory override for resolving a specific offline model bundle (for example `GENERATIVE_NAMING_PATH` or `MODEL_PATH`). |\n"
-            "| `DEBUG` / `PROMPT_DUMP_FILE` | `app/core/analyzer_strategies.py` | Diagnostic controls enabling debug mode (`1`/`true`/`yes`/`on`) and optional generative prompt dumping when `DEBUG` is active. |\n\n"
+            "| `SORTIFY_<SETTING>` | `smart_autosorter/config.py` | Per-run override for any `Settings` schema field (for example `SORTIFY_MAX_FOLDERS=9` or `SORTIFY_MAX_WORKERS=8`), read from the environment or `$AUTOSORTER_APP_DIR/.env`. |\n"
+            "| `SORTIFY_AI_CONSENT` | `smart_autosorter/main.py`, `smart_autosorter/ui/tui.py` | Per-run AI consent override (`1`/`true`/`yes`/`on` grants consent; `0`/`false`/`no`/`off` declines consent). CLI `--accept-ai-consent` and `--decline-ai-consent` flags take higher precedence. |\n"
+            "| `AUTOSORTER_APP_DIR` | `smart_autosorter/config.py`, `smart_autosorter/core/path_utils.py` | Overrides the application configuration and state directory (default `~/.autosorter`), relocating `settings.json`, `.env`, SQLite databases, and logs. |\n"
+            "| `NON_INTERACTIVE` | `smart_autosorter/main.py`, `smart_autosorter/ui/tui.py` | When set to `1`, `true`, `yes`, or `on`, enables headless non-interactive mode, bypasses the onboarding wizard, and defaults unset `AI_CONSENT_GRANTED` to `False`. |\n"
+            "| `NO_COLOR` | `smart_autosorter/main.py` | When non-empty, disables ANSI color codes and rich terminal styling across CLI output (equivalent to `--no-color`). |\n"
+            "| `FORCE_TUI` | `smart_autosorter/ui/tui.py` | When non-empty, bypasses the interactive TTY check (`isatty()`) when launching the Textual TUI in non-TTY streams. |\n"
+            "| `IGNORE_TERMINAL_SIZE` | `smart_autosorter/ui/tui.py` | When non-empty, bypasses the minimum `80x24` terminal dimension check during TUI startup. |\n"
+            "| `LITE_BUILD` | `smart_autosorter/core/verifier.py` | When set to `1`, marks packaged or sandboxed execution as a lite distribution so missing optional ML dependencies (`torch`, `easyocr`) fall back cleanly instead of failing startup verification. |\n"
+            "| `EASYOCR_MODULE_PATH` | `smart_autosorter/core/verifier.py`, `smart_autosorter/core/model_registry.py` | Custom base directory containing the `model/` folder for offline EasyOCR weights (`craft_mlt_25k.pth`, `english_g2.pth`) when `offline_bundle/easyocr` is absent. |\n"
+            "| `SMART_AUTOSORTER_MODELS_ZIP` | `smart_autosorter/core/offline_loader.py` | Explicit file path override pointing to a sidecar `smart-autosorter-models.zip` offline model archive. |\n"
+            "| `MODELS_ZIP_PATH` | `smart_autosorter/core/offline_loader.py` | Alternate environment variable pointing to a sidecar `smart-autosorter-models.zip` offline model archive. |\n"
+            "| `<MODEL_ID>_PATH` / `MODEL_PATH` | `smart_autosorter/core/offline_loader.py` | Highest-precedence directory override for resolving a specific offline model bundle (for example `GENERATIVE_NAMING_PATH` or `MODEL_PATH`). |\n"
+            "| `DEBUG` / `PROMPT_DUMP_FILE` | `smart_autosorter/core/analyzer_strategies.py` | Diagnostic controls enabling debug mode (`1`/`true`/`yes`/`on`) and optional generative prompt dumping when `DEBUG` is active. |\n\n"
         )
 
         f.write("## Dynamic Configuration Saves\n\n")
@@ -432,7 +439,7 @@ def _generate_admin_guide_impl():
         )
         f.write("### Rule Syntax & Types\n\n")
         f.write(
-            "Each entry in `POLICIES` follows the typed `PolicyRule` schema in `app/config_schema.json`:\n\n"
+            "Each entry in `POLICIES` follows the typed `PolicyRule` schema in `smart_autosorter/config_schema.json`:\n\n"
             "- **Required keys**: `type` (`str`), `expression` (non-empty `str`), `target_path` (relative `str`, supporting `{year}`, `{month}`, `{day}`, `{date}`, and `{category}` placeholders), and `priority` (`int`).\n"
             "- **Optional keys**: `halting` (`bool`, default `false`), `enabled` (`bool`, default `true`), `action` (`str`), `detect_original_by` (`str`, default `'first_seen'`), `rename_pattern` (`str`, optional filename template supporting `{date}`, `{year}`, `{month}`, `{day}`, `{category}`, `{original}`, `{stem}`, `{extension}`, and `{seq}`), and `post_unarchive_action` (`str`, with legacy aliases `post_action` and `archive_action` accepted when loading existing `settings.json` files).\n\n"
             "Compliance and routing policies support all **12** rule `type` values:\n\n"
@@ -525,11 +532,11 @@ def _generate_admin_guide_impl():
 
         f.write("## Maintenance Scripts and CLI Commands\n\n")
 
-        # app/main.py
-        f.write("### `app/main.py`\n")
+        # smart_autosorter/main.py
+        f.write("### `smart_autosorter/main.py`\n")
         import argparse
 
-        from app.main import build_parser
+        from smart_autosorter.main import build_parser
 
         main_parser = build_parser()
         f.write("Main command-line interface for Sortify.\n\n")
@@ -539,13 +546,13 @@ def _generate_admin_guide_impl():
 
         f.write("#### Non-Interactive / Headless Execution Guard\n\n")
         f.write(
-            "When executing `app/main.py` in non-interactive or detached standard input streams (such as CI automation pipelines or script redirections using `< /dev/null` where `sys.stdin.isatty()` returns `False`):\n\n"
+            "When executing `smart_autosorter/main.py` in non-interactive or detached standard input streams (such as CI automation pipelines or script redirections using `< /dev/null` where `sys.stdin.isatty()` returns `False`):\n\n"
         )
         f.write(
-            "- **Target Path Auto-Routing**: If a positional target directory path is supplied without an explicit subcommand (e.g. `python3 app/main.py /tmp/docs < /dev/null`), execution is routed to headless batch document sorting (`handle_sort_command`) as a **dry run**: the plan is printed and no files are moved, because nobody is present to confirm it. Use the explicit `sort` subcommand (e.g. `python3 app/main.py sort /tmp/docs`) to move files from scripts or cron.\n"
+            "- **Target Path Auto-Routing**: If a positional target directory path is supplied without an explicit subcommand (e.g. `python3 smart_autosorter/main.py /tmp/docs < /dev/null`), execution is routed to headless batch document sorting (`handle_sort_command`) as a **dry run**: the plan is printed and no files are moved, because nobody is present to confirm it. Use the explicit `sort` subcommand (e.g. `python3 smart_autosorter/main.py sort /tmp/docs`) to move files from scripts or cron.\n"
         )
         f.write(
-            "- **CLI Guidance & Exit Code 2**: If no target directory path or subcommand is supplied (e.g. `python3 app/main.py < /dev/null`), the application outputs CLI usage guidance to `sys.stderr` and exits cleanly with exit code `2`. This prevents non-interactive streams from hanging on terminal UI initialization.\n"
+            "- **CLI Guidance & Exit Code 2**: If no target directory path or subcommand is supplied (e.g. `python3 smart_autosorter/main.py < /dev/null`), the application outputs CLI usage guidance to `sys.stderr` and exits cleanly with exit code `2`. This prevents non-interactive streams from hanging on terminal UI initialization.\n"
         )
         f.write(
             "- **Explicit Interface Flag Overrides**: If explicit UI or daemon flags (`--tui`, `--interactive`, `--demo`, `--daemon`) are invoked, the requested interface or background service launcher is executed as explicitly requested.\n\n"
@@ -625,7 +632,7 @@ def _generate_admin_guide_impl():
 
 def _get_expected_security_fallback_policy() -> str:
     """Retrieve expected default advisory fallback policy from AppSettings or Settings."""
-    from app.config import AppSettings, Settings
+    from smart_autosorter.config import AppSettings, Settings
 
     if hasattr(AppSettings, "SECURITY_ADVISORY_FALLBACK_POLICY"):
         val = getattr(AppSettings, "SECURITY_ADVISORY_FALLBACK_POLICY")
@@ -1003,8 +1010,8 @@ def audit_model_hosts(
     """Audit documentation consistency for allowed model download hosts and network controls."""
     if allowed_hosts is None:
         try:
-            from app.core.downloader import ALLOWED_MODEL_HOSTS
-            from app.core.security_advisory import ALLOWED_ADVISORY_HOSTS
+            from smart_autosorter.core.downloader import ALLOWED_MODEL_HOSTS
+            from smart_autosorter.core.security_advisory import ALLOWED_ADVISORY_HOSTS
 
             allowed_hosts = frozenset(ALLOWED_MODEL_HOSTS) | frozenset(
                 ALLOWED_ADVISORY_HOSTS
@@ -1110,7 +1117,7 @@ def audit_privacy_policy(content=None, doc_path="PRIVACY.md"):
             return [f"Could not read privacy policy document {doc_path}: {e}"]
 
     try:
-        from app.core import db_conn
+        from smart_autosorter.core import db_conn
 
         fail_closed = bool(getattr(db_conn, "_disable_pytest_win_fallback", True))
     except Exception:
@@ -1135,7 +1142,7 @@ def audit_privacy_policy(content=None, doc_path="PRIVACY.md"):
     if fail_closed:
         if affirmative_fallback_re.search(content):
             errors.append(
-                f"Privacy policy ({doc_path}) claims a plain SQLite fallback, contradicting fail-closed SQLCipher enforcement in app/core/db_conn.py"
+                f"Privacy policy ({doc_path}) claims a plain SQLite fallback, contradicting fail-closed SQLCipher enforcement in smart_autosorter/core/db_conn.py"
             )
         if not claims_fail_closed:
             errors.append(
@@ -1144,7 +1151,7 @@ def audit_privacy_policy(content=None, doc_path="PRIVACY.md"):
     else:
         if claims_fail_closed and not affirmative_fallback_re.search(content):
             errors.append(
-                f"Privacy policy ({doc_path}) claims fail-closed SQLCipher behavior, but app.core.db_conn._disable_pytest_win_fallback is False"
+                f"Privacy policy ({doc_path}) claims fail-closed SQLCipher behavior, but smart_autosorter.core.db_conn._disable_pytest_win_fallback is False"
             )
 
     for token in REQUIRED_PRIVACY_HOST_TOKENS:
@@ -1169,17 +1176,17 @@ def _count_frontend_store_callers(root: Path) -> list[str]:
     root = Path(root).resolve()
 
     store_modules = {
-        "app.core.db",
-        "app.core.db_worker",
-        "app.core.history",
-        "app.core.ledger",
+        "smart_autosorter.core.db",
+        "smart_autosorter.core.db_worker",
+        "smart_autosorter.core.history",
+        "smart_autosorter.core.ledger",
     }
     candidates = []
-    for rel in ("app/main.py", "app/demo.py"):
+    for rel in ("smart_autosorter/main.py", "smart_autosorter/demo.py"):
         p = root / rel
         if p.is_file():
             candidates.append(p)
-    for subdir in ("app/cli", "app/ui"):
+    for subdir in ("smart_autosorter/cli", "smart_autosorter/ui"):
         base = root / subdir
         if base.is_dir():
             candidates.extend(sorted(base.rglob("*.py")))
@@ -1209,11 +1216,11 @@ def _inspect_adr_runtime_state(repo_root: Path | None = None) -> dict:
     """Inspect local runtime source files offline to verify ADR implementation claims."""
     root = (Path(repo_root) if repo_root is not None else REPO_ROOT).resolve()
 
-    ng_path = root / "app/core/network_guard.py"
+    ng_path = root / "smart_autosorter/core/network_guard.py"
     ng_src = ng_path.read_text(encoding="utf-8") if ng_path.is_file() else ""
     network_guard_patches_socket = "socket.socket.connect =" in ng_src
 
-    mover_path = root / "app/core/mover.py"
+    mover_path = root / "smart_autosorter/core/mover.py"
     mover_src = mover_path.read_text(encoding="utf-8") if mover_path.is_file() else ""
     mover_has_coexisting_ledgers = (
         "TransactionLedger" in mover_src
@@ -1221,7 +1228,7 @@ def _inspect_adr_runtime_state(repo_root: Path | None = None) -> dict:
         or "transaction_step" in mover_src
     )
 
-    history_path = root / "app/core/history.py"
+    history_path = root / "smart_autosorter/core/history.py"
     history_src = (
         history_path.read_text(encoding="utf-8") if history_path.is_file() else ""
     )
@@ -1236,14 +1243,14 @@ def _inspect_adr_runtime_state(repo_root: Path | None = None) -> dict:
         store_imports_blocked = all(
             token in val_src
             for token in (
-                "app.core.db",
-                "app.core.history",
-                "app.core.ledger",
+                "smart_autosorter.core.db",
+                "smart_autosorter.core.history",
+                "smart_autosorter.core.ledger",
             )
         )
     frontend_store_callers = _count_frontend_store_callers(root)
 
-    db_conn_path = root / "app/core/db_conn.py"
+    db_conn_path = root / "smart_autosorter/core/db_conn.py"
     db_conn_src = (
         db_conn_path.read_text(encoding="utf-8") if db_conn_path.is_file() else ""
     )
@@ -1251,7 +1258,7 @@ def _inspect_adr_runtime_state(repo_root: Path | None = None) -> dict:
         re.search(r"PRAGMA\s+foreign_keys\s*=\s*(?:ON|1)\b", db_conn_src, re.IGNORECASE)
     )
 
-    db_path = root / "app/core/db.py"
+    db_path = root / "smart_autosorter/core/db.py"
     db_src = db_path.read_text(encoding="utf-8") if db_path.is_file() else ""
     has_settings_audit = bool(
         re.search(
@@ -1338,13 +1345,13 @@ def audit_adr_status(
 
     if filename.startswith("0001-"):
         if state["network_guard_patches_socket"]:
-            if "app/core/network_guard.py" not in content:
+            if "smart_autosorter/core/network_guard.py" not in content:
                 errors.append(
-                    f"ADR 0001 ({label}) must cite 'app/core/network_guard.py' for worker socket sandboxing"
+                    f"ADR 0001 ({label}) must cite 'smart_autosorter/core/network_guard.py' for worker socket sandboxing"
                 )
-            if "app/core/shared_registry.py" in content:
+            if "smart_autosorter/core/shared_registry.py" in content:
                 errors.append(
-                    f"ADR 0001 ({label}) cites re-export shim 'app/core/shared_registry.py' instead of 'app/core/network_guard.py'"
+                    f"ADR 0001 ({label}) cites re-export shim 'smart_autosorter/core/shared_registry.py' instead of 'smart_autosorter/core/network_guard.py'"
                 )
 
     elif filename.startswith("0005-"):
@@ -1363,7 +1370,7 @@ def audit_adr_status(
         if has_open_gap:
             if not impl:
                 errors.append(
-                    f"ADR 0006 ({label}) is missing '## Implementation' while legacy ledgers or snapshot rollback remain in app/core/"
+                    f"ADR 0006 ({label}) is missing '## Implementation' while legacy ledgers or snapshot rollback remain in smart_autosorter/core/"
                 )
             else:
                 impl_lower = impl.lower()
@@ -1372,18 +1379,18 @@ def audit_adr_status(
                         f"ADR 0006 ({label}) '## Implementation' must separate active and open items"
                     )
                 if state["mover_has_coexisting_ledgers"] and (
-                    "app/core/mover.py" not in impl
+                    "smart_autosorter/core/mover.py" not in impl
                     or ("TransactionLedger" not in impl and "log_step" not in impl)
                 ):
                     errors.append(
-                        f"ADR 0006 ({label}) '## Implementation' must document coexisting ledgers in app/core/mover.py"
+                        f"ADR 0006 ({label}) '## Implementation' must document coexisting ledgers in smart_autosorter/core/mover.py"
                     )
                 if state["history_has_snapshot_rollback"] and (
-                    "app/core/history.py" not in impl
+                    "smart_autosorter/core/history.py" not in impl
                     or "_rollback_from_snapshot_internal" not in impl
                 ):
                     errors.append(
-                        f"ADR 0006 ({label}) '## Implementation' must document snapshot rollback (_rollback_from_snapshot_internal) in app/core/history.py"
+                        f"ADR 0006 ({label}) '## Implementation' must document snapshot rollback (_rollback_from_snapshot_internal) in smart_autosorter/core/history.py"
                     )
         else:
             if not impl:
@@ -1399,10 +1406,10 @@ def audit_adr_status(
                         f"ADR 0006 ({label}) '## Implementation' still marks legacy rollback or ledgers open after removal"
                     )
                 required_citations = (
-                    "app/core/moves.py",
-                    "app/core/mover.py",
-                    "app/core/history.py",
-                    "app/cli/ledger_cli.py",
+                    "smart_autosorter/core/moves.py",
+                    "smart_autosorter/core/mover.py",
+                    "smart_autosorter/core/history.py",
+                    "smart_autosorter/cli/ledger_cli.py",
                 )
                 missing_citations = [
                     mod for mod in required_citations if mod not in impl
@@ -1458,22 +1465,22 @@ def audit_adr_status(
                         f"ADR 0008 ({label}) '## Implementation' must separate active and open items"
                     )
                 if not state["foreign_keys_enabled"] and (
-                    "app/core/db_conn.py" not in impl
+                    "smart_autosorter/core/db_conn.py" not in impl
                     or "foreign keys" not in impl_lower
                     and "foreign_keys" not in impl_lower
                 ):
                     errors.append(
-                        f"ADR 0008 ({label}) '## Implementation' must note disabled foreign keys in app/core/db_conn.py"
+                        f"ADR 0008 ({label}) '## Implementation' must note disabled foreign keys in smart_autosorter/core/db_conn.py"
                     )
                 if (
                     not state["has_settings_audit"] or not state["has_documents_status"]
                 ) and (
-                    "app/core/db.py" not in impl
+                    "smart_autosorter/core/db.py" not in impl
                     or "settings_audit" not in impl
                     or "status" not in impl_lower
                 ):
                     errors.append(
-                        f"ADR 0008 ({label}) '## Implementation' must note unbuilt documents status column and settings_audit in app/core/db.py"
+                        f"ADR 0008 ({label}) '## Implementation' must note unbuilt documents status column and settings_audit in smart_autosorter/core/db.py"
                     )
         elif impl and "leaves foreign keys disabled" in impl.lower():
             errors.append(
@@ -1497,7 +1504,7 @@ def audit_handwritten_docs(local_only: bool = True):
     errors = []
 
     path_pattern = re.compile(
-        r"\b(?:app|scripts|docs|tests|notebooks|sandbox|examples)/(?:[a-zA-Z0-9_\-.]+/)*[a-zA-Z0-9_\-.]+(?:\.[a-zA-Z0-9]+)?"
+        r"\b(?:smart_autosorter|scripts|docs|tests|notebooks|sandbox|examples)/(?:[a-zA-Z0-9_\-.]+/)*[a-zA-Z0-9_\-.]+(?:\.[a-zA-Z0-9]+)?"
     )
 
     for doc_path in handwritten_docs:
@@ -1818,7 +1825,7 @@ def main():
         Path("docs/admin_guide.md").as_posix(),
         Path("docs/keyboard_shortcuts.md").as_posix(),
         "SECURITY.md",
-        Path("app/config_schema.json").as_posix(),
+        Path("smart_autosorter/config_schema.json").as_posix(),
     ]
 
     initial_contents = {}

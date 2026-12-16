@@ -13,16 +13,16 @@ from typing import Any
 import pytest
 from textual.widgets import Button, Input, Label, Select
 
-from app.config import AppSettings
-from app.core.history import HistoryManager, open_session_history
-from app.core.session_catalog import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.history import HistoryManager, open_session_history
+from smart_autosorter.core.session_catalog import (
     can_undo_session,
     has_remaining_undo_moves,
     list_sessions,
 )
-from app.core.store import open_store
-from app.ui.modals.session import HistoryModal, RollbackConfirmModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.core.store import open_store
+from smart_autosorter.ui.modals.session import HistoryModal, RollbackConfirmModal
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 
 def _seed_store_with_completed_session(app_dir: Path, tmp_path: Path) -> dict[str, Any]:
@@ -107,7 +107,8 @@ def test_session_summary_dicts_precomputed_completed_move_count_skips_disk_probe
         raise AssertionError("Unexpected synchronous SQLite probe")
 
     monkeypatch.setattr(
-        "app.core.session_catalog._session_has_moves_in_states", _forbid_probe
+        "smart_autosorter.core.session_catalog._session_has_moves_in_states",
+        _forbid_probe,
     )
 
     assert can_undo_session(by_id[sid_done], store=store) is True
@@ -125,7 +126,8 @@ def test_session_summary_dicts_precomputed_completed_move_count_skips_disk_probe
         return True
 
     monkeypatch.setattr(
-        "app.core.session_catalog._session_has_moves_in_states", _record_probe
+        "smart_autosorter.core.session_catalog._session_has_moves_in_states",
+        _record_probe,
     )
     stripped = dict(by_id[sid_done])
     stripped.pop("completed_move_count")
@@ -166,7 +168,7 @@ async def test_action_open_history_and_audit_export_run_off_event_loop_thread(
         return real_export(self, *args, **kwargs)
 
     monkeypatch.setattr(
-        "app.core.session_catalog.list_sessions", _wrapped_list_sessions
+        "smart_autosorter.core.session_catalog.list_sessions", _wrapped_list_sessions
     )
     monkeypatch.setattr(HistoryManager, "export_audit_log", _wrapped_export)
 
@@ -238,7 +240,7 @@ async def test_action_undo_last_sort_runs_disk_lookup_off_event_loop_thread(
         return real_list_sessions(store=store)
 
     monkeypatch.setattr(
-        "app.core.session_catalog.list_sessions", _wrapped_list_sessions
+        "smart_autosorter.core.session_catalog.list_sessions", _wrapped_list_sessions
     )
 
     app = AutoSorterTUI(settings=env["settings"], base_dir=str(env["workspace"]))
@@ -281,7 +283,9 @@ async def test_history_modal_row_highlight_runs_zero_sqlite_or_exists_probes(
                 f"Row highlight must not call os.path.exists({path!r})"
             )
 
-        monkeypatch.setattr("app.core.db_conn.get_db_connection", _forbid_db)
+        monkeypatch.setattr(
+            "smart_autosorter.core.db_conn.get_db_connection", _forbid_db
+        )
         monkeypatch.setattr(os.path, "exists", _forbid_exists)
 
         assert modal.select_session(env["sid_rolled"])
@@ -315,7 +319,8 @@ async def test_history_modal_rollback_reload_runs_on_worker_thread(
         await pilot.pause()
 
         monkeypatch.setattr(
-            "app.core.session_catalog.list_sessions", _wrapped_list_sessions
+            "smart_autosorter.core.session_catalog.list_sessions",
+            _wrapped_list_sessions,
         )
 
         modal._rollback_in_progress = True

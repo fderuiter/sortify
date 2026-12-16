@@ -5,8 +5,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.core.downloader import run_background_download
-from app.core.shared_registry import (
+from smart_autosorter.core.downloader import run_background_download
+from smart_autosorter.core.shared_registry import (
     ContextPropagatingThread,
     ContextPropagatingThreadPoolExecutor,
     SharedModelRegistry,
@@ -112,7 +112,7 @@ def test_model_downloader_bypasses_sandbox(tmp_path):
     mock_response.info.return_value.get.return_value = "10"
     mock_response.read.side_effect = [mock_data, b""]
     mock_opener.open.return_value.__enter__.return_value = mock_response
-    from app.core.hashes_registry import HASHES
+    from smart_autosorter.core.hashes_registry import HASHES
 
     original_hashes_model_download = HASHES["model_download"]["model.onnx"]
 
@@ -123,9 +123,12 @@ def test_model_downloader_bypasses_sandbox(tmp_path):
             with (
                 patch("urllib.request.build_opener", return_value=mock_opener),
                 patch("shutil.disk_usage", return_value=(10000, 5000, 5000)),
-                patch("app.core.downloader.verify_temp_file_hash", return_value=True),
                 patch(
-                    "app.core.security_advisory.SecurityAdvisoryClient.check_advisory"
+                    "smart_autosorter.core.downloader.verify_temp_file_hash",
+                    return_value=True,
+                ),
+                patch(
+                    "smart_autosorter.core.security_advisory.SecurityAdvisoryClient.check_advisory"
                 ),
             ):
                 thread = run_background_download(

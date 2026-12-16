@@ -3,9 +3,9 @@ import logging
 import pytest
 from pydantic import ValidationError
 
-from app.config import Settings
-from app.core.analyzer import IncrementalAnalyzer, SortingPlanNode
-from app.core.db import Database
+from smart_autosorter.config import Settings
+from smart_autosorter.core.analyzer import IncrementalAnalyzer, SortingPlanNode
+from smart_autosorter.core.db import Database
 
 
 def test_policy_schema_validation():
@@ -429,7 +429,10 @@ def test_policy_halting_and_cascading(session_db: Database):
 
 def test_match_pattern_expression_wildcards_extensions_and_substrings():
     """Verify match_pattern_expression handles globs, leading-dot extensions, and plain substrings."""
-    from app.core.policy_engine import PolicyEngine, match_pattern_expression
+    from smart_autosorter.core.policy_engine import (
+        PolicyEngine,
+        match_pattern_expression,
+    )
 
     # 1. Wildcard masks (*, ?, [...])
     assert match_pattern_expression("*.pdf", "Annual_Report_2025.PDF") is True

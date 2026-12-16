@@ -14,28 +14,31 @@ import pytest
 from textual.widgets import Button, Label, Select, Switch
 from textual.widgets._select import SelectOverlay
 
-from app.cli.model_cli import handle_model_command
-from app.config import AppSettings
-from app.core.analyzer_strategies import GenerativeNamingStrategy, clustering_registry
-from app.core.downloader import (
+from smart_autosorter.cli.model_cli import handle_model_command
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.analyzer_strategies import (
+    GenerativeNamingStrategy,
+    clustering_registry,
+)
+from smart_autosorter.core.downloader import (
     DownloadManager,
     inspect_generative_runtime_state,
     validate_gguf_file,
 )
-from app.core.hashes_registry import HASHES
-from app.core.pipeline import SortPipeline
-from app.core.session import AppSession
-from app.core.shared_registry import SharedModelRegistry
-from app.main import build_parser, handle_scan_command, handle_sort_command
-from app.ui.ai_runtime import (
+from smart_autosorter.core.hashes_registry import HASHES
+from smart_autosorter.core.pipeline import SortPipeline
+from smart_autosorter.core.session import AppSession
+from smart_autosorter.core.shared_registry import SharedModelRegistry
+from smart_autosorter.main import build_parser, handle_scan_command, handle_sort_command
+from smart_autosorter.ui.ai_runtime import (
     is_mock_or_degraded_session,
     should_auto_rescan_mock_session,
     trigger_ai_active_rescan_if_eligible,
 )
-from app.ui.layout import ModalBox
-from app.ui.modals.models import ModelManagerModal
-from app.ui.modals.settings import SettingsModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.ui.layout import ModalBox
+from smart_autosorter.ui.modals.models import ModelManagerModal
+from smart_autosorter.ui.modals.settings import SettingsModal
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 
 def _write_valid_gguf(path: Path, version: int = 3) -> Path:
@@ -107,7 +110,8 @@ def test_ac1_ai_assisted_naming_under_standard_semantic_uses_onnx_without_genera
                 with (
                     mock.patch.object(tui, "notify") as spy_notify,
                     mock.patch(
-                        "app.core.pipeline.SortPipeline.plan", return_value=plan
+                        "smart_autosorter.core.pipeline.SortPipeline.plan",
+                        return_value=plan,
                     ),
                 ):
                     worker = tui.run_scan_worker()
@@ -236,7 +240,7 @@ def test_ac3_onnx_download_completion_does_not_loop_rescan_when_gguf_weights_abs
     host.plan = degraded_gen_plan
 
     with mock.patch(
-        "app.core.downloader.get_ai_runtime_state",
+        "smart_autosorter.core.downloader.get_ai_runtime_state",
         return_value={"state": "active", "badge": "[AI: Active]"},
     ):
         assert is_mock_or_degraded_session(host) is False
@@ -247,11 +251,12 @@ def test_ac3_onnx_download_completion_does_not_loop_rescan_when_gguf_weights_abs
     # Case 2: ONNX embeddings itself degraded -> completing ONNX download DOES trigger a single upgrade rescan
     healthy_emb.is_degraded = True
     with mock.patch(
-        "app.core.downloader.get_ai_runtime_state",
+        "smart_autosorter.core.downloader.get_ai_runtime_state",
         return_value={"state": "active", "badge": "[AI: Active]"},
     ):
         with mock.patch(
-            "app.ui.ai_runtime.plan_has_manual_modifications", return_value=False
+            "smart_autosorter.ui.ai_runtime.plan_has_manual_modifications",
+            return_value=False,
         ):
             assert is_mock_or_degraded_session(host) is True
             assert should_auto_rescan_mock_session(host) is True

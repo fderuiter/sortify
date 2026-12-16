@@ -8,9 +8,9 @@ from unittest.mock import patch
 import pytest
 from textual.widgets import Button, Static, Tree
 
-from app.config import AppSettings
-from app.core.verifier import VerificationEngine
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.verifier import VerificationEngine
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 pytestmark = pytest.mark.xdist_group(name="tui_snapshots_layout")
 
@@ -64,7 +64,7 @@ def test_verifier_differentiates_critical_collisions_and_warnings(temp_workspace
 
     # Simulate broken link reported in tracker
     with patch(
-        "app.core.verifier.VirtualFilesystemTracker.check_broken_links",
+        "smart_autosorter.core.verifier.VirtualFilesystemTracker.check_broken_links",
         return_value=[
             {
                 "path": symlink_path,

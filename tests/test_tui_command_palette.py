@@ -5,16 +5,20 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from textual.widgets import Input, OptionList, Tree
 
-from app.config import AppSettings, ScopedSettingsView
-from app.ui.modals.command_palette import (
+from smart_autosorter.config import AppSettings, ScopedSettingsView
+from smart_autosorter.ui.modals.command_palette import (
     DEFAULT_COMMAND_CATALOG,
     CommandPaletteModal,
 )
-from app.ui.modals.help import ShortcutCheatSheetModal
-from app.ui.modals.models import ModelManagerModal
-from app.ui.modals.rules import ExportRulesModal, RuleImportModal, TemplateGalleryModal
-from app.ui.modals.settings import SettingsModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.ui.modals.help import ShortcutCheatSheetModal
+from smart_autosorter.ui.modals.models import ModelManagerModal
+from smart_autosorter.ui.modals.rules import (
+    ExportRulesModal,
+    RuleImportModal,
+    TemplateGalleryModal,
+)
+from smart_autosorter.ui.modals.settings import SettingsModal
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 pytestmark = pytest.mark.xdist_group(name="tui_tree_filters")
 
@@ -77,7 +81,7 @@ async def test_command_palette_ctrl_k_binding(tmp_path):
 @pytest.mark.anyio
 async def test_command_palette_cro_forensic_routing(tmp_path):
     """Verify CRO forensic ingest modal launches from command palette and not ctrl+c."""
-    from app.plugins.clinical_compliance.tui_views import CROForensicModal
+    from smart_autosorter.plugins.clinical_compliance.tui_views import CROForensicModal
 
     settings = AppSettings()
     settings._settings_model.AI_CONSENT_GRANTED = True
@@ -418,9 +422,11 @@ async def test_command_palette_toggle_daemon_async_dispatch(tmp_path):
     mock_send_command = AsyncMock(side_effect=fake_send_command)
 
     with (
-        patch("app.core.ipc.read_pid_file", return_value=fake_pid_info),
-        patch("app.core.ipc.is_process_alive", return_value=True),
-        patch("app.core.ipc.DaemonIPCClient.send_command", mock_send_command),
+        patch("smart_autosorter.core.ipc.read_pid_file", return_value=fake_pid_info),
+        patch("smart_autosorter.core.ipc.is_process_alive", return_value=True),
+        patch(
+            "smart_autosorter.core.ipc.DaemonIPCClient.send_command", mock_send_command
+        ),
     ):
         async with app.run_test() as pilot:
             app._daemon_state = "active"
@@ -533,7 +539,7 @@ async def test_command_palette_renders_literal_category_prefixes_for_all_entries
 
     from textual.content import Content
 
-    from app.ui.command_registry import COMMAND_REGISTRY
+    from smart_autosorter.ui.command_registry import COMMAND_REGISTRY
 
     expected_palette_count = sum(1 for spec in COMMAND_REGISTRY if spec.show_in_palette)
     assert len(DEFAULT_COMMAND_CATALOG) == expected_palette_count
@@ -595,7 +601,7 @@ async def test_registry_zero_drift_between_bindings_palette_and_cheat_sheet(tmp_
     """Verify every AutoSorterTUI.BINDINGS action has parity across palette and cheat sheet."""
     from textual.binding import Binding
 
-    from app.ui.command_registry import (
+    from smart_autosorter.ui.command_registry import (
         action_base_name,
         build_cheat_sheet_sections,
         build_default_palette_catalog,
@@ -648,7 +654,7 @@ async def test_command_palette_sample_dataset_opens_playground_without_disk_muta
     tmp_path,
 ):
     """Selecting Generate Sample Dataset in CommandPaletteModal opens SamplePlaygroundModal without writing files."""
-    from app.ui.modals.sample_playground import SamplePlaygroundModal
+    from smart_autosorter.ui.modals.sample_playground import SamplePlaygroundModal
 
     workspace = tmp_path / "clean_workspace"
     workspace.mkdir()
@@ -678,7 +684,7 @@ async def test_command_palette_hides_cro_forensic_when_clinical_plugin_disabled(
     tmp_path,
 ):
     """open_cro_forensic is hidden from CommandPaletteModal when clinical plugin is disabled."""
-    from app.core.plugin_registry import PluginRegistry
+    from smart_autosorter.core.plugin_registry import PluginRegistry
 
     settings = AppSettings()
     settings._settings_model.AI_CONSENT_GRANTED = True
@@ -739,7 +745,7 @@ async def test_command_palette_inline_preview_footer_updates_with_highlight(tmp_
 @pytest.mark.anyio
 async def test_shortcut_cheat_sheet_live_filter_and_modal_shortcuts(tmp_path):
     """ShortcutCheatSheetModal displays / under Quarantine Vault, Ctrl+U under Audit Report, and filters live."""
-    from app.ui.heading import Heading
+    from smart_autosorter.ui.heading import Heading
 
     settings = AppSettings()
     settings._settings_model.AI_CONSENT_GRANTED = True

@@ -8,15 +8,15 @@ from typing import Any
 
 from textual.widgets import Button, Input, Static, Tree
 
-from app.config import AppSettings
-from app.ui.modals.command_palette import DEFAULT_COMMAND_CATALOG
-from app.ui.modals.edit import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.ui.modals.command_palette import DEFAULT_COMMAND_CATALOG
+from smart_autosorter.ui.modals.edit import (
     FilteredExecutionConfirmModal,
     ReassignModal,
     RenameModal,
 )
-from app.ui.tui import AutoSorterTUI
-from app.ui.widgets.vim_tree import VimTree
+from smart_autosorter.ui.tui import AutoSorterTUI
+from smart_autosorter.ui.widgets.vim_tree import VimTree
 
 
 def _make_settings(tmp_path: Path, **overrides: Any) -> AppSettings:
@@ -1005,7 +1005,7 @@ def test_refresh_tree_selection_markers_single_pass_depth4_and_filtered_summary(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
     """refresh_tree_selection_markers performs 0 _collect_file_nodes_from_dict calls and 1.0x N visits."""
-    from app.ui.mixins.tree_view import TreeViewMixin
+    from smart_autosorter.ui.mixins.tree_view import TreeViewMixin
 
     ws = tmp_path / "ws_depth4"
     ws.mkdir()

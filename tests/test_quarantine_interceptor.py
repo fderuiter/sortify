@@ -6,11 +6,11 @@ from pathlib import Path
 
 import pytest
 
-from app.core.db import Database
-from app.core.policy_engine import PolicyEngine
-from app.core.quarantine_interceptor import QuarantineInterceptorService
-from app.core.resilient_file_ops import atomic_quarantine_relocation
-from app.core.scanner import get_files_recursively
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.policy_engine import PolicyEngine
+from smart_autosorter.core.quarantine_interceptor import QuarantineInterceptorService
+from smart_autosorter.core.resilient_file_ops import atomic_quarantine_relocation
+from smart_autosorter.core.scanner import get_files_recursively
 
 
 def test_quarantine_staging_ingestion(session_db: Database, tmp_path: Path):
@@ -257,7 +257,7 @@ def test_redaction_write_failure_is_not_released(session_db: Database, tmp_path:
     )["job_id"]
 
     with unittest.mock.patch(
-        "app.core.quarantine_interceptor.open",
+        "smart_autosorter.core.quarantine_interceptor.open",
         side_effect=OSError("disk full"),
         create=True,
     ):
@@ -558,7 +558,7 @@ def test_quarantine_cli_release_db_failure_rollback(
     """Test CLI release command restores file to staged_path when database update fails."""
     import argparse
 
-    from app.cli.quarantine_cli import handle_quarantine_command
+    from smart_autosorter.cli.quarantine_cli import handle_quarantine_command
 
     sample_dir = os.path.join(tmp_path, "cli_rollback_test")
     out_dir = os.path.join(sample_dir, "output")
@@ -651,7 +651,7 @@ def test_precompiled_pii_patterns():
     """Verify pre-compiled regex objects are module-level Pattern instances."""
     import re
 
-    from app.core.quarantine_interceptor import (
+    from smart_autosorter.core.quarantine_interceptor import (
         CLINICAL_PII_PATTERN,
         CREDIT_CARD_PATTERN,
         EMAIL_PATTERN,
@@ -666,7 +666,7 @@ def test_precompiled_pii_patterns():
 
 def test_scrub_pii_from_text_patterns():
     """Verify scrub_pii_from_text redacts SSN, credit card, email, and clinical PII patterns."""
-    from app.core.quarantine_interceptor import scrub_pii_from_text
+    from smart_autosorter.core.quarantine_interceptor import scrub_pii_from_text
 
     text = (
         "User doctor@hospital.org registered SSN 123-45-6789 and Card 4532 1234 5678 9012. "
@@ -691,7 +691,7 @@ def test_scrub_pii_from_text_patterns():
 
 def test_scrub_pii_from_text_edge_cases():
     """Verify empty inputs, non-string types, and large documents return expected scrubbed outputs."""
-    from app.core.quarantine_interceptor import scrub_pii_from_text
+    from smart_autosorter.core.quarantine_interceptor import scrub_pii_from_text
 
     # Empty inputs
     assert scrub_pii_from_text("") == ""
@@ -768,7 +768,7 @@ def test_release_quarantine_boundary_fallback_cwd(
     job_id = staged_info["job_id"]
 
     # Simulate missing base_dir on record
-    from app.core.db_conn import get_db_connection
+    from smart_autosorter.core.db_conn import get_db_connection
 
     conn = get_db_connection(session_db.db_path)
     with conn:
@@ -883,7 +883,7 @@ def test_release_quarantine_conflict_policy_overwrite(
     session_db: Database, tmp_path: Path
 ):
     """Verify conflict_policy='overwrite' backs up existing file before replacing it."""
-    from app.core.mover import overwrite_backup_dir
+    from smart_autosorter.core.mover import overwrite_backup_dir
 
     service = QuarantineInterceptorService(db=session_db)
     base_dir = os.path.join(tmp_path, "conflict_overwrite_workspace")

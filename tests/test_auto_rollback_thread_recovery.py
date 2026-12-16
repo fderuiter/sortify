@@ -3,11 +3,11 @@ from unittest.mock import patch
 
 import pytest
 
-from app.core.cache import CacheManager
-from app.core.db import Database
-from app.core.db_worker import DBWorker
-from app.core.history import HistoryManager
-from app.core.mover import execute_moves
+from smart_autosorter.core.cache import CacheManager
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.history import HistoryManager
+from smart_autosorter.core.mover import execute_moves
 
 HistoryEnv = tuple[str, Database, CacheManager, HistoryManager, DBWorker]
 
@@ -44,7 +44,9 @@ def test_automatic_rollback_on_failed_move(test_env):
     def mock_move(src, dst):
         raise OSError("Intentional permission error on file write")
 
-    with patch("app.core.resilient_file_ops.resilient_move", side_effect=mock_move):
+    with patch(
+        "smart_autosorter.core.resilient_file_ops.resilient_move", side_effect=mock_move
+    ):
         with pytest.raises(OSError, match="Intentional permission error on file write"):
             execute_moves(base_dir, plan, db, history_manager)
 

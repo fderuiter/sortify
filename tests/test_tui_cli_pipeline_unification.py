@@ -14,10 +14,11 @@ from unittest.mock import patch
 import pytest
 from textual.widgets import Button
 
-from app.config import AppSettings
-from app.core.audit_reporter import resolve_audit_report
-from app.core.metadata import MetadataPass, evaluate_static_file_routing
-from app.core.pipeline import (
+from scripts.validate_architecture import ArchitectureASTVisitor
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.audit_reporter import resolve_audit_report
+from smart_autosorter.core.metadata import MetadataPass, evaluate_static_file_routing
+from smart_autosorter.core.pipeline import (
     PipelineLifecycleState,
     SortPipeline,
     apply_drop_reroot,
@@ -25,17 +26,16 @@ from app.core.pipeline import (
     restore_rerooted_source_dir,
     validate_drop_destination,
 )
-from app.core.services import acquire_services
-from app.core.session import AppSession
-from app.core.store import open_store
-from app.ui.modals.drop_zone import DropZoneModal
-from app.ui.modals.session import (
+from smart_autosorter.core.services import acquire_services
+from smart_autosorter.core.session import AppSession
+from smart_autosorter.core.store import open_store
+from smart_autosorter.ui.modals.drop_zone import DropZoneModal
+from smart_autosorter.ui.modals.session import (
     HistoryModal,
     MultiSessionRecoveryModal,
     RollbackConfirmModal,
 )
-from app.ui.tui import AutoSorterTUI
-from scripts.validate_architecture import ArchitectureASTVisitor
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 
 def _configure_test_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AppSettings:
@@ -50,19 +50,19 @@ def _configure_test_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AppS
 
 
 def test_import_layers_forbid_history_imports_in_ui() -> None:
-    """Verify validate_architecture rejects direct app.core.history imports in app.ui."""
+    """Verify validate_architecture rejects direct smart_autosorter.core.history imports in smart_autosorter.ui."""
     for snippet in (
-        "from app.core.history import open_session_history\n",
-        "import app.core.history\n",
-        "def f():\n    from app.core.history import HistoryManager\n",
+        "from smart_autosorter.core.history import open_session_history\n",
+        "import smart_autosorter.core.history\n",
+        "def f():\n    from smart_autosorter.core.history import HistoryManager\n",
     ):
         errors: list[str] = []
-        ArchitectureASTVisitor("app/ui/modals/session.py", errors).visit(
+        ArchitectureASTVisitor("smart_autosorter/ui/modals/session.py", errors).visit(
             ast.parse(snippet)
         )
         assert errors, f"Expected layer violation for snippet: {snippet!r}"
-        assert "'app.ui.modals.session'" in errors[0]
-        assert "'app.core.history'" in errors[0]
+        assert "'smart_autosorter.ui.modals.session'" in errors[0]
+        assert "'smart_autosorter.core.history'" in errors[0]
 
 
 @pytest.mark.anyio
@@ -108,7 +108,7 @@ async def test_tui_scan_worker_delegates_to_sort_pipeline_plan(
             progress_stages.append(str(update_or_prog.stage))
         orig_handle_progress(update_or_prog, stage, **kwargs)
 
-    from app.core import extractor as extractor_mod
+    from smart_autosorter.core import extractor as extractor_mod
 
     orig_corpus_gen = extractor_mod.build_corpus_generator
 
@@ -120,7 +120,8 @@ async def test_tui_scan_worker_delegates_to_sort_pipeline_plan(
     monkeypatch.setattr(app, "_handle_progress_update", spy_progress)
     monkeypatch.setattr(extractor_mod, "build_corpus_generator", spy_corpus_gen)
     monkeypatch.setattr(
-        "app.core.session_catalog.find_abandoned_sessions", lambda *a, **k: []
+        "smart_autosorter.core.session_catalog.find_abandoned_sessions",
+        lambda *a, **k: [],
     )
 
     try:
@@ -281,7 +282,8 @@ async def test_tui_and_history_undo_workers_use_sort_pipeline_without_orphaned_t
     """Verify AutoSorterTUI.run_undo_worker, HistoryModal.run_rollback_worker, and CLI undo use SortPipeline.undo and close ServiceLeases cleanly."""
     settings = _configure_test_env(monkeypatch, tmp_path)
     monkeypatch.setattr(
-        "app.core.session_catalog.find_abandoned_sessions", lambda *a, **k: []
+        "smart_autosorter.core.session_catalog.find_abandoned_sessions",
+        lambda *a, **k: [],
     )
 
     def _create_completed_move_session(folder_name: str) -> tuple[str, Path, Path]:
@@ -346,7 +348,7 @@ async def test_tui_and_history_undo_workers_use_sort_pipeline_without_orphaned_t
 
     def blocking_pipeline_undo(self_pipe, session_id, **kwargs):
         # Enter ROLLING_BACK then pause inside history.rollback via monkeypatch
-        from app.core.history import HistoryManager
+        from smart_autosorter.core.history import HistoryManager
 
         real_rb = HistoryManager.rollback
 
@@ -389,7 +391,7 @@ async def test_tui_and_history_undo_workers_use_sort_pipeline_without_orphaned_t
     assert set(_db_worker_threads()) <= baseline_threads
 
     # 3. CLI handle_undo_command routes through SortPipeline.undo
-    from app.main import handle_undo_command
+    from smart_autosorter.main import handle_undo_command
 
     sid3, orig3, moved3 = _create_completed_move_session("ws_cli_undo")
     cli_args = argparse.Namespace(
@@ -415,7 +417,8 @@ async def test_rollback_preview_sizes_recovery_failure_and_audit_fallback(
     """Verify dry-run size previews, MultiSessionRecoveryModal failed rollback handling, and resolve_audit_report."""
     settings = _configure_test_env(monkeypatch, tmp_path)
     monkeypatch.setattr(
-        "app.core.session_catalog.find_abandoned_sessions", lambda *a, **k: []
+        "smart_autosorter.core.session_catalog.find_abandoned_sessions",
+        lambda *a, **k: [],
     )
 
     # 1. RollbackConfirmModal._compute_dryrun_preview populates file sizes from target on disk
@@ -472,7 +475,8 @@ async def test_rollback_preview_sizes_recovery_failure_and_audit_fallback(
         await pilot.pause()
 
         with patch(
-            "app.core.session_catalog.roll_back_abandoned_session", return_value=False
+            "smart_autosorter.core.session_catalog.roll_back_abandoned_session",
+            return_value=False,
         ):
             rec_modal.query_one("#btn-rollback", Button).press()
             await pilot.pause()

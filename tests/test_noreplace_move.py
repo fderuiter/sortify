@@ -7,8 +7,8 @@ from unittest.mock import patch
 
 import pytest
 
-import app.core.resilient_file_ops as rfo
-from app.core.resilient_file_ops import (
+import smart_autosorter.core.resilient_file_ops as rfo
+from smart_autosorter.core.resilient_file_ops import (
     _cross_volume_atomic_move,
     atomic_move_non_clobber,
     resilient_move,

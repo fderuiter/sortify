@@ -12,14 +12,14 @@ from unittest.mock import patch
 import pytest
 from sklearn.feature_extraction.text import TfidfVectorizer
 
-from app.core.analyzer import IncrementalAnalyzer
-from app.core.analyzer_strategies import (
+from smart_autosorter.core.analyzer import IncrementalAnalyzer
+from smart_autosorter.core.analyzer_strategies import (
     RecursiveKMeansStrategy,
     _DocumentTermCountIndex,
     _numpy_tfidf_fit_transform,
 )
-from app.core.db import Database
-from app.core.db_worker import DBWorker
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_worker import DBWorker
 
 pytestmark = [pytest.mark.slow, pytest.mark.ml]
 
@@ -46,7 +46,7 @@ def temp_env():
         yield str(tmp_path), db, str(model_dir), db_worker
     finally:
         db_worker.stop()
-        from app.core.db_conn import clear_connection_cache
+        from smart_autosorter.core.db_conn import clear_connection_cache
 
         clear_connection_cache()
         shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -85,7 +85,7 @@ def test_semantic_clustering_lazy_generation_and_caching(temp_env):
 
     import numpy as np
 
-    from app.core.semantic_embeddings import ModelProperties
+    from smart_autosorter.core.semantic_embeddings import ModelProperties
 
     mock_tokenizer = MagicMock()
     mock_inputs = {
@@ -113,11 +113,11 @@ def test_semantic_clustering_lazy_generation_and_caching(temp_env):
     with (
         patch.dict(sys.modules, {"transformers": mock_transformers}),
         patch(
-            "app.core.shared_registry.SharedModelRegistry.get_onnx_session",
+            "smart_autosorter.core.shared_registry.SharedModelRegistry.get_onnx_session",
             return_value=mock_session,
         ),
         patch(
-            "app.core.semantic_embeddings.get_active_model_properties",
+            "smart_autosorter.core.semantic_embeddings.get_active_model_properties",
             return_value=ModelProperties("valid_sig", 384, "1.0.0", is_valid=True),
         ),
     ):
@@ -142,7 +142,7 @@ def test_semantic_clustering_lazy_generation_and_caching(temp_env):
 
             # 4. Verify that the sorting plan grouped related documents semantically
             # "pizza receipt" files should be clustered together, "consulting invoice" files together
-            from app.core.analyzer import SortingPlan
+            from smart_autosorter.core.analyzer import SortingPlan
 
             assert isinstance(plan, (SortingPlan, dict))
             assert len(plan) > 0
@@ -174,12 +174,12 @@ def test_fallback_to_tfidf_when_onnx_missing_or_corrupt(temp_env):
     # Case 1: Initialize analyzer with a non-existent model path (entirely missing model files)
     import os
 
-    from app.core.semantic_embeddings import ModelProperties
+    from smart_autosorter.core.semantic_embeddings import ModelProperties
 
     analyzer = None
     try:
         with patch(
-            "app.core.semantic_embeddings.get_active_model_properties",
+            "smart_autosorter.core.semantic_embeddings.get_active_model_properties",
             return_value=ModelProperties("missing_sig", 384, "1.0.0", is_valid=False),
         ):
             analyzer = IncrementalAnalyzer(
@@ -196,7 +196,7 @@ def test_fallback_to_tfidf_when_onnx_missing_or_corrupt(temp_env):
                 wraps=TfidfVectorizer.fit_transform,
             ) as mock_tfidf,
             patch(
-                "app.core.analyzer_strategies._numpy_tfidf_fit_transform",
+                "smart_autosorter.core.analyzer_strategies._numpy_tfidf_fit_transform",
                 wraps=_numpy_tfidf_fit_transform,
             ) as mock_numpy_tfidf,
             patch.object(
@@ -219,12 +219,12 @@ def test_fallback_to_tfidf_when_onnx_missing_or_corrupt(temp_env):
             analyzer.close()
 
     # Case 2: Initialize analyzer with a corrupt model path (ONNX present but corrupt/unusable)
-    from app.core.semantic_embeddings import ModelProperties
+    from smart_autosorter.core.semantic_embeddings import ModelProperties
 
     analyzer_corrupt = None
     try:
         with patch(
-            "app.core.semantic_embeddings.get_active_model_properties",
+            "smart_autosorter.core.semantic_embeddings.get_active_model_properties",
             return_value=ModelProperties("corrupt_sig", 384, "1.0.0", is_valid=False),
         ):
             analyzer_corrupt = IncrementalAnalyzer(
@@ -241,7 +241,7 @@ def test_fallback_to_tfidf_when_onnx_missing_or_corrupt(temp_env):
                 wraps=TfidfVectorizer.fit_transform,
             ) as mock_tfidf,
             patch(
-                "app.core.analyzer_strategies._numpy_tfidf_fit_transform",
+                "smart_autosorter.core.analyzer_strategies._numpy_tfidf_fit_transform",
                 wraps=_numpy_tfidf_fit_transform,
             ) as mock_numpy_tfidf,
             patch.object(

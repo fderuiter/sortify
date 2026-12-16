@@ -588,7 +588,7 @@ def test_stage_verified_onnx_model_delegates_to_uv_on_import_error(tmp_path):
     real_import = builtins.__import__
 
     def fake_import(name, *args, **kwargs):
-        if name == "app.core.downloader":
+        if name == "smart_autosorter.core.downloader":
             raise ModuleNotFoundError("No module named 'pydantic'")
         return real_import(name, *args, **kwargs)
 

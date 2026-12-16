@@ -20,10 +20,10 @@ import docx
 import openpyxl
 
 # Core Smart AutoSorter imports
-from app.config import Settings
-from app.core.db_conn import clear_connection_cache, get_db_connection
-from app.core.extractor import build_corpus_generator
-from app.core.session import AppSession
+from smart_autosorter.config import Settings
+from smart_autosorter.core.db_conn import clear_connection_cache, get_db_connection
+from smart_autosorter.core.extractor import build_corpus_generator
+from smart_autosorter.core.session import AppSession
 ```
 
 ## 2. Sandbox Setup & Generating Sample Documents

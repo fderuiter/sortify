@@ -5,8 +5,8 @@ import time
 from pathlib import Path
 from unittest.mock import MagicMock
 
-from app.core.db import Database
-from app.core.db_worker import DBWorker
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_worker import DBWorker
 
 
 def test_off_lock_term_frequency_precomputation(tmp_path: Path):

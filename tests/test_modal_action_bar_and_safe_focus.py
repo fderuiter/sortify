@@ -11,22 +11,22 @@ from textual.app import App, ComposeResult
 from textual.containers import Vertical
 from textual.widgets import Button, DataTable, Input, Label
 
-from app.config import AppSettings
-from app.ui.catalog import get_catalog_registry
-from app.ui.layout import ModalActionBar, ModalBox, ResponsiveModalScreen
-from app.ui.modals.daemon import DaemonWatchManagerModal
-from app.ui.modals.edit import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.ui.catalog import get_catalog_registry
+from smart_autosorter.ui.layout import ModalActionBar, ModalBox, ResponsiveModalScreen
+from smart_autosorter.ui.modals.daemon import DaemonWatchManagerModal
+from smart_autosorter.ui.modals.edit import (
     DuplicateReviewModal,
     FilteredExecutionConfirmModal,
     InteractiveCollisionResolverModal,
     NewFolderModal,
     RenameModal,
 )
-from app.ui.modals.models import ModelManagerModal
-from app.ui.modals.quarantine import QuarantineVaultModal
-from app.ui.modals.reports import AuditReportModal
-from app.ui.modals.sample_playground import SamplePlaygroundModal
-from app.ui.modals.session import (
+from smart_autosorter.ui.modals.models import ModelManagerModal
+from smart_autosorter.ui.modals.quarantine import QuarantineVaultModal
+from smart_autosorter.ui.modals.reports import AuditReportModal
+from smart_autosorter.ui.modals.sample_playground import SamplePlaygroundModal
+from smart_autosorter.ui.modals.session import (
     MultiSessionRecoveryModal,
     RollbackConfirmModal,
     SessionRecoveryModal,
@@ -274,7 +274,7 @@ def test_rollback_confirm_modal_focuses_cancel_clean_and_conflict(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """RollbackConfirmModal always focuses #btn-cancel-rollback for both clean and conflicting plans."""
-    import app.core.session_catalog as sc
+    import smart_autosorter.core.session_catalog as sc
 
     clean_preview = {
         "steps": [

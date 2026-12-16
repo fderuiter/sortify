@@ -156,7 +156,7 @@ def venv_python_path(
 def format_hashes_registry(
     registry_data: Mapping[str, Mapping[str, str]],
 ) -> str:
-    """Render `app/core/hashes_registry.py` in canonical Ruff-formatted style."""
+    """Render `smart_autosorter/core/hashes_registry.py` in canonical Ruff-formatted style."""
     header = (
         '"""Registry containing expected hashes of the embedded model weights."""\n\n'
         "# This file is generated during the build process.\n"

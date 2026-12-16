@@ -4,20 +4,20 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.core.cache import CacheManager
-from app.core.db import Database
-from app.core.db_worker import DBWorker
-from app.core.history import HistoryManager
-from app.core.link_manager import LinkManager
-from app.core.mover import (
+from smart_autosorter.core.cache import CacheManager
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.history import HistoryManager
+from smart_autosorter.core.link_manager import LinkManager
+from smart_autosorter.core.mover import (
     _create_junction,
     _resolve_pending_links,
     execute_moves,
     resolve_new_target,
 )
-from app.core.path_utils import is_junction_entry, is_junction_path
-from app.core.resilient_file_ops import resilient_remove, resilient_rmtree
-from app.core.scanner import get_files_recursively
+from smart_autosorter.core.path_utils import is_junction_entry, is_junction_path
+from smart_autosorter.core.resilient_file_ops import resilient_remove, resilient_rmtree
+from smart_autosorter.core.scanner import get_files_recursively
 
 pytestmark = pytest.mark.cross_platform
 
@@ -65,10 +65,13 @@ def test_scanner_detects_junction_without_recursing(tmp_path):
 
     with (
         patch(
-            "app.core.scanner.is_junction_entry",
+            "smart_autosorter.core.scanner.is_junction_entry",
             side_effect=lambda e: getattr(e, "name", "") == "junc_dir",
         ),
-        patch("app.core.link_manager.is_junction_path", side_effect=mock_isjunction),
+        patch(
+            "smart_autosorter.core.link_manager.is_junction_path",
+            side_effect=mock_isjunction,
+        ),
     ):
         files = get_files_recursively(base_dir)
 
@@ -104,11 +107,16 @@ def test_relocate_target_directory_updates_junction(test_history_env: HistoryEnv
 
     with (
         patch(
-            "app.core.scanner.is_junction_entry",
+            "smart_autosorter.core.scanner.is_junction_entry",
             side_effect=lambda e: getattr(e, "name", "") == "junc_dir",
         ),
-        patch("app.core.link_manager.is_junction_path", side_effect=mock_isjunction),
-        patch("app.core.mover.is_junction_path", side_effect=mock_isjunction),
+        patch(
+            "smart_autosorter.core.link_manager.is_junction_path",
+            side_effect=mock_isjunction,
+        ),
+        patch(
+            "smart_autosorter.core.mover.is_junction_path", side_effect=mock_isjunction
+        ),
     ):
         get_files_recursively(base_dir)
 
@@ -145,7 +153,7 @@ def test_relocate_target_directory_updates_junction(test_history_env: HistoryEnv
 
 def test_safe_replace_link_fallback_on_oserror(tmp_path):
     """Verify _safe_replace_link falls back to resilient deletion when os.replace raises OSError."""
-    from app.core.mover import _safe_replace_link
+    from smart_autosorter.core.mover import _safe_replace_link
 
     target1 = tmp_path / "target1"
     target1.mkdir()
@@ -194,9 +202,12 @@ def test_directory_cleanup_deletes_junction_without_modifying_target_files(tmp_p
         return os.path.abspath(path) == os.path.abspath(junc_path)
 
     with (
-        patch("app.core.mover.is_junction_path", side_effect=mock_isjunction),
         patch(
-            "app.core.resilient_file_ops.is_junction_path", side_effect=mock_isjunction
+            "smart_autosorter.core.mover.is_junction_path", side_effect=mock_isjunction
+        ),
+        patch(
+            "smart_autosorter.core.resilient_file_ops.is_junction_path",
+            side_effect=mock_isjunction,
         ),
     ):
         # Delete the junction directly
@@ -226,7 +237,8 @@ def test_resilient_rmtree_on_junction_removes_link_only(tmp_path):
         return os.path.abspath(path) == os.path.abspath(junc_path)
 
     with patch(
-        "app.core.resilient_file_ops.is_junction_path", side_effect=mock_isjunction
+        "smart_autosorter.core.resilient_file_ops.is_junction_path",
+        side_effect=mock_isjunction,
     ):
         resilient_rmtree(junc_path)
 
@@ -280,11 +292,16 @@ def test_relocate_target_directory_handles_osreplace_error(
 
     with (
         patch(
-            "app.core.scanner.is_junction_entry",
+            "smart_autosorter.core.scanner.is_junction_entry",
             side_effect=lambda e: getattr(e, "name", "") == "junc_dir",
         ),
-        patch("app.core.link_manager.is_junction_path", side_effect=mock_isjunction),
-        patch("app.core.mover.is_junction_path", side_effect=mock_isjunction),
+        patch(
+            "smart_autosorter.core.link_manager.is_junction_path",
+            side_effect=mock_isjunction,
+        ),
+        patch(
+            "smart_autosorter.core.mover.is_junction_path", side_effect=mock_isjunction
+        ),
         patch("os.replace", side_effect=mock_replace),
     ):
         get_files_recursively(base_dir)
@@ -348,18 +365,21 @@ def test_junction_rollback_cleans_up_shadow_via_is_junction_path_and_distinct_de
     ]
 
     with (
-        patch("app.core.mover._create_junction", side_effect=fake_create_junction),
-        patch("app.core.mover.os.path.lexists", side_effect=mock_lexists),
         patch(
-            "app.core.mover.is_junction_path",
+            "smart_autosorter.core.mover._create_junction",
+            side_effect=fake_create_junction,
+        ),
+        patch("smart_autosorter.core.mover.os.path.lexists", side_effect=mock_lexists),
+        patch(
+            "smart_autosorter.core.mover.is_junction_path",
             side_effect=lambda p: str(p) in created_shadows,
         ),
         patch(
-            "app.core.mover._safe_replace_link",
+            "smart_autosorter.core.mover._safe_replace_link",
             side_effect=OSError("simulated junction replace failure"),
         ),
         patch(
-            "app.core.resilient_file_ops.resilient_remove",
+            "smart_autosorter.core.resilient_file_ops.resilient_remove",
             side_effect=removed_paths.append,
         ),
         pytest.raises(OSError, match="simulated junction replace failure"),
@@ -393,8 +413,8 @@ def test_junction_validation_failure_logs_and_rolls_back_distinct_dest(
     ]
 
     with (
-        patch("app.core.mover._create_junction", return_value=None),
-        patch("app.core.mover.is_junction_path", return_value=False),
+        patch("smart_autosorter.core.mover._create_junction", return_value=None),
+        patch("smart_autosorter.core.mover.is_junction_path", return_value=False),
         pytest.raises(RuntimeError, match="Shadow junction creation failed validation"),
     ):
         _resolve_pending_links(pending_links, {})
@@ -428,7 +448,7 @@ def test_junction_rollback_preserves_in_place_dest(tmp_path, caplog):
 
     with (
         patch(
-            "app.core.mover._safe_replace_link",
+            "smart_autosorter.core.mover._safe_replace_link",
             side_effect=OSError("simulated in-place junction failure"),
         ),
         pytest.raises(OSError, match="simulated in-place junction failure"),

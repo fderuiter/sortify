@@ -4,10 +4,10 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from app.config import AppSettings
-from app.core.file_renamer import FileRenamerEngine
-from app.core.shared_registry import SharedModelRegistry
-from app.ui.tui import AutoSorterTUI, SettingsModal, Switch
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.file_renamer import FileRenamerEngine
+from smart_autosorter.core.shared_registry import SharedModelRegistry
+from smart_autosorter.ui.tui import AutoSorterTUI, SettingsModal, Switch
 
 pytestmark = pytest.mark.usefixtures("isolated_app_dir")
 
@@ -186,7 +186,7 @@ async def test_changing_consent_state_updates_status_bar_badge_and_announcements
         from unittest.mock import patch
 
         with patch(
-            "app.core.downloader.inspect_local_model_bundle",
+            "smart_autosorter.core.downloader.inspect_local_model_bundle",
             return_value={
                 "status": "verified",
                 "verified": True,
@@ -204,7 +204,7 @@ async def test_changing_consent_state_updates_status_bar_badge_and_announcements
 
         # When local model bundle is verified AND onnxruntime is available -> [AI: Active]
         with patch(
-            "app.core.downloader.inspect_local_model_bundle",
+            "smart_autosorter.core.downloader.inspect_local_model_bundle",
             return_value={
                 "status": "verified",
                 "verified": True,
@@ -261,7 +261,7 @@ async def test_unload_all_models_error_reports_failure_instead_of_unloaded_annou
 
         monkeypatch.setattr(app, "notify", record_notify)
 
-        caplog.set_level(logging.WARNING, logger="app.ui.tui")
+        caplog.set_level(logging.WARNING, logger="smart_autosorter.ui.tui")
         registry = SharedModelRegistry.get_instance()
         with patch.object(
             registry,
@@ -326,7 +326,7 @@ async def test_settings_on_saved_validation_error_notifies_and_skips_saved_annou
 
             monkeypatch.setattr(app, "notify", record_notify)
 
-            caplog.set_level(logging.WARNING, logger="app.ui.tui")
+            caplog.set_level(logging.WARNING, logger="smart_autosorter.ui.tui")
             mock_save.reset_mock()
             modal.dismiss({"MAX_FOLDERS": 999, "SCAN_MAX_DEPTH": 99})
             await pilot.pause(0.1)

@@ -32,7 +32,7 @@ uv run pytest -m "not slow"             # fast suite (includes TUI snapshots), p
 uv run pytest -m slow -n 0              # ML, full-repo gate and integration tests
 uv run ruff check . && uv run ruff format .
 uv run python scripts/check_ruff_exception_ceilings.py  # enforce per-(file, rule) [tool.sortify.ruff-exception-ceilings] ratchets
-uv run ty check                         # type check app/, scripts/, .agents/ and sandbox_cli.py (config in pyproject.toml)
+uv run ty check                         # type check smart_autosorter/, scripts/, .agents/ and sandbox_cli.py (config in pyproject.toml)
 uv run python scripts/check_ty_warnings.py  # 3-OS type check including tests/ against tests/ty_baseline.json ceilings
 uv run python scripts/check_dependencies.py  # dual-pass deptry audit (strict runtime pass + scripts/ tooling pass)
 SKIP=no-commit-to-branch uv run --no-sync pre-commit run --all-files  # every hook offline without re-syncing .venv, including on main
@@ -41,13 +41,13 @@ uv run python scripts/validate_repo_metadata.py --check          # verify .githu
 uv run python scripts/validate_config.py --check                 # verify config schema and pyproject.toml bounds read-only
 uv run python scripts/validate_lockfile_contracts.py --check     # verify CPU PyTorch lockfile routing and Dependabot 0.x isolation read-only
 uv run python scripts/prompt_manifest.py verify --strict         # verify Ed25519-signed .github/AGENTS/ prompt manifest
-uv run python -m app.ui.catalog --audit-only                     # headless accessibility scan of registered TUI screens/modals
+uv run python -m smart_autosorter.ui.catalog --audit-only                     # headless accessibility scan of registered TUI screens/modals
 uv run --no-project python scripts/prepare_offline.py --cpu --verify-lockfile  # verify uv.lock exports a valid hash-pinned offline manifest
 uv run python scripts/generate_docs.py --check --no-build --local-only  # verify generated docs/diagrams offline and read-only
 uv run mkdocs serve                     # preview the docs site at http://127.0.0.1:8000
 ```
 
-Headless runs probe an unavailable OS keyring at most once (within a 2-second timeout) before falling back to local `.key` files, `python -m app.ui.catalog --audit-only` defaults `PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring` automatically when unset, and `sandbox_cli.py` runs inside `sandbox/` without writing to `$HOME`. You can still set `PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring` in CI to skip backend discovery upfront.
+Headless runs probe an unavailable OS keyring at most once (within a 2-second timeout) before falling back to local `.key` files, `python -m smart_autosorter.ui.catalog --audit-only` defaults `PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring` automatically when unset, and `sandbox_cli.py` runs inside `sandbox/` without writing to `$HOME`. You can still set `PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring` in CI to skip backend discovery upfront.
 
 ## What the hooks and CI check
 
@@ -57,31 +57,31 @@ Headless runs probe an unavailable OS keyring at most once (within a 2-second ti
 |---|---|---|
 | `gitleaks-dir` | `uv run --no-sync python scripts/run_secret_scan.py --mode working-tree --config .gitleaks.toml` (CI offline parity: `uv run python scripts/run_secret_scan.py --mode working-tree --offline --config .gitleaks.toml`) | staged diffs (including force-staged and partially staged files) or any non-ignored working-tree file match credential rules outside the scoped allowlists in `.gitleaks.toml` (`--mode staged` and `--no-cache` remain available for standalone runs, and `--offline` forces the offline Python fallback scanner) |
 | `actionlint` | `uv run --no-sync python scripts/run_actionlint.py` | a workflow under `.github/workflows/` or `.github/actionlint.yaml` fails the `uv`-provisioned `actionlint` binary (or offline safe YAML and workflow-schema validation when `--offline` is passed) |
-| `ruff-exception-ceilings` | `uv run --no-sync python scripts/check_ruff_exception_ceilings.py` | suppressed `BLE001`, `S110`, or `SIM105` counts in `app/`, `scripts/`, `.agents/`, or `sandbox_cli.py` drift above or below their per-`(file, rule)` ceilings in `[tool.sortify.ruff-exception-ceilings]` in `pyproject.toml` |
+| `ruff-exception-ceilings` | `uv run --no-sync python scripts/check_ruff_exception_ceilings.py` | suppressed `BLE001`, `S110`, or `SIM105` counts in `smart_autosorter/`, `scripts/`, `.agents/`, or `sandbox_cli.py` drift above or below their per-`(file, rule)` ceilings in `[tool.sortify.ruff-exception-ceilings]` in `pyproject.toml` |
 | `ty-check` / `ty-check-deletions` | `uv run --no-sync python scripts/check_ty_warnings.py --from-pre-commit` (and `--deleted-only` for staged deletions) | type errors appear outside `tests/`, per-file ceilings in `[tool.sortify.ty-warning-ceilings]` drift, or test `(file, rule)` counts exceed `tests/ty_baseline.json` across `linux`, `darwin`, and `win32` |
-| `validate-docs` | `uv run --no-sync python scripts/generate_docs.py --check --no-build --local-only` | generated docs (`docs/api_reference.md`, `docs/ui.md`, `docs/admin_guide.md`, `docs/keyboard_shortcuts.md`, `SECURITY.md`, `app/config_schema.json`) are stale, or a handwritten doc links to a missing path |
+| `validate-docs` | `uv run --no-sync python scripts/generate_docs.py --check --no-build --local-only` | generated docs (`docs/api_reference.md`, `docs/ui.md`, `docs/admin_guide.md`, `docs/keyboard_shortcuts.md`, `SECURITY.md`, `smart_autosorter/config_schema.json`) are stale, or a handwritten doc links to a missing path |
 | `validate-diagram-artifacts` | `uv run --no-sync python scripts/diagram_toolchain.py --verify` | a Mermaid diagram spec or `.mmd`/`.svg` artifact in `docs/assets/diagrams/` is stale or invalid |
 | `validate-links` | `uv run --no-sync python scripts/validate_links.py --local-only` | a URL in a changed `.py` or `.md` file is malformed (`.github/workflows/maintenance.yml` runs `scripts/validate_links.py` to check that live external links resolve) |
-| `validate-config-schema` | `uv run --no-sync python scripts/validate_config.py --check` | `app/config.py` and `app/config_schema.json` disagree, or `pyproject.toml` `hatchling` bounds drift |
+| `validate-config-schema` | `uv run --no-sync python scripts/validate_config.py --check` | `smart_autosorter/config.py` and `smart_autosorter/config_schema.json` disagree, or `pyproject.toml` `hatchling` bounds drift |
 | `validate-agent-prompts` | `uv run --no-sync python scripts/prompt_manifest.py verify --strict` | `.github/AGENTS/` prompt files or `.github/AGENTS/manifest.json` fail Ed25519 signature or SHA-256 hash verification |
 | `validate-ruleset` | `uv run --no-sync python scripts/validate_ruleset.py --check` | `.github/rulesets/main.json` drops active enforcement, adds `bypass_actors`, disables `do_not_enforce_on_create: false`, or omits required PR/status rules |
 | `validate-repo-metadata` | `uv run --no-sync python scripts/validate_repo_metadata.py --check` | `.github/repository-metadata.json` fails schema/topic/length limits or `docs/assets/social-preview.png` is missing or not `1280x640` |
 | `validate-signatures` | `uv run --no-sync python scripts/validate_signatures.py` | a public API or CLI signature changed without updating its baseline in `tests/snapshots/api/`, or an orphaned snapshot exists under `tests/snapshots/` |
-| `validate-architecture` | `uv run --no-sync python scripts/validate_architecture.py` | a centralized helper, `Settings` usage, architecture diagram inventory, or `tests/` fixture guardrail (duplicated `find_abandoned_sessions` or `AUTOSORTER_APP_DIR` fixtures outside `tests/conftest.py`) drifts across `app/`, `scripts/`, `tests/`, or `docs/assets/diagrams/` (accepts scoped file arguments and uses `.cache/sortify-hooks/` AST hash cache; pass `--no-cache` for clean runs) |
+| `validate-architecture` | `uv run --no-sync python scripts/validate_architecture.py` | a centralized helper, `Settings` usage, architecture diagram inventory, or `tests/` fixture guardrail (duplicated `find_abandoned_sessions` or `AUTOSORTER_APP_DIR` fixtures outside `tests/conftest.py`) drifts across `smart_autosorter/`, `scripts/`, `tests/`, or `docs/assets/diagrams/` (accepts scoped file arguments and uses `.cache/sortify-hooks/` AST hash cache; pass `--no-cache` for clean runs) |
 | `deptry` | `uv run --no-sync python scripts/check_dependencies.py` | a declared dependency is unused, an import comes only in transitively, or runtime code imports a dev-only package (exceptions are in `[tool.deptry]` in `pyproject.toml`) |
 | `verify-offline-lockfile` | `uv run --no-project python scripts/prepare_offline.py --cpu --verify-lockfile` | `uv.lock` fails to export a complete hash-pinned runtime + `ml` manifest with CPU PyTorch wheels, or drifts from `pyproject.toml` |
 | `validate-lockfile-contracts` | `uv run --no-sync python scripts/validate_lockfile_contracts.py --check` | `pyproject.toml` or `uv.lock` drifts from CPU-only PyTorch routing / GPU exclusions (`triton`, `nvidia-*`, `cuda-*`), or `.github/dependabot.yml` omits locked 0.x packages |
-| `audit-tui-catalog` | `uv run --no-sync python -m app.ui.catalog --audit-only` | a registered Textual screen or modal in `app/ui/catalog.py` fails parallel headless accessibility checks (`inspect_tui_component`) |
+| `audit-tui-catalog` | `uv run --no-sync python -m smart_autosorter.ui.catalog --audit-only` | a registered Textual screen or modal in `smart_autosorter/ui/catalog.py` fails parallel headless accessibility checks (`inspect_tui_component`) |
 
-CI (`.github/workflows/ci.yml`) runs the same checks, a dependency audit and secret scan, then the test suite on Linux (`ubuntu-latest`); cross-OS full test coverage on Windows and macOS runs nightly in `.github/workflows/maintenance.yml`, and cross-OS packaging runs in `.github/workflows/release.yml`. The fast suite must keep coverage of `app/` at 70% or above (`--cov-fail-under` in `ci.yml`, including branch coverage). The modules that move, undo and encrypt files must also stay above their own floors in `[tool.sortify.coverage-floors]` in `pyproject.toml`, checked by `scripts/check_coverage_floors.py`. Raise a floor when your tests raise its module. Tests run with a synchronous stand-in for the database write queue; mark a test `@pytest.mark.real_db_worker` to run it against the real asynchronous queue. The aggregate `Required CI` job is the merge gate.
+CI (`.github/workflows/ci.yml`) runs the same checks, a dependency audit and secret scan, then the test suite on Linux (`ubuntu-latest`); cross-OS full test coverage on Windows and macOS runs nightly in `.github/workflows/maintenance.yml`, and cross-OS packaging runs in `.github/workflows/release.yml`. The fast suite must keep coverage of `smart_autosorter/` at 70% or above (`--cov-fail-under` in `ci.yml`, including branch coverage). The modules that move, undo and encrypt files must also stay above their own floors in `[tool.sortify.coverage-floors]` in `pyproject.toml`, checked by `scripts/check_coverage_floors.py`. Raise a floor when your tests raise its module. Tests run with a synchronous stand-in for the database write queue; mark a test `@pytest.mark.real_db_worker` to run it against the real asynchronous queue. The aggregate `Required CI` job is the merge gate.
 
 ## Updating baselines
 
 Read-only `--check` and `--verify` commands never overwrite tracked files on disk. When you change a baseline on purpose, run the explicit sync command and commit the result so reviewers can see the diff:
 
-- **Configuration schema:** `uv run python scripts/validate_config.py --sync` rewrites `app/config_schema.json` from `app/config.py`.
+- **Configuration schema:** `uv run python scripts/validate_config.py --sync` rewrites `smart_autosorter/config_schema.json` from `smart_autosorter/config.py`.
 - **Dependabot 0.x isolation groups:** `uv run python scripts/validate_lockfile_contracts.py --sync-dependabot` updates sorted 0.x package lists in `.github/dependabot.yml` from `uv.lock`.
-- **Generated docs:** `uv run python scripts/generate_docs.py` rewrites the generated pages, `SECURITY.md`, and synchronizes `app/config_schema.json` offline without building `site/` (pass `--build` to also build the MkDocs HTML site and `--live-links` to probe external URLs).
+- **Generated docs:** `uv run python scripts/generate_docs.py` rewrites the generated pages, `SECURITY.md`, and synchronizes `smart_autosorter/config_schema.json` offline without building `site/` (pass `--build` to also build the MkDocs HTML site and `--live-links` to probe external URLs).
 - **API and CLI signatures:** `uv run python scripts/validate_signatures.py --update`.
 - **TUI snapshots:** `UPDATE_SNAPSHOTS=1 uv run pytest tests/test_visual_snapshots.py -n 0` (rewrites baselines and removes any stale `.svg.actual` files; TUI snapshots run in `uv run pytest -m "not slow"`), then commit `tests/snapshots/tui_svg/`.
 - **Test type-check ceilings:** `uv run python scripts/check_ty_warnings.py --sync-baseline` rewrites `tests/ty_baseline.json` with deterministic `(file, rule)` ceilings across `linux`, `darwin`, and `win32`.
@@ -90,10 +90,10 @@ Read-only `--check` and `--verify` commands never overwrite tracked files on dis
 ## Code conventions
 
 - `.editorconfig` sets UTF-8, LF line endings and 4-space indents (2 for YAML and JSON).
-- Ruff enforces formatting, import order and numpy-style docstrings on `app/`.
-- Business logic goes in `app/core/`; the terminal UI in `app/ui/` should call into core rather than reimplement it.
-- Use the shared helpers in `app/core/path_utils.py`, `app/core/crypto.py` and `app/core/text_utils.py` for paths, packaging checks, keys and secret scrubbing. The [Contributor Guide](docs/contributor.md) lists them.
-- New settings go in `app/config.py` and `app/config_schema.json` together.
+- Ruff enforces formatting, import order and numpy-style docstrings on `smart_autosorter/`.
+- Business logic goes in `smart_autosorter/core/`; the terminal UI in `smart_autosorter/ui/` should call into core rather than reimplement it.
+- Use the shared helpers in `smart_autosorter/core/path_utils.py`, `smart_autosorter/core/crypto.py` and `smart_autosorter/core/text_utils.py` for paths, packaging checks, keys and secret scrubbing. The [Contributor Guide](docs/contributor.md) lists them.
+- New settings go in `smart_autosorter/config.py` and `smart_autosorter/config_schema.json` together.
 
 ## Pull requests
 

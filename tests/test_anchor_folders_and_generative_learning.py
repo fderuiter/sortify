@@ -11,28 +11,28 @@ import pytest
 from pydantic import ValidationError
 from textual.widgets import DataTable, Input, Select, Tree
 
-from app.config import AppSettings, Settings
-from app.core.analyzer_strategies import (
+from smart_autosorter.config import AppSettings, Settings
+from smart_autosorter.core.analyzer_strategies import (
     GenerativeNamingStrategy,
     RecursiveKMeansStrategy,
     clustering_registry,
 )
-from app.core.daemon import ContinuousWatchdogDaemon
-from app.core.exceptions import HashVerificationError
-from app.core.hashes_registry import HASHES
-from app.core.mover import execute_moves
-from app.core.pipeline import SortPipeline, reroot_plan
-from app.core.scanner import (
+from smart_autosorter.core.daemon import ContinuousWatchdogDaemon
+from smart_autosorter.core.exceptions import HashVerificationError
+from smart_autosorter.core.hashes_registry import HASHES
+from smart_autosorter.core.mover import execute_moves
+from smart_autosorter.core.pipeline import SortPipeline, reroot_plan
+from smart_autosorter.core.scanner import (
     discover_existing_folders,
     get_files_recursively,
 )
-from app.core.session import AppSession
-from app.core.shared_registry import SharedModelRegistry
-from app.core.verifier import VerificationEngine
-from app.ui.modals.edit import ReassignModal
-from app.ui.modals.rules import ActiveRuleManagerModal
-from app.ui.modals.settings import SettingsModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.core.session import AppSession
+from smart_autosorter.core.shared_registry import SharedModelRegistry
+from smart_autosorter.core.verifier import VerificationEngine
+from smart_autosorter.ui.modals.edit import ReassignModal
+from smart_autosorter.ui.modals.rules import ActiveRuleManagerModal
+from smart_autosorter.ui.modals.settings import SettingsModal
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 pytestmark = pytest.mark.usefixtures("isolated_app_dir")
 

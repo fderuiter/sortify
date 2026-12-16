@@ -3,8 +3,8 @@
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from app.config import AppSettings
-from app.core.session_catalog import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.session_catalog import (
     RecoveryRollbackResult,
     forget_abandoned_session,
     roll_back_abandoned_session,
@@ -24,13 +24,13 @@ def _session_info(tmp_path):
 def _undo_returning(result):
     pipeline = MagicMock()
     pipeline.return_value.undo.return_value = result
-    return patch("app.core.pipeline.SortPipeline", pipeline)
+    return patch("smart_autosorter.core.pipeline.SortPipeline", pipeline)
 
 
 def test_rollback_deletes_the_session_folder_once_every_move_is_undone(tmp_path):
     info = _session_info(tmp_path)
     with (
-        patch("app.core.session.AppSession"),
+        patch("smart_autosorter.core.session.AppSession"),
         _undo_returning(SimpleNamespace(ok=True, failed=[], moved=["a.txt"])),
     ):
         res = roll_back_abandoned_session(AppSettings(), info)
@@ -45,7 +45,7 @@ def test_rollback_deletes_the_session_folder_once_every_move_is_undone(tmp_path)
 def test_partial_rollback_keeps_the_session_folder(tmp_path):
     info = _session_info(tmp_path)
     with (
-        patch("app.core.session.AppSession"),
+        patch("smart_autosorter.core.session.AppSession"),
         _undo_returning(
             SimpleNamespace(
                 ok=False,
@@ -70,8 +70,8 @@ def test_rollback_that_raises_keeps_the_session_folder_and_closes_the_session(
     pipeline = MagicMock()
     pipeline.return_value.undo.side_effect = PermissionError("locked")
     with (
-        patch("app.core.session.AppSession") as session_cls,
-        patch("app.core.pipeline.SortPipeline", pipeline),
+        patch("smart_autosorter.core.session.AppSession") as session_cls,
+        patch("smart_autosorter.core.pipeline.SortPipeline", pipeline),
     ):
         res = roll_back_abandoned_session(AppSettings(), info)
         assert isinstance(res, RecoveryRollbackResult)
@@ -95,8 +95,8 @@ def test_rollback_classifies_missing_targets_and_forwards_selected_step_ids(tmp_
         },
     )
     with (
-        patch("app.core.session.AppSession"),
-        patch("app.core.pipeline.SortPipeline", pipeline),
+        patch("smart_autosorter.core.session.AppSession"),
+        patch("smart_autosorter.core.pipeline.SortPipeline", pipeline),
     ):
         res = roll_back_abandoned_session(
             AppSettings(),
@@ -116,7 +116,7 @@ def test_rollback_classifies_missing_targets_and_forwards_selected_step_ids(tmp_
 
 def test_rollback_without_a_folder_or_session_id_does_nothing(tmp_path):
     info = _session_info(tmp_path)
-    with patch("app.core.session.AppSession") as session_cls:
+    with patch("smart_autosorter.core.session.AppSession") as session_cls:
         res_no_dir = roll_back_abandoned_session(
             AppSettings(), {**info, "base_dir": None}
         )
@@ -133,6 +133,6 @@ def test_rollback_without_a_folder_or_session_id_does_nothing(tmp_path):
 
 def test_forget_marks_a_store_session_abandoned():
     store = object()
-    with patch("app.core.session_catalog.mark_session_abandoned") as mark:
+    with patch("smart_autosorter.core.session_catalog.mark_session_abandoned") as mark:
         forget_abandoned_session({"session_id": "s"}, store=store)
     mark.assert_called_once_with("s", store=store)

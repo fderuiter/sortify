@@ -4,7 +4,7 @@ from unittest import mock
 
 import pytest
 
-from app.core.daemon import (
+from smart_autosorter.core.daemon import (
     ContinuousWatchdogDaemon,
     DaemonState,
     InvalidStateError,
@@ -173,11 +173,12 @@ def test_daemon_execution_flow(tmp_path):
 
     # Mock get_files_recursively to return our test file
     with (
-        mock.patch("app.core.daemon.AppSession", mock_app_session_class),
+        mock.patch("smart_autosorter.core.daemon.AppSession", mock_app_session_class),
         mock.patch(
-            "app.core.daemon.get_files_recursively", return_value=["invoice.txt"]
+            "smart_autosorter.core.daemon.get_files_recursively",
+            return_value=["invoice.txt"],
         ),
-        mock.patch("app.core.metadata.MetadataPass.run", return_value=[]),
+        mock.patch("smart_autosorter.core.metadata.MetadataPass.run", return_value=[]),
     ):
         mock_app_session_inst.generate_sorting_plan.side_effect = [
             {"invoice.txt": "dest/invoice.txt"},  # Phase 1: Fast-Path
@@ -204,7 +205,7 @@ def test_daemon_execution_flow(tmp_path):
 
 @pytest.mark.anyio
 async def test_daemon_triage_file_path_stages_and_redacts(tmp_path):
-    from app.core.db_conn import clear_connection_cache
+    from smart_autosorter.core.db_conn import clear_connection_cache
 
     try:
         src_dir = tmp_path / "src"
@@ -264,7 +265,7 @@ async def test_daemon_triage_file_path_stages_and_redacts(tmp_path):
 
 @pytest.mark.anyio
 async def test_daemon_triage_file_path_quarantine_action(tmp_path):
-    from app.core.db_conn import clear_connection_cache
+    from smart_autosorter.core.db_conn import clear_connection_cache
 
     try:
         src_dir = tmp_path / "src"
@@ -308,7 +309,7 @@ async def test_daemon_triage_file_path_quarantine_action(tmp_path):
 
 @pytest.mark.anyio
 async def test_daemon_triage_file_path_timeout_to_dlq(tmp_path):
-    from app.core.db_conn import clear_connection_cache
+    from smart_autosorter.core.db_conn import clear_connection_cache
 
     try:
         src_dir = tmp_path / "src"
@@ -346,7 +347,7 @@ def test_daemon_lifecycle_logging_no_stderr(tmp_path, caplog, capsys):
     settings = DummySettings()
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
 
-    with caplog.at_level(logging.INFO, logger="app.daemon"):
+    with caplog.at_level(logging.INFO, logger="smart_autosorter.daemon"):
         daemon.start()
         daemon.stop()
 
@@ -373,12 +374,13 @@ def test_daemon_sorting_sync_logging_no_stderr(tmp_path, caplog, capsys):
     mock_app_session_class.return_value = mock_app_session_inst
 
     with (
-        mock.patch("app.core.daemon.AppSession", mock_app_session_class),
+        mock.patch("smart_autosorter.core.daemon.AppSession", mock_app_session_class),
         mock.patch(
-            "app.core.daemon.get_files_recursively", return_value=["invoice.txt"]
+            "smart_autosorter.core.daemon.get_files_recursively",
+            return_value=["invoice.txt"],
         ),
-        mock.patch("app.core.metadata.MetadataPass.run", return_value=[]),
-        caplog.at_level(logging.INFO, logger="app.daemon"),
+        mock.patch("smart_autosorter.core.metadata.MetadataPass.run", return_value=[]),
+        caplog.at_level(logging.INFO, logger="smart_autosorter.daemon"),
     ):
         mock_app_session_inst.generate_sorting_plan.side_effect = [
             {},
@@ -408,10 +410,10 @@ def test_daemon_sorting_sync_error_logging_no_stderr(tmp_path, caplog, capsys):
 
     with (
         mock.patch(
-            "app.core.daemon.AppSession",
+            "smart_autosorter.core.daemon.AppSession",
             side_effect=RuntimeError("Simulated sorting error"),
         ),
-        caplog.at_level(logging.ERROR, logger="app.daemon"),
+        caplog.at_level(logging.ERROR, logger="smart_autosorter.daemon"),
     ):
         cancel_event = threading.Event()
         daemon._run_sorting_sync(cancel_event)
@@ -429,8 +431,8 @@ def test_daemon_sorting_sync_error_logging_no_stderr(tmp_path, caplog, capsys):
 @pytest.mark.anyio
 async def test_daemon_triage_file_path_retains_source_and_cleans_staging(tmp_path):
     """Verify source file is not unlinked prior to triage and no stranded files remain in _Quarantine_Staging."""
-    from app.config import AppSettings
-    from app.core.db_conn import clear_connection_cache
+    from smart_autosorter.config import AppSettings
+    from smart_autosorter.core.db_conn import clear_connection_cache
 
     try:
         src_dir = tmp_path / "src"
@@ -458,8 +460,8 @@ async def test_daemon_triage_file_path_retains_source_and_cleans_staging(tmp_pat
 @pytest.mark.anyio
 async def test_daemon_triage_uncategorized_file_remains_intact(tmp_path):
     """Verify unclassified files cleared by quarantine remain intact in base_dir or Miscellaneous without being dropped or stranded."""
-    from app.config import AppSettings
-    from app.core.db_conn import clear_connection_cache
+    from smart_autosorter.config import AppSettings
+    from smart_autosorter.core.db_conn import clear_connection_cache
 
     try:
         src_dir = tmp_path / "src"
@@ -491,7 +493,7 @@ async def test_daemon_triage_uncategorized_file_remains_intact(tmp_path):
 def test_daemon_reads_pipeline_limits_from_settings_file(tmp_path, monkeypatch):
     import json
 
-    from app.config import AppSettings
+    from smart_autosorter.config import AppSettings
 
     settings_path = tmp_path / "settings.json"
     settings_path.write_text(
@@ -517,7 +519,7 @@ def test_daemon_reads_pipeline_limits_from_settings_file(tmp_path, monkeypatch):
 
 def test_format_sort_activity_derives_outcomes_and_plain_reasons():
     """_format_sort_activity maps SortResult states to clean outcomes and describe()-based reasons."""
-    from app.core.pipeline import PipelineLifecycleState, SortResult
+    from smart_autosorter.core.pipeline import PipelineLifecycleState, SortResult
 
     raw_summary = {"moved": 1, "audit_report": {"records": [{"status": "MOVED"}]}}
 
@@ -588,9 +590,9 @@ async def test_triage_file_path_records_formatted_sort_result_for_all_branches(
     """All three _triage_file_path branches record SortResult.describe() summaries and accurate outcomes."""
     from types import SimpleNamespace
 
-    from app.config import AppSettings
-    from app.core.db_conn import clear_connection_cache
-    from app.core.pipeline import SortResult
+    from smart_autosorter.config import AppSettings
+    from smart_autosorter.core.db_conn import clear_connection_cache
+    from smart_autosorter.core.pipeline import SortResult
 
     src_dir = tmp_path / "src"
     src_dir.mkdir()
@@ -671,7 +673,7 @@ def test_daemon_reload_settings_refreshes_tunables_and_deduplicates_startup_warn
     import json
     import logging
 
-    from app.config import AppSettings
+    from smart_autosorter.config import AppSettings
 
     settings_path = tmp_path / "settings.json"
     settings_path.write_text(
@@ -706,7 +708,7 @@ def test_daemon_reload_settings_refreshes_tunables_and_deduplicates_startup_warn
         encoding="utf-8",
     )
 
-    with caplog.at_level(logging.WARNING, logger="app.core.daemon"):
+    with caplog.at_level(logging.WARNING, logger="smart_autosorter.core.daemon"):
         caplog.clear()
         daemon._reload_settings()
 
@@ -785,7 +787,7 @@ def test_daemon_reload_settings_preserves_tunables_on_load_failure(
     """If settings.load() raises during reload, previous dedup_window and reconciliation_interval stay intact."""
     import json
 
-    from app.config import AppSettings
+    from smart_autosorter.config import AppSettings
 
     settings_path = tmp_path / "settings.json"
     settings_path.write_text(
@@ -814,8 +816,8 @@ async def test_reconciliation_worker_reloads_settings_off_event_loop_before_audi
     import json
     import threading
 
-    from app.config import AppSettings
-    from app.core.daemon import DaemonState
+    from smart_autosorter.config import AppSettings
+    from smart_autosorter.core.daemon import DaemonState
 
     settings_path = tmp_path / "settings.json"
     settings_path.write_text(

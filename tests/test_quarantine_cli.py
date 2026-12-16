@@ -6,9 +6,12 @@ from unittest import mock
 
 import pytest
 
-from app.cli import handle_cli_command, register_cli_subcommands
-from app.cli.quarantine_cli import handle_quarantine_command, register_subparser
-from app.config import AppSettings
+from smart_autosorter.cli import handle_cli_command, register_cli_subcommands
+from smart_autosorter.cli.quarantine_cli import (
+    handle_quarantine_command,
+    register_subparser,
+)
+from smart_autosorter.config import AppSettings
 
 
 @pytest.fixture
@@ -41,9 +44,12 @@ def mock_quarantine_environment():
     mock_lease.db = mock_db
 
     with (
-        mock.patch("app.cli.quarantine_cli.acquire_services", return_value=mock_lease),
         mock.patch(
-            "app.cli.quarantine_cli.QuarantineInterceptorService"
+            "smart_autosorter.cli.quarantine_cli.acquire_services",
+            return_value=mock_lease,
+        ),
+        mock.patch(
+            "smart_autosorter.cli.quarantine_cli.QuarantineInterceptorService"
         ) as MockServiceCls,
     ):
         mock_svc = MockServiceCls.return_value
@@ -468,9 +474,9 @@ def test_quarantine_cli_dispatch(mock_quarantine_environment, capsys):
 
 def test_quarantine_dismiss_preview_uses_bulk_prefetch(tmp_path, monkeypatch, capsys):
     """CLI dismiss --dry-run and --trash load previews in bulk without per-item get_quarantine_record loops."""
-    from app.core.db import Database
-    from app.core.db_conn import clear_connection_cache
-    from app.core.db_worker import DBWorker
+    from smart_autosorter.core.db import Database
+    from smart_autosorter.core.db_conn import clear_connection_cache
+    from smart_autosorter.core.db_worker import DBWorker
 
     db_path = tmp_path / "cli_bulk_preview.db"
     worker = DBWorker()
@@ -516,10 +522,11 @@ def test_quarantine_dismiss_preview_uses_bulk_prefetch(tmp_path, monkeypatch, ca
 
         with (
             mock.patch(
-                "app.cli.quarantine_cli.acquire_services", return_value=mock_lease
+                "smart_autosorter.cli.quarantine_cli.acquire_services",
+                return_value=mock_lease,
             ),
             mock.patch(
-                "app.cli.quarantine_cli.QuarantineInterceptorService",
+                "smart_autosorter.cli.quarantine_cli.QuarantineInterceptorService",
                 return_value=mock_svc,
             ),
         ):

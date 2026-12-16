@@ -380,10 +380,10 @@ def test_hashes_registry_sync_formatting_idempotency_and_lite_stub(
         main as build_main,
     )
 
-    # 1. Tracked app/core/hashes_registry.py matches canonical PINNED_HASHES byte-for-byte
-    tracked_registry = (REPO_ROOT / "app" / "core" / "hashes_registry.py").read_text(
-        encoding="utf-8"
-    )
+    # 1. Tracked smart_autosorter/core/hashes_registry.py matches canonical PINNED_HASHES byte-for-byte
+    tracked_registry = (
+        REPO_ROOT / "smart_autosorter" / "core" / "hashes_registry.py"
+    ).read_text(encoding="utf-8")
     assert tracked_registry == format_hashes_registry(PINNED_HASHES)
     assert '"model.gguf":' in tracked_registry
 
@@ -428,7 +428,9 @@ def test_hashes_registry_sync_formatting_idempotency_and_lite_stub(
     ):
         download_and_prepare_weights()
 
-        hashes_registry_path = tmp_path / "app" / "core" / "hashes_registry.py"
+        hashes_registry_path = (
+            tmp_path / "smart_autosorter" / "core" / "hashes_registry.py"
+        )
         assert hashes_registry_path.read_text(encoding="utf-8") == tracked_registry
 
         fmt_res = subprocess.run(
@@ -458,7 +460,7 @@ def test_hashes_registry_sync_formatting_idempotency_and_lite_stub(
             download_and_prepare_weights()
         assert not any("hashes_registry.py" in t for t in write_targets)
 
-    # 4. --lite writes a Ruff-formatted HASHES = {} stub when app/core/hashes_registry.py is missing
+    # 4. --lite writes a Ruff-formatted HASHES = {} stub when smart_autosorter/core/hashes_registry.py is missing
     lite_root = tmp_path / "lite_workspace"
     lite_root.mkdir()
     monkeypatch.chdir(lite_root)
@@ -482,7 +484,7 @@ def test_hashes_registry_sync_formatting_idempotency_and_lite_stub(
     ):
         build_main(["--lite"])
 
-    stub_path = lite_root / "app" / "core" / "hashes_registry.py"
+    stub_path = lite_root / "smart_autosorter" / "core" / "hashes_registry.py"
     assert stub_path.is_file()
     assert stub_path.read_text(encoding="utf-8") == format_hashes_registry({})
     stub_fmt = subprocess.run(
@@ -492,3 +494,28 @@ def test_hashes_registry_sync_formatting_idempotency_and_lite_stub(
         check=False,
     )
     assert stub_fmt.returncode == 0, stub_fmt.stderr or stub_fmt.stdout
+
+
+def test_wheel_packaging_uses_smart_autosorter_namespace_without_app_collision():
+    """Verify wheel metadata, console scripts, and PyPI smoke tests use smart_autosorter."""
+    import tomllib
+
+    with (REPO_ROOT / "pyproject.toml").open("rb") as fh:
+        pyproject = tomllib.load(fh)
+
+    scripts = pyproject["project"]["scripts"]
+    assert scripts["sortify"] == "smart_autosorter.main:main"
+    assert scripts["smart-autosorter"] == "smart_autosorter.main:main"
+
+    wheel_packages = pyproject["tool"]["hatch"]["build"]["targets"]["wheel"]["packages"]
+    assert wheel_packages == ["smart_autosorter"]
+    assert "app" not in wheel_packages
+
+    spec_text = (REPO_ROOT / "smart-autosorter.spec").read_text(encoding="utf-8")
+    assert "['smart_autosorter/main.py']" in spec_text
+
+    pypi_workflow = (REPO_ROOT / ".github" / "workflows" / "pypi.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "import smart_autosorter" in pypi_workflow
+    assert '"app" not in top_levels' in pypi_workflow

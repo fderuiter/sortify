@@ -2,11 +2,11 @@
 
 from unittest.mock import MagicMock, patch
 
-from app.core.db import Database
-from app.core.extractor import ExtractionStatus, extract_file_text
-from app.core.offline_loader import Florence2VisualProcessor
-from app.core.semantic_embeddings import SemanticEmbeddingManager
-from app.core.text_utils import sanitize_text
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.extractor import ExtractionStatus, extract_file_text
+from smart_autosorter.core.offline_loader import Florence2VisualProcessor
+from smart_autosorter.core.semantic_embeddings import SemanticEmbeddingManager
+from smart_autosorter.core.text_utils import sanitize_text
 
 
 def test_sanitize_text_redacts_secrets_and_pii():

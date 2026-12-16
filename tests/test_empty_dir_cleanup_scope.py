@@ -2,7 +2,7 @@
 
 import os
 
-from app.core.mover import execute_moves
+from smart_autosorter.core.mover import execute_moves
 
 
 def test_sort_keeps_preexisting_empty_and_hidden_dirs(test_history_env):

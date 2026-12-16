@@ -26,36 +26,36 @@ from textual.widgets import (
 from textual.widgets._footer import FooterKey
 from textual.worker import WorkerState
 
-from app.config import AppSettings
-from app.plugins.clinical_compliance.tui_views import CROForensicModal
-from app.ui.catalog import get_catalog_registry
-from app.ui.layout import ModalBox
-from app.ui.modals.drop_zone import DropPlanConfirmModal
-from app.ui.modals.edit import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.plugins.clinical_compliance.tui_views import CROForensicModal
+from smart_autosorter.ui.catalog import get_catalog_registry
+from smart_autosorter.ui.layout import ModalBox
+from smart_autosorter.ui.modals.drop_zone import DropPlanConfirmModal
+from smart_autosorter.ui.modals.edit import (
     DirectorySelectModal,
     InteractiveCollisionResolverModal,
     ManualPathFallbackModal,
 )
-from app.ui.modals.reports import (
+from smart_autosorter.ui.modals.reports import (
     AuditReportModal,
     ExtractionPreviewModal,
 )
-from app.ui.modals.rules import (
+from smart_autosorter.ui.modals.rules import (
     DeleteRuleConfirmModal,
     RuleImportModal,
 )
-from app.ui.modals.sample_playground import SamplePlaygroundModal
-from app.ui.modals.session import (
+from smart_autosorter.ui.modals.sample_playground import SamplePlaygroundModal
+from smart_autosorter.ui.modals.session import (
     HistoryModal,
     RollbackConfirmModal,
     RollbackErrorModal,
 )
-from app.ui.modals.settings import (
+from smart_autosorter.ui.modals.settings import (
     SettingsModal,
 )
-from app.ui.modals.wizard import WizardModal
-from app.ui.staging_history import capture_staging_snapshot
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.ui.modals.wizard import WizardModal
+from smart_autosorter.ui.staging_history import capture_staging_snapshot
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 pytestmark = [
     pytest.mark.xdist_group(name="tui_snapshots_layout"),
@@ -819,7 +819,7 @@ def test_all_modals_button_labels_tables_and_sticky_footers(
     viewport: tuple[int, int], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Verify all 32 catalog modals at 80x24 and 58x24 for compact padding, button hit-visibility, narrow stacking, and ModalBox._body_scroll_target()."""
-    from app.core.extractor_strategies import PdfExtractor
+    from smart_autosorter.core.extractor_strategies import PdfExtractor
 
     monkeypatch.setattr(
         PdfExtractor,

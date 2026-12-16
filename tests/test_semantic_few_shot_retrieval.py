@@ -7,10 +7,13 @@ from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
 
-from app.core.analyzer_strategies import GenerativeNamingStrategy
-from app.core.db import Database
-from app.core.db_worker import DBWorker
-from app.core.semantic_embeddings import ModelProperties, SemanticEmbeddingManager
+from smart_autosorter.core.analyzer_strategies import GenerativeNamingStrategy
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.semantic_embeddings import (
+    ModelProperties,
+    SemanticEmbeddingManager,
+)
 
 pytestmark = [pytest.mark.slow, pytest.mark.ml]
 
@@ -19,7 +22,7 @@ pytestmark = [pytest.mark.slow, pytest.mark.ml]
 def temp_dir():
     dir_path = tempfile.mkdtemp()
     yield Path(dir_path)
-    from app.core.db_conn import clear_connection_cache
+    from smart_autosorter.core.db_conn import clear_connection_cache
 
     clear_connection_cache()
     shutil.rmtree(dir_path, ignore_errors=True)
@@ -36,7 +39,7 @@ def db_worker():
 def db(temp_dir, db_worker):
     database = Database(temp_dir / "test.db", db_worker)
     yield database
-    from app.core.db_conn import clear_connection_cache
+    from smart_autosorter.core.db_conn import clear_connection_cache
 
     clear_connection_cache()
 
@@ -109,7 +112,7 @@ def test_generative_naming_uses_precomputed_vectors_and_zero_decryption(db, temp
 
     with (
         patch(
-            "app.core.semantic_embeddings.get_active_model_properties",
+            "smart_autosorter.core.semantic_embeddings.get_active_model_properties",
             return_value=valid_properties,
         ),
         patch.object(
@@ -291,7 +294,7 @@ def test_generative_naming_latency_performance_1000_docs(db, temp_dir):
 
     with (
         patch(
-            "app.core.semantic_embeddings.get_active_model_properties",
+            "smart_autosorter.core.semantic_embeddings.get_active_model_properties",
             return_value=valid_properties,
         ),
         patch.object(

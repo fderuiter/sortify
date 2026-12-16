@@ -6,9 +6,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from app.core.downloader import DownloadManager
-from app.core.shared_registry import SharedModelRegistry
-from app.plugins.clinical_compliance.cro_multi_study_pipeline import (
+from smart_autosorter.core.downloader import DownloadManager
+from smart_autosorter.core.shared_registry import SharedModelRegistry
+from smart_autosorter.plugins.clinical_compliance.cro_multi_study_pipeline import (
     CROMultiStudyPipeline,
 )
 

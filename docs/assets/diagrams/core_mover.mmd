@@ -6,7 +6,7 @@ flowchart TD
     queue -->|Enqueue Tasks| pool
     pool -->|Parallel Exec| ops
     ops -->|Record Event| history
-    click queue "docs/api_reference.md#appcoremover" "Move Task Queue"
-    click pool "docs/api_reference.md#appcoreworker_pool" "Worker Dispatcher"
-    click ops "docs/api_reference.md#appcoreresilient_file_ops" "Resilient Ops"
-    click history "docs/api_reference.md#appcorehistory" "History Logger"
+    click queue "docs/api_reference.md#smart_autosortercoremover" "Move Task Queue"
+    click pool "docs/api_reference.md#smart_autosortercoreworker_pool" "Worker Dispatcher"
+    click ops "docs/api_reference.md#smart_autosortercoreresilient_file_ops" "Resilient Ops"
+    click history "docs/api_reference.md#smart_autosortercorehistory" "History Logger"

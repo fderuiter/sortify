@@ -8,8 +8,8 @@ from unittest import mock
 
 import pytest
 
-from app.core.daemon import ContinuousWatchdogDaemon, DaemonState
-from app.core.ipc import (
+from smart_autosorter.core.daemon import ContinuousWatchdogDaemon, DaemonState
+from smart_autosorter.core.ipc import (
     DaemonIPCClient,
     DaemonIPCServer,
     get_daemons_dir,
@@ -17,7 +17,7 @@ from app.core.ipc import (
     is_process_alive,
     read_pid_file,
 )
-from app.main import build_parser, handle_daemon_command
+from smart_autosorter.main import build_parser, handle_daemon_command
 
 pytestmark = pytest.mark.cross_platform
 
@@ -203,7 +203,7 @@ def test_cli_daemon_control_commands(tmp_path, capsys):
     daemon.start()
 
     try:
-        # CLI: python -m app.main daemon status <dir>
+        # CLI: python -m smart_autosorter.main daemon status <dir>
         parser = build_parser()
         args = parser.parse_args(["daemon", "status", str(tmp_path)])
         handle_daemon_command(args, settings)
@@ -212,23 +212,23 @@ def test_cli_daemon_control_commands(tmp_path, capsys):
         assert "Daemon Status" in out
         assert "RUNNING" in out
 
-        # CLI: python -m app.main daemon pause <dir>
+        # CLI: python -m smart_autosorter.main daemon pause <dir>
         args = parser.parse_args(["daemon", "pause", str(tmp_path)])
         handle_daemon_command(args, settings)
         assert daemon.is_paused is True
 
-        # CLI: python -m app.main daemon resume <dir>
+        # CLI: python -m smart_autosorter.main daemon resume <dir>
         args = parser.parse_args(["daemon", "resume", str(tmp_path)])
         handle_daemon_command(args, settings)
         assert daemon.is_paused is False
 
-        # CLI: python -m app.main daemon health <dir>
+        # CLI: python -m smart_autosorter.main daemon health <dir>
         args = parser.parse_args(["daemon", "health", str(tmp_path)])
         handle_daemon_command(args, settings)
         out, _ = capsys.readouterr()
         assert "Daemon Health Check" in out
 
-        # CLI: python -m app.main daemon metrics <dir>
+        # CLI: python -m smart_autosorter.main daemon metrics <dir>
         args = parser.parse_args(["daemon", "metrics", str(tmp_path)])
         handle_daemon_command(args, settings)
         out, _ = capsys.readouterr()
@@ -463,7 +463,7 @@ async def test_ipc_tcp_loopback_authentication(tmp_path):
 
 def test_daemon_activity_ring_buffer_eviction_and_ordering(tmp_path):
     """Ring buffer evicts oldest entries at capacity (200) and returns newest-first records."""
-    from app.config import AppSettings
+    from smart_autosorter.config import AppSettings
 
     settings = AppSettings()
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
@@ -510,8 +510,8 @@ def test_daemon_activity_ring_buffer_eviction_and_ordering(tmp_path):
 
 def test_daemon_activity_records_skip_drop_and_defer(tmp_path):
     """Daemon records structured activity entries for skipped, dropped, and deferred events."""
-    from app.config import AppSettings
-    from app.core.daemon import FileChangeEvent
+    from smart_autosorter.config import AppSettings
+    from smart_autosorter.core.daemon import FileChangeEvent
 
     settings = AppSettings()
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
@@ -554,7 +554,7 @@ def test_daemon_activity_records_skip_drop_and_defer(tmp_path):
 @pytest.mark.anyio
 async def test_ipc_recent_events_dispatch_and_limit(tmp_path):
     """DaemonIPCServer dispatches recent_events with optional limit and validates invalid limits."""
-    from app.config import AppSettings
+    from smart_autosorter.config import AppSettings
 
     settings = AppSettings()
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
@@ -620,8 +620,12 @@ async def test_ipc_client_offloads_pid_and_liveness_checks_off_event_loop(tmp_pa
 
     client = DaemonIPCClient(str(tmp_path))
     with (
-        mock.patch("app.core.ipc.read_pid_file", side_effect=tracking_read_pid),
-        mock.patch("app.core.ipc.is_process_alive", side_effect=tracking_is_alive),
+        mock.patch(
+            "smart_autosorter.core.ipc.read_pid_file", side_effect=tracking_read_pid
+        ),
+        mock.patch(
+            "smart_autosorter.core.ipc.is_process_alive", side_effect=tracking_is_alive
+        ),
     ):
         with pytest.raises(RuntimeError, match="is not running"):
             await client.send_command("status")
@@ -635,7 +639,7 @@ async def test_ipc_client_offloads_pid_and_liveness_checks_off_event_loop(tmp_pa
 @pytest.mark.anyio
 async def test_ipc_client_consumes_and_clears_prefetched_pid_info(tmp_path):
     """_prefetched_pid_info is used once without re-reading disk, then cleared for subsequent calls."""
-    from app.config import AppSettings
+    from smart_autosorter.config import AppSettings
 
     settings = AppSettings()
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
@@ -652,10 +656,10 @@ async def test_ipc_client_consumes_and_clears_prefetched_pid_info(tmp_path):
 
         with (
             mock.patch(
-                "app.core.ipc.read_pid_file", wraps=read_pid_file
+                "smart_autosorter.core.ipc.read_pid_file", wraps=read_pid_file
             ) as mock_read_pid,
             mock.patch(
-                "app.core.ipc.is_process_alive", wraps=is_process_alive
+                "smart_autosorter.core.ipc.is_process_alive", wraps=is_process_alive
             ) as mock_is_alive,
         ):
             res1 = await client.send_command("status")

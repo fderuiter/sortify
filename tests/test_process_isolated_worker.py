@@ -3,8 +3,8 @@ import os
 import sys
 from unittest import mock
 
-from app.config import AppSettings
-from app.core.daemon import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.daemon import (
     ContinuousWatchdogDaemon,
     DaemonState,
     lower_process_priority,

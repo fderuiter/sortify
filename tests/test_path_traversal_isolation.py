@@ -5,15 +5,15 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from app.core.exceptions import ArchiveCorruptionError
-from app.core.mover import AsyncMoveEngine
-from app.core.offline_loader import OfflineModelLoader
-from app.core.path_utils import (
+from smart_autosorter.core.exceptions import ArchiveCorruptionError
+from smart_autosorter.core.mover import AsyncMoveEngine
+from smart_autosorter.core.offline_loader import OfflineModelLoader
+from smart_autosorter.core.path_utils import (
     _sanitize_plan_with_base,
     safe_extract_path,
     sanitize_filename,
 )
-from app.core.verifier import VerificationEngine, VirtualFilesystemTracker
+from smart_autosorter.core.verifier import VerificationEngine, VirtualFilesystemTracker
 
 pytestmark = pytest.mark.cross_platform
 
@@ -143,7 +143,7 @@ def test_runtime_boundary_violation_raises_value_error_and_rolls_back():
 
         import threading
 
-        from app.core.mover import _process_move_item
+        from smart_autosorter.core.mover import _process_move_item
 
         # Construct an item with current_dest pointing outside base_dir
         item = {
@@ -196,7 +196,7 @@ def test_async_move_engine_rejects_escaping_paths():
         # Monkeypatch VerificationEngine inside mover module
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(
-                "app.core.verifier.VerificationEngine.verify_plan_integrity",
+                "smart_autosorter.core.verifier.VerificationEngine.verify_plan_integrity",
                 mock_verifier.verify_plan_integrity,
             )
 

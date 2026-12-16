@@ -9,28 +9,34 @@ from unittest.mock import MagicMock
 
 import pytest
 
-import app.core.scanner as scanner_mod
-import app.ui.mixins as ui_mixins_pkg
-import app.ui.modals as ui_modals_pkg
-from app.core.daemon import DaemonState
-from app.core.downloader import DownloadState
-from app.core.extractor import ExtractionStatus
-from app.core.mover import (
+import smart_autosorter.core.scanner as scanner_mod
+import smart_autosorter.ui.mixins as ui_mixins_pkg
+import smart_autosorter.ui.modals as ui_modals_pkg
+from scripts.auto_merge_controller import AutoMergeAction
+from smart_autosorter.core.daemon import DaemonState
+from smart_autosorter.core.downloader import DownloadState
+from smart_autosorter.core.extractor import ExtractionStatus
+from smart_autosorter.core.mover import (
     DirectoryCleanupStatus,
     MoveEngineState,
     MoveOpState,
     MoveVerificationStatus,
     _record_move_state,
 )
-from app.core.pipeline import IllegalStateTransitionError, PipelineLifecycleState
-from app.core.plugin_registry import PluginRegistry
-from app.core.security_advisory import SecurityAdvisoryClient
-from app.core.session import AppSession
-from app.plugins.clinical_compliance.cro_multi_study_pipeline import CROPipelineState
-from app.ui.mixins.tree_view import PathLookupIndex, TreeViewMixin
-from app.ui.modals.command_palette import CommandPaletteModal
-from app.ui.modals.drop_zone import DropZoneModal
-from app.ui.modals.edit import (
+from smart_autosorter.core.pipeline import (
+    IllegalStateTransitionError,
+    PipelineLifecycleState,
+)
+from smart_autosorter.core.plugin_registry import PluginRegistry
+from smart_autosorter.core.security_advisory import SecurityAdvisoryClient
+from smart_autosorter.core.session import AppSession
+from smart_autosorter.plugins.clinical_compliance.cro_multi_study_pipeline import (
+    CROPipelineState,
+)
+from smart_autosorter.ui.mixins.tree_view import PathLookupIndex, TreeViewMixin
+from smart_autosorter.ui.modals.command_palette import CommandPaletteModal
+from smart_autosorter.ui.modals.drop_zone import DropZoneModal
+from smart_autosorter.ui.modals.edit import (
     DirectorySelectModal,
     ManualPathFallbackModal,
     NewFolderModal,
@@ -38,17 +44,20 @@ from app.ui.modals.edit import (
     RenameModal,
     _BaseGroupSelectionModal,
 )
-from app.ui.modals.reports import ExportReportModal, ExtractionPreviewModal
-from app.ui.modals.rules import ExportRulesModal, RuleEditModal, RuleImportModal
-from app.ui.modals.session import (
+from smart_autosorter.ui.modals.reports import ExportReportModal, ExtractionPreviewModal
+from smart_autosorter.ui.modals.rules import (
+    ExportRulesModal,
+    RuleEditModal,
+    RuleImportModal,
+)
+from smart_autosorter.ui.modals.session import (
     HistoryModal,
     MultiSessionRecoveryModal,
     RollbackConfirmModal,
     SessionRecoveryModal,
 )
-from app.ui.modals.settings import SettingsModal
-from app.ui.notifications import NotificationManager, NotificationMode
-from scripts.auto_merge_controller import AutoMergeAction
+from smart_autosorter.ui.modals.settings import SettingsModal
+from smart_autosorter.ui.notifications import NotificationManager, NotificationMode
 
 MIGRATED_STR_ENUMS: tuple[type[StrEnum], ...] = (
     DaemonState,
@@ -207,7 +216,7 @@ def test_tree_view_helpers_use_pep604_union_annotations() -> None:
 
 def test_tui_mixins_and_modals_import_cleanly_without_eager_annotation_skew() -> None:
     """All TUI mixin, modal, and host modules evaluate class annotations without NameError."""
-    discovered: list[str] = ["app.ui.tui"]
+    discovered: list[str] = ["smart_autosorter.ui.tui"]
     for pkg in (ui_mixins_pkg, ui_modals_pkg):
         for mod_info in pkgutil.iter_modules(pkg.__path__, pkg.__name__ + "."):
             discovered.append(mod_info.name)

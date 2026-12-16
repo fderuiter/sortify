@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-from app.config import AppSettings
-from app.core.crypto import CryptoManager
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.crypto import CryptoManager
 
 
 @pytest.fixture
@@ -28,7 +28,7 @@ def test_encryption_failure_never_persists_or_logs_credentials(
         raise RuntimeError(f"Could not encrypt {secret}")
 
     monkeypatch.setattr(
-        "app.core.path_utils.resolve_db_crypto",
+        "smart_autosorter.core.path_utils.resolve_db_crypto",
         fail if failure == "key" else lambda _: None,
     )
     if failure == "encrypt":
@@ -46,7 +46,9 @@ def test_encryption_failure_never_persists_or_logs_credentials(
 
 
 def test_successful_save_keeps_fallback_until_proxy_is_cleared(settings, monkeypatch):
-    monkeypatch.setattr("app.core.path_utils.resolve_db_crypto", lambda _: None)
+    monkeypatch.setattr(
+        "smart_autosorter.core.path_utils.resolve_db_crypto", lambda _: None
+    )
     monkeypatch.setattr(
         CryptoManager, "encrypt_proxy_setting", lambda value, **kwargs: "enc:last-good"
     )
@@ -65,7 +67,9 @@ def test_already_encrypted_proxy_is_not_encrypted_twice(settings, monkeypatch):
     def unexpected(*args, **kwargs):
         pytest.fail("Already encrypted settings must not resolve another key")
 
-    monkeypatch.setattr("app.core.path_utils.resolve_db_crypto", unexpected)
+    monkeypatch.setattr(
+        "smart_autosorter.core.path_utils.resolve_db_crypto", unexpected
+    )
     settings.PROXY = "enc:existing"
     settings._save()
     assert settings._raw_encrypted_proxy == "enc:existing"

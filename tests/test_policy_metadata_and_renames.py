@@ -19,15 +19,18 @@ from pypdf import PdfWriter
 from textual import events
 from textual.widgets import Button, DataTable, Input, Label, Select, Tree
 
-from app.config import AppSettings, Settings
-from app.core.daemon import ContinuousWatchdogDaemon, DaemonState
-from app.core.domain_contracts import SortingPlanNodeModel
-from app.core.extractor_strategies import extract_embedded_date
-from app.core.file_renamer import ContextExtractor, FileRenamerEngine
-from app.core.metadata import MetadataPass
-from app.core.pattern_formatter import PatternTokenFormatter, resolve_disk_file_date
-from app.core.pipeline import SortPipeline
-from app.core.policy_engine import (
+from smart_autosorter.config import AppSettings, Settings
+from smart_autosorter.core.daemon import ContinuousWatchdogDaemon, DaemonState
+from smart_autosorter.core.domain_contracts import SortingPlanNodeModel
+from smart_autosorter.core.extractor_strategies import extract_embedded_date
+from smart_autosorter.core.file_renamer import ContextExtractor, FileRenamerEngine
+from smart_autosorter.core.metadata import MetadataPass
+from smart_autosorter.core.pattern_formatter import (
+    PatternTokenFormatter,
+    resolve_disk_file_date,
+)
+from smart_autosorter.core.pipeline import SortPipeline
+from smart_autosorter.core.policy_engine import (
     PolicyEngine,
     PolicyEvaluationResult,
     evaluate_age_expression,
@@ -35,16 +38,16 @@ from app.core.policy_engine import (
     evaluate_size_expression,
     validate_metadata_expression,
 )
-from app.core.rule_importers import (
+from smart_autosorter.core.rule_importers import (
     HazelRuleImporter,
     RuleConflictAnalyzer,
     SortifyRuleImporter,
 )
-from app.core.rule_templates import export_active_rules
-from app.core.session import AppSession
-from app.ui.modals.rules import ActiveRuleManagerModal, RuleEditModal
-from app.ui.modals.settings import SettingsModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.core.rule_templates import export_active_rules
+from smart_autosorter.core.session import AppSession
+from smart_autosorter.ui.modals.rules import ActiveRuleManagerModal, RuleEditModal
+from smart_autosorter.ui.modals.settings import SettingsModal
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 
 def _write_jpeg_with_exif_date(path: Path, exif_dt: str) -> None:
@@ -414,7 +417,9 @@ def test_metadata_pass_routes_before_text_extraction(tmp_path, monkeypatch):
 
         # Confirm SortPipeline.plan skips build_corpus_generator entirely when MetadataPass matched all files
         pipeline = SortPipeline(session)
-        with patch("app.core.extractor.build_corpus_generator") as mock_corpus:
+        with patch(
+            "smart_autosorter.core.extractor.build_corpus_generator"
+        ) as mock_corpus:
             plan = pipeline.plan()
             mock_corpus.assert_not_called()
 
@@ -969,7 +974,7 @@ def test_compound_metadata_conditions_validation_eval_explain_and_lazy_short_cir
 
     import jsonschema
 
-    from app.core.policy_engine import (
+    from smart_autosorter.core.policy_engine import (
         _LazyFileAttributes,
         summarize_policy_conditions,
         validate_policy_conditions,
@@ -1006,7 +1011,9 @@ def test_compound_metadata_conditions_validation_eval_explain_and_lazy_short_cir
         )
 
     # 2. JSON schema sync check for mixed text + metadata compound policy
-    schema_path = Path(__file__).resolve().parents[1] / "app" / "config_schema.json"
+    schema_path = (
+        Path(__file__).resolve().parents[1] / "smart_autosorter" / "config_schema.json"
+    )
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
     sample_policy = {
         "type": "pattern",
@@ -1707,7 +1714,7 @@ def test_rule_edit_modal_populates_sample_options_and_preview_before_on_mount(
 
 def test_cached_metadata_parsers_and_single_stat_reuse(tmp_path, monkeypatch):
     """Verify metadata expression LRU caching, ValueError propagation, and single os.stat reuse."""
-    import app.core.policy_engine as pe
+    import smart_autosorter.core.policy_engine as pe
 
     pe._parse_size_expression.cache_clear()
     pe._parse_age_expression.cache_clear()

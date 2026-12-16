@@ -347,7 +347,7 @@ def test_docs_workflow_triggers_build_and_oidc_pages_deployment():
         "docs/**",
         "mkdocs.yml",
         "*.md",
-        "app/**",
+        "smart_autosorter/**",
         "scripts/**",
         "sandbox_cli.py",
         "network_rules.json",
@@ -856,8 +856,8 @@ def test_pre_commit_ty_check_triggers_on_app_scripts_pyproject_and_lockfile():
     pattern = re.compile(ty_hook["files"])
     for expected_match in (
         "sandbox_cli.py",
-        "app/main.py",
-        "app/core/history.py",
+        "smart_autosorter/main.py",
+        "smart_autosorter/core/history.py",
         "scripts/build.py",
         "scripts/check_ty_warnings.py",
         "tests/conftest.py",
@@ -919,9 +919,9 @@ def _validate_gitleaks_config(gitleaks_cfg: dict) -> None:
         )
 
     for enforced_path in (
-        "app/main.py",
-        "app/config.py",
-        "app/core/crypto.py",
+        "smart_autosorter/main.py",
+        "smart_autosorter/config.py",
+        "smart_autosorter/core/crypto.py",
         "app/binaries/manifest.json",
         "scripts/build.py",
         "scripts/prompt_manifest.py",
@@ -1041,7 +1041,7 @@ def test_precommit_hooks_full_repo_readonly_parity():
         in hooks["verify-offline-lockfile"]["entry"]
     )
     assert (
-        "uv run --no-sync python -m app.ui.catalog --audit-only"
+        "uv run --no-sync python -m smart_autosorter.ui.catalog --audit-only"
         in hooks["audit-tui-catalog"]["entry"]
     )
 
@@ -1067,10 +1067,10 @@ def test_precommit_hooks_full_repo_readonly_parity():
         "docs/guide.md",
         "docs/adr/0001-offline-first.md",
         "scripts/generate_docs.py",
-        "app/main.py",
+        "smart_autosorter/main.py",
         "sandbox_cli.py",
         "network_rules.json",
-        "app/config_schema.json",
+        "smart_autosorter/config_schema.json",
         "pyproject.toml",
         "uv.lock",
         "mkdocs.yml",
@@ -1095,18 +1095,18 @@ def test_precommit_hooks_full_repo_readonly_parity():
     modeled_core_paths = {
         f"{m.group(0).replace('.', '/')}.py"
         for node in core_arch_spec.nodes
-        for m in re.finditer(r"\bapp\.core\.[A-Za-z0-9_]+\b", node.label)
+        for m in re.finditer(r"\bsmart_autosorter\.core\.[A-Za-z0-9_]+\b", node.label)
     }
     disk_core_paths = {
         p.relative_to(repo_root).as_posix()
-        for p in (repo_root / "app" / "core").glob("*.py")
+        for p in (repo_root / "smart_autosorter" / "core").glob("*.py")
     }
-    assert "app/core/pipeline.py" in modeled_core_paths
+    assert "smart_autosorter/core/pipeline.py" in modeled_core_paths
     for diag_input in (
         *sorted(modeled_core_paths | disk_core_paths),
-        "app/main.py",
-        "app/ui/tui.py",
-        "app/plugins/clinical_compliance/plugin.py",
+        "smart_autosorter/main.py",
+        "smart_autosorter/ui/tui.py",
+        "smart_autosorter/plugins/clinical_compliance/plugin.py",
         "scripts/diagram_schema.py",
         "scripts/diagram_toolchain.py",
         "docs/assets/diagrams/core_architecture.svg",
@@ -1120,8 +1120,8 @@ def test_precommit_hooks_full_repo_readonly_parity():
     )
 
     for path in (
-        "app/config.py",
-        "app/config_schema.json",
+        "smart_autosorter/config.py",
+        "smart_autosorter/config_schema.json",
         "pyproject.toml",
         "uv.lock",
     ):
@@ -1164,12 +1164,12 @@ def test_precommit_hooks_full_repo_readonly_parity():
     for path in (
         *sorted(monitored_sig_paths),
         *sorted(svg_snapshot_callers),
-        "app/main.py",
-        "app/config.py",
-        "app/cli/ledger_cli.py",
-        "app/core/analyzer.py",
-        "app/plugins/clinical_compliance/plugin.py",
-        "app/ui/protocols.py",
+        "smart_autosorter/main.py",
+        "smart_autosorter/config.py",
+        "smart_autosorter/cli/ledger_cli.py",
+        "smart_autosorter/core/analyzer.py",
+        "smart_autosorter/plugins/clinical_compliance/plugin.py",
+        "smart_autosorter/ui/protocols.py",
         "sandbox_cli.py",
         "scripts/validate_signatures.py",
         "scripts/snapshot_utils.py",
@@ -1186,7 +1186,7 @@ def test_precommit_hooks_full_repo_readonly_parity():
     for ignored_sig_path in (
         "tests/test_analyzer.py",
         "tests/test_component_catalog.py",
-        "app/ui/tui.py",
+        "smart_autosorter/ui/tui.py",
     ):
         assert not re.search(hooks["validate-signatures"]["files"], ignored_sig_path)
 
@@ -1198,7 +1198,11 @@ def test_precommit_hooks_full_repo_readonly_parity():
         assert re.search(hooks["validate-ruleset"]["files"], ruleset_path), (
             f"validate-ruleset files filter must match {ruleset_path!r}"
         )
-    for non_ruleset_path in ("README.md", "app/ui/tui.py", "tests/test_ci_workflow.py"):
+    for non_ruleset_path in (
+        "README.md",
+        "smart_autosorter/ui/tui.py",
+        "tests/test_ci_workflow.py",
+    ):
         assert not re.search(hooks["validate-ruleset"]["files"], non_ruleset_path)
 
     for lock_path in (
@@ -1212,24 +1216,24 @@ def test_precommit_hooks_full_repo_readonly_parity():
         )
     for non_lock_path in (
         "README.md",
-        "app/ui/tui.py",
+        "smart_autosorter/ui/tui.py",
         "tests/test_analyzer.py",
         "offline_bundle/requirements.txt",
     ):
         assert not re.search(hooks["verify-offline-lockfile"]["files"], non_lock_path)
 
     for ui_path in (
-        "app/ui/tui.py",
-        "app/ui/catalog.py",
-        "app/ui/modals/edit.py",
-        "app/plugins/clinical_compliance/tui_views.py",
+        "smart_autosorter/ui/tui.py",
+        "smart_autosorter/ui/catalog.py",
+        "smart_autosorter/ui/modals/edit.py",
+        "smart_autosorter/plugins/clinical_compliance/tui_views.py",
     ):
         assert re.search(hooks["audit-tui-catalog"]["files"], ui_path), (
             f"audit-tui-catalog files filter must match {ui_path!r}"
         )
     for non_ui_path in (
-        "app/core/pipeline.py",
-        "app/plugins/clinical_compliance/plugin.py",
+        "smart_autosorter/core/pipeline.py",
+        "smart_autosorter/plugins/clinical_compliance/plugin.py",
         "pyproject.toml",
         "README.md",
         "tests/test_tui.py",
@@ -1239,7 +1243,7 @@ def test_precommit_hooks_full_repo_readonly_parity():
         )
 
     for path in (
-        "app/main.py",
+        "smart_autosorter/main.py",
         "scripts/check_dependencies.py",
         "scripts/validate_architecture.py",
         "sandbox_cli.py",
@@ -1278,8 +1282,8 @@ def test_precommit_hooks_full_repo_readonly_parity():
     assert isinstance(arch_exclude, str)
 
     for path in (
-        "app/config.py",
-        "app/core/analyzer.py",
+        "smart_autosorter/config.py",
+        "smart_autosorter/core/analyzer.py",
         "scripts/validate_architecture.py",
         "scripts/diagram_schema.py",
         "tests/test_ci_workflow.py",
@@ -1311,7 +1315,7 @@ def test_precommit_hooks_full_repo_readonly_parity():
         *sorted(FULL_SCAN_TRIGGER_PATHS),
         DIAGRAM_SCHEMA_PATH,
         f"{DIAGRAM_ASSETS_PREFIX}core_architecture.svg",
-        "app/core/analyzer.py",
+        "smart_autosorter/core/analyzer.py",
         "scripts/check_dependencies.py",
         "tests/test_ci_workflow.py",
         "tests/test_validate_architecture.py",
@@ -1515,11 +1519,11 @@ _OFFLINE_CI_GATE_SPECS = (
     {
         "job": "static-checks",
         "step_name": "Audit TUI Component Catalog Accessibility",
-        "ci_needle": "python -m app.ui.catalog --audit-only",
+        "ci_needle": "python -m smart_autosorter.ui.catalog --audit-only",
         "hook_ids": ("audit-tui-catalog",),
-        "hook_needle": "python -m app.ui.catalog --audit-only",
-        "agents_needle": "python -m app.ui.catalog --audit-only",
-        "contributing_needle": "python -m app.ui.catalog --audit-only",
+        "hook_needle": "python -m smart_autosorter.ui.catalog --audit-only",
+        "agents_needle": "python -m smart_autosorter.ui.catalog --audit-only",
+        "contributing_needle": "python -m smart_autosorter.ui.catalog --audit-only",
     },
     {
         "job": "static-checks",
@@ -1666,7 +1670,7 @@ def test_offline_ci_gates_precommit_and_docs_parity():
     for token in (
         "scripts/validate_ruleset.py --check",
         "scripts/prepare_offline.py --cpu --verify-lockfile",
-        "python -m app.ui.catalog --audit-only",
+        "python -m smart_autosorter.ui.catalog --audit-only",
         "scripts/check_ruff_exception_ceilings.py",
         "scripts/prompt_manifest.py verify --strict",
     ):
@@ -1774,7 +1778,7 @@ def test_gitleaks_config_fails_closed_on_missing_extend_or_blanket_exclusions():
 
     # Blanket directory or test-module exclusions in [allowlist].paths must fail closed
     for blanket_path in (
-        "^app/",
+        "^smart_autosorter/",
         "^scripts/",
         "^tests/",
         "tests/test_notifications.py",
@@ -2048,7 +2052,7 @@ def test_ci_heavy_tests_model_weights_cache_excludes_pyproject_toml():
     cache_with = cache_step["with"]
     key = str(cache_with["key"])
     assert key.startswith("model-weights-heavy-tests-${{ runner.os }}-")
-    assert "'app/core/hashes_registry.py'" in key
+    assert "'smart_autosorter/core/hashes_registry.py'" in key
     assert "'scripts/build.py'" in key
     assert "uv.lock" not in key
     assert "offline_bundle/**" not in key
@@ -2238,7 +2242,7 @@ def test_ci_jobs_scope_uv_groups_drop_notebooks_and_deduplicate_checks():
     model_cache_key = str(model_cache_with.get("key", ""))
     assert model_cache_key.startswith("model-weights-offline-bundle-${{ runner.os }}-")
     for expected_input in (
-        "'app/core/hashes_registry.py'",
+        "'smart_autosorter/core/hashes_registry.py'",
         "'scripts/prepare_offline.py'",
     ):
         assert expected_input in model_cache_key
@@ -2394,8 +2398,8 @@ def test_static_checks_doc_build_flag_gating(tmp_path: Path):
     _run_git(repo_dir, "config", "user.email", "test@example.com")
     _run_git(repo_dir, "remote", "add", "origin", str(origin_dir))
     (repo_dir / "README.md").write_text("# Sortify\n", encoding="utf-8")
-    (repo_dir / "app").mkdir()
-    (repo_dir / "app" / "main.py").write_text("x = 1\n", encoding="utf-8")
+    (repo_dir / "smart_autosorter").mkdir()
+    (repo_dir / "smart_autosorter" / "main.py").write_text("x = 1\n", encoding="utf-8")
     (repo_dir / "scripts").mkdir()
     (repo_dir / "scripts" / "detect_docs_build_flag.py").write_text(
         Path("scripts/detect_docs_build_flag.py").read_text(encoding="utf-8"),
@@ -2515,7 +2519,7 @@ def test_static_checks_doc_build_flag_gating(tmp_path: Path):
 
     # 1. PRs and non-main workflow_dispatch runs touching doc/code/CLI/dependency/workflow inputs run --group docs and --build
     doc_input_paths = (
-        "app/main.py",
+        "smart_autosorter/main.py",
         "sandbox_cli.py",
         "scripts/prepare_offline.py",
         "pyproject.toml",
@@ -3457,7 +3461,7 @@ def test_build_and_test_linux_only_coverage_and_failure_artifacts() -> None:
         "-n auto",
         "--shard-index=${{ matrix.shard }}",
         "--shard-count=4",
-        "--cov=app",
+        "--cov=smart_autosorter",
         "--cov-branch",
         "--cov-report=",
     ):
@@ -3769,7 +3773,9 @@ def test_detect_ci_changes_path_classification_and_fail_closed() -> None:
         assert rel_flags["run_lite"] is True, release_path
 
     # Core app code PR runs tests, skips heavy/offline/lite
-    code_pr = classify_changed_paths(["app/core/sorter.py", "tests/test_sorter.py"])
+    code_pr = classify_changed_paths(
+        ["smart_autosorter/core/sorter.py", "tests/test_sorter.py"]
+    )
     assert code_pr["code"] is True
     assert code_pr["tests"] is True
     assert code_pr["run_tests"] is True
@@ -3778,7 +3784,7 @@ def test_detect_ci_changes_path_classification_and_fail_closed() -> None:
     assert code_pr["run_offline"] is False
 
     # CLI PR runs tests + lite, skips heavy/offline
-    cli_pr = classify_changed_paths(["app/main.py"])
+    cli_pr = classify_changed_paths(["smart_autosorter/main.py"])
     assert cli_pr["code"] is True
     assert cli_pr["cli"] is True
     assert cli_pr["run_tests"] is True

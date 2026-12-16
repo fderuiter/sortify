@@ -5,12 +5,12 @@ import shutil
 import pytest
 from textual.widgets import Button, Checkbox, Label
 
-from app.config import AppSettings
-from app.core.db_conn import get_db_connection
-from app.core.db_worker import DBWorker
-from app.core.history import HistoryManager
-from app.core.store import open_store
-from app.ui.tui import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.db_conn import get_db_connection
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.history import HistoryManager
+from smart_autosorter.core.store import open_store
+from smart_autosorter.ui.tui import (
     AutoSorterTUI,
     HistoryModal,
     RollbackConfirmModal,
@@ -319,7 +319,9 @@ async def test_rollback_execution_error_modal_on_failure(tui_rollback_env, monke
     def mock_rollback_error(self, sid, selected_step_ids=None):
         raise PermissionError("Access denied when restoring files")
 
-    monkeypatch.setattr("app.core.history.HistoryManager.rollback", mock_rollback_error)
+    monkeypatch.setattr(
+        "smart_autosorter.core.history.HistoryManager.rollback", mock_rollback_error
+    )
 
     app = AutoSorterTUI(settings=settings)
     async with app.run_test() as pilot:
@@ -366,7 +368,9 @@ async def test_rollback_uses_the_app_store(tui_rollback_env, monkeypatch):
         )
         return real_rollback(self, sid, selected_step_ids=selected_step_ids)
 
-    monkeypatch.setattr("app.core.history.HistoryManager.rollback", spy_rollback)
+    monkeypatch.setattr(
+        "smart_autosorter.core.history.HistoryManager.rollback", spy_rollback
+    )
 
     app = AutoSorterTUI(settings=settings)
     async with app.run_test() as pilot:
@@ -392,7 +396,7 @@ def test_open_session_history_stops_its_db_worker(tmp_path):
     """Verify each rollback releases the DBWorker thread it starts (#742)."""
     import threading
 
-    from app.core.history import open_session_history
+    from smart_autosorter.core.history import open_session_history
 
     def worker_threads():
         return [
@@ -428,8 +432,12 @@ async def test_escape_does_not_close_history_modal_mid_rollback(
         release.wait(timeout=10)
         return 2
 
-    monkeypatch.setattr("app.core.history.HistoryManager.rollback", blocking_rollback)
-    monkeypatch.setattr("app.core.session_catalog.list_sessions", lambda: sessions)
+    monkeypatch.setattr(
+        "smart_autosorter.core.history.HistoryManager.rollback", blocking_rollback
+    )
+    monkeypatch.setattr(
+        "smart_autosorter.core.session_catalog.list_sessions", lambda: sessions
+    )
 
     app = AutoSorterTUI(settings=settings)
     async with app.run_test() as pilot:
@@ -473,7 +481,7 @@ async def test_rollback_confirm_modal_history_load_failure(monkeypatch, caplog):
 
     from textual.widgets import Button, Static
 
-    from app.ui.modals.session import RollbackConfirmModal
+    from smart_autosorter.ui.modals.session import RollbackConfirmModal
 
     home = os.environ.get("HOME", "/app")
 
@@ -481,7 +489,7 @@ async def test_rollback_confirm_modal_history_load_failure(monkeypatch, caplog):
         raise RuntimeError(f"database is locked: {home}/.secret/history.db")
 
     monkeypatch.setattr(
-        "app.core.history.open_session_history", mock_open_session_history
+        "smart_autosorter.core.history.open_session_history", mock_open_session_history
     )
 
     session_info = {
@@ -494,7 +502,8 @@ async def test_rollback_confirm_modal_history_load_failure(monkeypatch, caplog):
     settings = AppSettings()
     settings.AI_CONSENT_GRANTED = False
     monkeypatch.setattr(
-        "app.core.session_catalog.find_abandoned_sessions", lambda *a, **k: []
+        "smart_autosorter.core.session_catalog.find_abandoned_sessions",
+        lambda *a, **k: [],
     )
     app = AutoSorterTUI(settings=settings)
     async with app.run_test() as pilot:
@@ -542,7 +551,7 @@ async def test_rollback_confirm_modal_healthy_load():
     """Verify RollbackConfirmModal loads normally without error banner when history is available."""
     from textual.widgets import Button, Static
 
-    from app.ui.modals.session import RollbackConfirmModal
+    from smart_autosorter.ui.modals.session import RollbackConfirmModal
 
     session_info = {
         "session_id": "sess_healthy",
@@ -585,9 +594,12 @@ async def test_undo_last_sort_no_completed_session(tmp_path, monkeypatch):
     settings.AI_CONSENT_GRANTED = False
     monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app"))
     monkeypatch.setattr(
-        "app.core.session_catalog.find_abandoned_sessions", lambda *a, **k: []
+        "smart_autosorter.core.session_catalog.find_abandoned_sessions",
+        lambda *a, **k: [],
     )
-    monkeypatch.setattr("app.core.session_catalog.list_sessions", lambda: [])
+    monkeypatch.setattr(
+        "smart_autosorter.core.session_catalog.list_sessions", lambda: []
+    )
 
     app = AutoSorterTUI(settings=settings)
     async with app.run_test() as pilot:
@@ -677,7 +689,9 @@ async def test_undo_last_sort_rollback_failure(tui_rollback_env, monkeypatch):
     def mock_rollback_error(self, sid, **kwargs):
         raise PermissionError("Disk failure during undo restoration")
 
-    monkeypatch.setattr("app.core.history.HistoryManager.rollback", mock_rollback_error)
+    monkeypatch.setattr(
+        "smart_autosorter.core.history.HistoryManager.rollback", mock_rollback_error
+    )
 
     app = AutoSorterTUI(settings=settings)
     async with app.run_test() as pilot:
@@ -740,8 +754,8 @@ def test_legacy_import_skips_undo_snapshot_rows_without_bumping_schema_version(
     """Legacy import excludes undo_snapshot rows and child records while keeping STORE_MIGRATIONS at head version."""
     import sqlite3
 
-    from app.core.session_catalog import can_undo_session, list_sessions
-    from app.core.store import STORE_MIGRATIONS, open_store
+    from smart_autosorter.core.session_catalog import can_undo_session, list_sessions
+    from smart_autosorter.core.store import STORE_MIGRATIONS, open_store
 
     expected_head = STORE_MIGRATIONS[-1].version
 
@@ -808,8 +822,11 @@ async def test_history_modal_disables_undo_for_non_undoable_sessions_and_aligns_
     tui_rollback_env,
 ):
     """HistoryModal disables Undo Session for 0-move/abandoned/undo_snapshot sessions and preserves Rollback on recovery modals."""
-    from app.core.session_catalog import can_undo_session
-    from app.ui.modals.session import MultiSessionRecoveryModal, SessionRecoveryModal
+    from smart_autosorter.core.session_catalog import can_undo_session
+    from smart_autosorter.ui.modals.session import (
+        MultiSessionRecoveryModal,
+        SessionRecoveryModal,
+    )
 
     assert (
         can_undo_session(

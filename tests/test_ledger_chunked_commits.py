@@ -11,21 +11,21 @@ from typing import Any
 
 import pytest
 
-from app.cli.ledger_cli import handle_ledger_command
-from app.config import AppSettings
-from app.core import db_conn, resilient_file_ops
-from app.core import ledger as ledger_mod
-from app.core import mover as mover_mod
-from app.core.db import Database
-from app.core.extractor import build_corpus_generator
-from app.core.history import HistoryManager, open_session_history
-from app.core.ledger import KeyAuditLedger
-from app.core.moves import INTENT, VERIFIED
-from app.core.pipeline import SortPipeline, SortResult
-from app.core.services import acquire_services
-from app.core.session import AppSession
-from app.core.session_catalog import find_abandoned_sessions, list_sessions
-from app.core.store import Store, open_store
+from smart_autosorter.cli.ledger_cli import handle_ledger_command
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core import db_conn, resilient_file_ops
+from smart_autosorter.core import ledger as ledger_mod
+from smart_autosorter.core import mover as mover_mod
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.extractor import build_corpus_generator
+from smart_autosorter.core.history import HistoryManager, open_session_history
+from smart_autosorter.core.ledger import KeyAuditLedger
+from smart_autosorter.core.moves import INTENT, VERIFIED
+from smart_autosorter.core.pipeline import SortPipeline, SortResult
+from smart_autosorter.core.services import acquire_services
+from smart_autosorter.core.session import AppSession
+from smart_autosorter.core.session_catalog import find_abandoned_sessions, list_sessions
+from smart_autosorter.core.store import Store, open_store
 
 TOPICS = (
     ("invoice billing payment receipt tax ledger", "Finance"),
@@ -1067,7 +1067,7 @@ def test_drop_batch_coordinator_multi_root_chunked_commits_and_undo(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Multi-root DropBatchCoordinator (#1191) shares one MoveLedger session and undoes across roots via DBWorker batches."""
-    from app.core.pipeline import DropBatchCoordinator
+    from smart_autosorter.core.pipeline import DropBatchCoordinator
 
     app_dir = tmp_path / "app_data"
     app_dir.mkdir()

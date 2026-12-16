@@ -89,9 +89,9 @@ async def run(args) -> int:
     """Launch the TUI under Pilot and execute driver commands."""
     from textual.widgets import Tree
 
-    from app.config import AppSettings
-    from app.log_filter import LogScrubbingFilter
-    from app.ui.tui import AutoSorterTUI
+    from smart_autosorter.config import AppSettings
+    from smart_autosorter.log_filter import LogScrubbingFilter
+    from smart_autosorter.ui.tui import AutoSorterTUI
 
     settings = AppSettings()
     Path(settings.LOG_FILE).parent.mkdir(parents=True, exist_ok=True)

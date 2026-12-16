@@ -11,12 +11,12 @@ from typing import Any
 import pytest
 from textual.widgets import Checkbox, DataTable, Input, Label, Select
 
-from app.config import AppSettings, Settings
-from app.core.analyzer import IncrementalAnalyzer
-from app.core.db import Database
-from app.core.db_worker import DBWorker
-from app.core.metadata import MetadataPass
-from app.core.policy_engine import (
+from smart_autosorter.config import AppSettings, Settings
+from smart_autosorter.core.analyzer import IncrementalAnalyzer
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.metadata import MetadataPass
+from smart_autosorter.core.policy_engine import (
     MAX_CONDITION_CLAUSES,
     MAX_POLICY_REGEX_LENGTH,
     PolicyEngine,
@@ -27,7 +27,7 @@ from app.core.policy_engine import (
     validate_policy_conditions,
     validate_safe_regex,
 )
-from app.core.rule_importers import (
+from smart_autosorter.core.rule_importers import (
     DropItRuleImporter,
     HazelRuleImporter,
     ImportResult,
@@ -35,10 +35,14 @@ from app.core.rule_importers import (
     SortifyRuleImporter,
     TagSpacesRuleImporter,
 )
-from app.core.rule_templates import export_active_rules
-from app.ui.modals.drop_zone import DropZoneModal
-from app.ui.modals.rules import ActiveRuleManagerModal, RuleEditModal, _PolicyClauseRow
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.core.rule_templates import export_active_rules
+from smart_autosorter.ui.modals.drop_zone import DropZoneModal
+from smart_autosorter.ui.modals.rules import (
+    ActiveRuleManagerModal,
+    RuleEditModal,
+    _PolicyClauseRow,
+)
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 # ---------------------------------------------------------------------------
 # 1. Schema, Guardrails, and Regex / Tree Bounds
@@ -559,14 +563,14 @@ def test_metadata_pass_blocks_bypass_on_content_clause_and_analyzer_routes(tmp_p
         assert "draft_report.txt" in plan_dict["Generic"]["Reports"]
     finally:
         db_worker.stop()
-        from app.core.db_conn import clear_connection_cache
+        from smart_autosorter.core.db_conn import clear_connection_cache
 
         clear_connection_cache()
 
 
 def test_drop_zone_is_supported_file_evaluates_compound_policy(tmp_path):
     """Req 5: DropZoneModal._is_supported_file routes compound policy checks through PolicyEngine."""
-    from app.core.metadata import evaluate_static_file_routing
+    from smart_autosorter.core.metadata import evaluate_static_file_routing
 
     good_bin = tmp_path / "fw_prod_v2.custombin"
     good_bin.write_bytes(b"\x00\x01\x02")
@@ -1055,7 +1059,7 @@ async def test_ac5_tui_author_edit_toggle_export_and_cli_reimport(tmp_path):
         [
             sys.executable,
             "-m",
-            "app.main",
+            "smart_autosorter.main",
             "rules",
             "export",
             str(exported_json),
@@ -1075,7 +1079,7 @@ async def test_ac5_tui_author_edit_toggle_export_and_cli_reimport(tmp_path):
         [
             sys.executable,
             "-m",
-            "app.main",
+            "smart_autosorter.main",
             "rules",
             "import",
             str(exported_json),
@@ -1341,7 +1345,7 @@ async def test_rule_edit_modal_clause_limit_errors_and_compound_to_simple_cleanu
 
 def test_cached_conditions_mutation_safety_and_error_propagation(monkeypatch):
     """Verify condition caching prevents redundant validation, stays safe under in-place mutations, and propagates ValueError."""
-    import app.core.policy_engine as pe
+    import smart_autosorter.core.policy_engine as pe
 
     pe._validate_policy_conditions_from_json.cache_clear()
     call_count = 0
@@ -1450,7 +1454,7 @@ def test_lazy_doc_text_lowercasing_skips_filename_rules_and_shares_across_conten
         },
     ]
     doc_text_filename_only = _CountingStr("Large Mixed Case Document Body " * 200)
-    from app.core.policy_engine import PolicyEvaluationResult
+    from smart_autosorter.core.policy_engine import PolicyEvaluationResult
 
     res_fn = PolicyEngine.evaluate_policies(
         "inbox/q4_summary.pdf",

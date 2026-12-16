@@ -16,21 +16,25 @@ import pypdf
 import pytest
 from openpyxl.comments import Comment
 
-from app.config import AppSettings
-from app.core.daemon import ContinuousWatchdogDaemon, DaemonState, FileChangeEvent
-from app.core.db_conn import clear_connection_cache
-from app.core.metadata import MetadataPass
-from app.core.moves import VERIFIED
-from app.core.pipeline import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.daemon import (
+    ContinuousWatchdogDaemon,
+    DaemonState,
+    FileChangeEvent,
+)
+from smart_autosorter.core.db_conn import clear_connection_cache
+from smart_autosorter.core.metadata import MetadataPass
+from smart_autosorter.core.moves import VERIFIED
+from smart_autosorter.core.pipeline import (
     IllegalStateTransitionError,
     PipelineLifecycleState,
     SortPipeline,
 )
-from app.core.plan_format import format_plan_tree
-from app.core.quarantine_interceptor import QuarantineInterceptorService
-from app.core.rule_templates import apply_starter_templates
-from app.core.session import AppSession
-from app.core.store import open_store
+from smart_autosorter.core.plan_format import format_plan_tree
+from smart_autosorter.core.quarantine_interceptor import QuarantineInterceptorService
+from smart_autosorter.core.rule_templates import apply_starter_templates
+from smart_autosorter.core.session import AppSession
+from smart_autosorter.core.store import open_store
 
 
 def _make_docx(

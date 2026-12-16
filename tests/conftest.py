@@ -10,13 +10,13 @@ import keyring
 import pytest
 from keyring.backend import KeyringBackend
 
-from app.core.db_conn import _connection_cache, clear_connection_cache
+from smart_autosorter.core.db_conn import _connection_cache, clear_connection_cache
 
 if TYPE_CHECKING:
-    from app.core.cache import CacheManager
-    from app.core.db import Database
-    from app.core.db_worker import DBWorker
-    from app.core.history import HistoryManager
+    from smart_autosorter.core.cache import CacheManager
+    from smart_autosorter.core.db import Database
+    from smart_autosorter.core.db_worker import DBWorker
+    from smart_autosorter.core.history import HistoryManager
 
 os.environ.setdefault("PYTHON_KEYRING_BACKEND", "keyring.backends.fail.Keyring")
 
@@ -74,7 +74,7 @@ def sync_db_worker(request):
 
     Mark a test ``real_db_worker`` to run it against the real asynchronous write queue.
     """
-    from app.core.db_worker import DBWorker
+    from smart_autosorter.core.db_worker import DBWorker
 
     if request.node.get_closest_marker("real_db_worker"):
         yield
@@ -94,8 +94,8 @@ def sync_db_worker(request):
 @pytest.fixture
 def session_db(tmp_path: Path) -> Iterator["Database"]:
     """A real Database on a unified Store, so quarantine staging hits real tables."""
-    from app.core.db_worker import DBWorker
-    from app.core.store import open_store
+    from smart_autosorter.core.db_worker import DBWorker
+    from smart_autosorter.core.store import open_store
 
     worker = DBWorker()
 
@@ -119,7 +119,7 @@ def inline_clustering(request, monkeypatch):
     """
     if request.node.get_closest_marker("subprocess_clustering"):
         return
-    from app.core.analyzer_strategies import RecursiveKMeansStrategy
+    from smart_autosorter.core.analyzer_strategies import RecursiveKMeansStrategy
 
     monkeypatch.setattr(RecursiveKMeansStrategy, "run_in_subprocess", False)
 
@@ -132,17 +132,19 @@ def suppress_abandoned_sessions(request, monkeypatch):
     """
     if request.node.get_closest_marker("real_abandoned_sessions"):
         return
-    import app.core.session_catalog
+    import smart_autosorter.core.session_catalog
 
     monkeypatch.setattr(
-        app.core.session_catalog, "find_abandoned_sessions", lambda *a, **k: []
+        smart_autosorter.core.session_catalog,
+        "find_abandoned_sessions",
+        lambda *a, **k: [],
     )
 
 
 def _reset_test_registries() -> None:
     """Reset PluginRegistry and SharedModelRegistry singletons for isolated tests."""
-    from app.core.plugin_registry import PluginRegistry
-    from app.core.shared_registry import SharedModelRegistry
+    from smart_autosorter.core.plugin_registry import PluginRegistry
+    from smart_autosorter.core.shared_registry import SharedModelRegistry
 
     PluginRegistry.reset_instance()
     reg = getattr(SharedModelRegistry, "_instance", None)
@@ -158,7 +160,7 @@ def _reset_test_registries() -> None:
 @pytest.fixture
 def isolated_app_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Path]:
     """Isolate AUTOSORTER_APP_DIR, keyring, config cache, and registries per test."""
-    import app.config
+    import smart_autosorter.config
 
     _reset_test_registries()
     reset_app_settings_observers()
@@ -171,14 +173,14 @@ def isolated_app_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterato
             return Path(env_dir).resolve()
         return tmp_path
 
-    monkeypatch.setattr(app.config, "get_app_dir", _get_isolated_app_dir)
+    monkeypatch.setattr(smart_autosorter.config, "get_app_dir", _get_isolated_app_dir)
 
     for key in list(os.environ.keys()):
         if key.startswith("AUTOSORTER_") and key != "AUTOSORTER_APP_DIR":
             monkeypatch.delenv(key, raising=False)
 
-    if hasattr(app.config, "settings"):
-        monkeypatch.delattr(app.config, "settings", raising=False)
+    if hasattr(smart_autosorter.config, "settings"):
+        monkeypatch.delattr(smart_autosorter.config, "settings", raising=False)
 
     yield tmp_path
 
@@ -190,10 +192,10 @@ def isolated_tui_env(isolated_app_dir: Path, monkeypatch: pytest.MonkeyPatch) ->
     """Isolate full TUI state: app dir, synchronous settings save, deterministic terminal colors, and steady cursor."""
     from textual.widgets import Input
 
-    import app.config
+    import smart_autosorter.config
 
     monkeypatch.setattr(
-        app.config.AppSettings, "_trigger_save", lambda self: self._save()
+        smart_autosorter.config.AppSettings, "_trigger_save", lambda self: self._save()
     )
     monkeypatch.setenv("FORCE_COLOR", "1")
     monkeypatch.setenv("COLORTERM", "truecolor")
@@ -206,7 +208,7 @@ def isolated_tui_env(isolated_app_dir: Path, monkeypatch: pytest.MonkeyPatch) ->
 @pytest.fixture(autouse=True)
 def embedding_test_defaults(monkeypatch):
     """Keep test processes/threads at normal priority and skip model checks on stand-in models."""
-    from app.core import daemon, semantic_embeddings
+    from smart_autosorter.core import daemon, semantic_embeddings
 
     monkeypatch.setattr(daemon, "LOWER_PROCESS_PRIORITY", False)
     monkeypatch.setattr(semantic_embeddings, "LOWER_THREAD_PRIORITY", False)
@@ -220,7 +222,7 @@ def cleanup_db_connections():
     """Ensure embedding workers are stopped after each test before registry teardown closes connections."""
     yield
     try:
-        from app.core.semantic_embeddings import SemanticEmbeddingManager
+        from smart_autosorter.core.semantic_embeddings import SemanticEmbeddingManager
 
         SemanticEmbeddingManager.stop_all()
     except Exception:
@@ -234,7 +236,7 @@ def reset_app_settings_observers() -> None:
     """Reset class-level AppSettings observers while preserving core AI consent cleanup."""
     global _CACHED_APP_SETTINGS_REFS
     if _CACHED_APP_SETTINGS_REFS is None:
-        from app.config import AppSettings, _on_ai_consent_changed_core
+        from smart_autosorter.config import AppSettings, _on_ai_consent_changed_core
 
         _CACHED_APP_SETTINGS_REFS = (AppSettings, _on_ai_consent_changed_core)
     settings_cls, consent_cb = _CACHED_APP_SETTINGS_REFS
@@ -249,10 +251,13 @@ def reset_shared_registry():
     """Reset singletons (SharedModelRegistry, SharedWorkerPool, DownloadManager) and AppSettings observers before and after each test to prevent test pollution."""
     import shutil
 
-    from app.config import AppSettings, get_app_dir
-    from app.core.downloader import _VERIFICATION_CACHE, DownloadManager
-    from app.core.network_guard import _thread_local
-    from app.core.shared_registry import SharedModelRegistry, SharedWorkerPool
+    from smart_autosorter.config import AppSettings, get_app_dir
+    from smart_autosorter.core.downloader import _VERIFICATION_CACHE, DownloadManager
+    from smart_autosorter.core.network_guard import _thread_local
+    from smart_autosorter.core.shared_registry import (
+        SharedModelRegistry,
+        SharedWorkerPool,
+    )
 
     def _cleanup_test_app_dir(*, clear_cache: bool = True):
         AppSettings._cancel_all_file_timers()
@@ -266,14 +271,16 @@ def reset_shared_registry():
                 pass
         _VERIFICATION_CACHE.clear()
         try:
-            from app.core.semantic_embeddings import SemanticEmbeddingManager
+            from smart_autosorter.core.semantic_embeddings import (
+                SemanticEmbeddingManager,
+            )
 
             SemanticEmbeddingManager.stop_all()
         except Exception:
             pass
         # Some older UI tests do not close their AppSession. Drain managed
         # services before deleting their stores, just as other singletons reset.
-        from app.core import services
+        from smart_autosorter.core import services
 
         had_services = bool(services._services)
         for graph in list(services._services.values()):
@@ -306,7 +313,7 @@ def reset_shared_registry():
     def _cleanup_root_log_filters() -> None:
         import logging
 
-        from app.log_filter import LogScrubbingFilter
+        from smart_autosorter.log_filter import LogScrubbingFilter
 
         root_logger = logging.getLogger()
         for flt in list(root_logger.filters):
@@ -318,44 +325,44 @@ def reset_shared_registry():
                     handler.removeFilter(flt)
 
     def _reset_cli_parser_state() -> None:
-        main_mod = sys.modules.get("app.main")
+        main_mod = sys.modules.get("smart_autosorter.main")
         if main_mod is not None:
             parser_cls = getattr(main_mod, "SortifyArgumentParser", None)
             if parser_cls is not None:
                 parser_cls._active_cli_args = None
 
     def _reset_optional_registries() -> None:
-        strategies_mod = sys.modules.get("app.core.analyzer_strategies")
+        strategies_mod = sys.modules.get("smart_autosorter.core.analyzer_strategies")
         if strategies_mod is not None:
             registry = getattr(strategies_mod, "clustering_registry", None)
             if registry is not None:
                 registry.reset()
 
-        plugin_mod = sys.modules.get("app.core.plugin_registry")
+        plugin_mod = sys.modules.get("smart_autosorter.core.plugin_registry")
         if plugin_mod is not None:
             plugin_cls = getattr(plugin_mod, "PluginRegistry", None)
             if plugin_cls is not None:
                 plugin_cls.reset_instance()
 
-        notif_mod = sys.modules.get("app.ui.notifications")
+        notif_mod = sys.modules.get("smart_autosorter.ui.notifications")
         if notif_mod is not None:
             notif_cls = getattr(notif_mod, "NotificationManager", None)
             if notif_cls is not None:
                 notif_cls.reset_instance()
 
-        advisory_mod = sys.modules.get("app.core.security_advisory")
+        advisory_mod = sys.modules.get("smart_autosorter.core.security_advisory")
         if advisory_mod is not None:
             advisory_cls = getattr(advisory_mod, "SecurityAdvisoryClient", None)
             if advisory_cls is not None:
                 advisory_cls.reset_instance()
 
-        worker_pool_mod = sys.modules.get("app.core.worker_pool")
+        worker_pool_mod = sys.modules.get("smart_autosorter.core.worker_pool")
         if worker_pool_mod is not None:
             guard_cls = getattr(worker_pool_mod, "AudioConcurrencyGuard", None)
             if guard_cls is not None:
                 guard_cls.reset_instance()
 
-        link_mod = sys.modules.get("app.core.link_manager")
+        link_mod = sys.modules.get("smart_autosorter.core.link_manager")
         if link_mod is not None:
             link_cls = getattr(link_mod, "LinkManager", None)
             if link_cls is not None:
@@ -407,7 +414,7 @@ def block_live_external_downloads(monkeypatch):
     """Prevent unmocked DownloadManager calls in unit tests from downloading remote model weights."""
     import urllib.request
 
-    from app.core.downloader import DownloadError, DownloadManager
+    from smart_autosorter.core.downloader import DownloadError, DownloadManager
 
     orig_get_opener = DownloadManager.get_opener
 
@@ -426,7 +433,7 @@ def block_live_external_downloads(monkeypatch):
 
 @pytest.fixture(scope="session", autouse=True)
 def isolate_test_environment(monkeypatch_session):
-    from app.core.resilient_file_ops import resilient_rmtree
+    from smart_autosorter.core.resilient_file_ops import resilient_rmtree
 
     temp_dir = tempfile.mkdtemp(prefix="test_autosorter_appdir_")
     monkeypatch_session.setenv("AUTOSORTER_APP_DIR", temp_dir)
@@ -437,9 +444,11 @@ def isolate_test_environment(monkeypatch_session):
             return Path(app_dir).resolve()
         return Path(temp_dir).resolve()
 
-    import app.config
+    import smart_autosorter.config
 
-    monkeypatch_session.setattr(app.config, "get_app_dir", mock_get_app_dir)
+    monkeypatch_session.setattr(
+        smart_autosorter.config, "get_app_dir", mock_get_app_dir
+    )
 
     yield
 
@@ -469,8 +478,8 @@ def test_history_env(
     """Consolidated test environment helper for history, database, and cache sharing one Store."""
     import os
 
-    from app.core.db_worker import DBWorker
-    from app.core.store import open_store
+    from smart_autosorter.core.db_worker import DBWorker
+    from smart_autosorter.core.store import open_store
 
     base_dir = str(tmp_path / "test_base")
     os.makedirs(base_dir, exist_ok=True)
@@ -500,7 +509,7 @@ def socket_mock(monkeypatch):
     """
     from unittest.mock import MagicMock
 
-    from app.core import network_guard
+    from smart_autosorter.core import network_guard
 
     network_guard.install()
     mock_connect = MagicMock()
@@ -584,7 +593,7 @@ def pytest_collection_modifyitems(
 def _scrub_failure_text(text: str) -> str:
     """Scrub secret patterns from failure tracebacks before persisting or logging."""
     try:
-        from app.core.text_utils import sanitize_secret_patterns
+        from smart_autosorter.core.text_utils import sanitize_secret_patterns
 
         return sanitize_secret_patterns(text, replacement="[REDACTED]")
     except Exception:

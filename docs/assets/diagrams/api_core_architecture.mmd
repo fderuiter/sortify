@@ -1,21 +1,21 @@
 flowchart TD
-    A["app.main"]
-    B["app.core.session"]
-    C["app.core.extractor"]
-    D["app.core.analyzer"]
-    E["app.core.verifier"]
-    F["app.core.sanitizer"]
-    G["app.core.analyzer_strategies"]
+    A["smart_autosorter.main"]
+    B["smart_autosorter.core.session"]
+    C["smart_autosorter.core.extractor"]
+    D["smart_autosorter.core.analyzer"]
+    E["smart_autosorter.core.verifier"]
+    F["smart_autosorter.core.sanitizer"]
+    G["smart_autosorter.core.analyzer_strategies"]
     A --> B
     B --> C
     B --> D
     B --> E
     C --> F
     D --> G
-    click A "docs/api_reference.md#appmain" "CLI Entrypoint Module"
-    click B "docs/api_reference.md#appcoresession" "Session Management Module"
-    click C "docs/api_reference.md#appcoreextractor" "Multi-format Text Extractor Module"
-    click D "docs/api_reference.md#appcoreanalyzer" "Document Analyzer Module"
-    click E "docs/api_reference.md#appcoreverifier" "Virtual Sorting Verifier Module"
-    click F "docs/api_reference.md#appcoresanitizer" "Path & Input Sanitizer Module"
-    click G "docs/api_reference.md#appcoreanalyzer_strategies" "Analysis Strategy Implementations"
+    click A "docs/api_reference.md#smart_autosortermain" "CLI Entrypoint Module"
+    click B "docs/api_reference.md#smart_autosortercoresession" "Session Management Module"
+    click C "docs/api_reference.md#smart_autosortercoreextractor" "Multi-format Text Extractor Module"
+    click D "docs/api_reference.md#smart_autosortercoreanalyzer" "Document Analyzer Module"
+    click E "docs/api_reference.md#smart_autosortercoreverifier" "Virtual Sorting Verifier Module"
+    click F "docs/api_reference.md#smart_autosortercoresanitizer" "Path & Input Sanitizer Module"
+    click G "docs/api_reference.md#smart_autosortercoreanalyzer_strategies" "Analysis Strategy Implementations"

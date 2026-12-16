@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 
 from PIL import Image
 
-from app.core.extractor_strategies import (
+from smart_autosorter.core.extractor_strategies import (
     ImageExtractor,
     PdfExtractor,
     _emit_progress,
@@ -53,7 +53,9 @@ def test_extract_text_from_image_emits_stages(tmp_path):
     def progress_cb(pct, stage=None):
         progress_calls.append((pct, stage))
 
-    with patch("app.core.extractor_strategies.get_ocr_reader") as mock_get_ocr:
+    with patch(
+        "smart_autosorter.core.extractor_strategies.get_ocr_reader"
+    ) as mock_get_ocr:
         mock_reader = MagicMock()
         mock_reader.readtext.return_value = [([], "Sample Text", 0.9)]
         mock_get_ocr.return_value = mock_reader
@@ -83,7 +85,7 @@ def test_extract_text_from_image_florence2_stages(tmp_path):
     mock_proc.process_image.return_value = {"sanitized_text": "Florence Text"}
 
     with patch(
-        "app.core.shared_registry.SharedModelRegistry.get_instance"
+        "smart_autosorter.core.shared_registry.SharedModelRegistry.get_instance"
     ) as mock_registry_get:
         mock_registry_get.return_value.get_florence_processor.return_value = mock_proc
 
@@ -111,7 +113,7 @@ def test_image_extractor_passes_progress_callback(tmp_path):
     extractor = ImageExtractor()
 
     with patch(
-        "app.core.extractor_strategies.extract_text_from_image"
+        "smart_autosorter.core.extractor_strategies.extract_text_from_image"
     ) as mock_extract_img:
         mock_extract_img.return_value = "Image Text"
 
@@ -146,7 +148,7 @@ def test_pdf_extractor_ocr_fallback_stages(tmp_path):
     pdf_extractor = PdfExtractor()
 
     with patch(
-        "app.core.extractor_strategies.extract_text_from_image"
+        "smart_autosorter.core.extractor_strategies.extract_text_from_image"
     ) as mock_extract_img:
         mock_extract_img.return_value = "Extracted Fallback OCR Text"
 

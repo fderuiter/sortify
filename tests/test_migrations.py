@@ -5,8 +5,8 @@ from contextlib import closing
 
 import pytest
 
-from app.core.db import MAIN_DB_MIGRATIONS
-from app.core.migrations import (
+from smart_autosorter.core.db import MAIN_DB_MIGRATIONS
+from smart_autosorter.core.migrations import (
     Migration,
     StoreTooNewError,
     migrate,
@@ -115,7 +115,7 @@ def test_main_baseline_upgrades_legacy_v6_database(conn):
 
 
 def test_history_baseline_completes_old_snapshot_tables(conn):
-    from app.core.history import HISTORY_DB_MIGRATIONS
+    from smart_autosorter.core.history import HISTORY_DB_MIGRATIONS
 
     # A history.db from before link metadata and hashes were recorded.
     conn.execute(
@@ -146,8 +146,8 @@ def test_history_baseline_completes_old_snapshot_tables(conn):
 @pytest.mark.parametrize(
     "module, attr, table",
     [
-        ("app.core.cache", "CACHE_DB_MIGRATIONS", "directory_cache"),
-        ("app.core.ledger", "LEDGER_DB_MIGRATIONS", "key_audit_ledger"),
+        ("smart_autosorter.core.cache", "CACHE_DB_MIGRATIONS", "directory_cache"),
+        ("smart_autosorter.core.ledger", "LEDGER_DB_MIGRATIONS", "key_audit_ledger"),
     ],
 )
 def test_sidecar_baselines_create_their_tables(conn, module, attr, table):
@@ -210,8 +210,8 @@ def test_quarantine_query_indexes_migration_upgrades_and_backfills(tmp_path):
     """Upgrading MAIN_DB, STORE, and HISTORY_DB adds normalized columns, backfills rows, and creates indexes."""
     import json
 
-    from app.core.history import HISTORY_DB_MIGRATIONS
-    from app.core.store import STORE_MIGRATIONS
+    from smart_autosorter.core.history import HISTORY_DB_MIGRATIONS
+    from smart_autosorter.core.store import STORE_MIGRATIONS
 
     # 1. MAIN_DB_MIGRATIONS v9 -> v10
     with closing(sqlite3.connect(tmp_path / "main.db")) as main_conn:
@@ -362,10 +362,13 @@ def test_quarantine_query_indexes_migration_upgrades_and_backfills(tmp_path):
 
 def test_moves_pending_state_index_migrations_and_auto_init(tmp_path):
     """Upgrading v9 store or v6 history DB and fresh MoveLedger init create idx_moves_pending_state."""
-    from app.core.db_conn import get_db_connection
-    from app.core.history import HISTORY_DB_MIGRATIONS
-    from app.core.moves import MoveLedger, _migrate_moves_pending_state_index
-    from app.core.store import STORE_MIGRATIONS
+    from smart_autosorter.core.db_conn import get_db_connection
+    from smart_autosorter.core.history import HISTORY_DB_MIGRATIONS
+    from smart_autosorter.core.moves import (
+        MoveLedger,
+        _migrate_moves_pending_state_index,
+    )
+    from smart_autosorter.core.store import STORE_MIGRATIONS
 
     # 1. STORE_MIGRATIONS v9 -> v10
     with closing(sqlite3.connect(tmp_path / "store_v9.db")) as store_conn:

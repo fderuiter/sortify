@@ -4,8 +4,8 @@ from unittest.mock import patch
 
 import pytest
 
-from app.config import AppSettings
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.config import AppSettings
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 pytestmark = [
     pytest.mark.xdist_group(name="tui_tree_filters"),

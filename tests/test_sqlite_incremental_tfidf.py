@@ -13,12 +13,12 @@ import numpy as np
 import pytest
 from sklearn.feature_extraction.text import ENGLISH_STOP_WORDS, TfidfVectorizer
 
-from app.core.analyzer import IncrementalAnalyzer
-from app.core.analyzer_strategies import GenerativeNamingStrategy
-from app.core.db import _ENGLISH_STOP_WORDS, Database
-from app.core.db_conn import clear_connection_cache, get_db_connection
-from app.core.db_worker import DBWorker
-from app.core.text_utils import sanitize_text
+from smart_autosorter.core.analyzer import IncrementalAnalyzer
+from smart_autosorter.core.analyzer_strategies import GenerativeNamingStrategy
+from smart_autosorter.core.db import _ENGLISH_STOP_WORDS, Database
+from smart_autosorter.core.db_conn import clear_connection_cache, get_db_connection
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.text_utils import sanitize_text
 
 
 @contextmanager
@@ -537,7 +537,9 @@ def test_compute_term_frequencies_matches_tfidf_vectorizer_parity(
             assert db.compute_term_frequencies("") == {}
             assert db.compute_term_frequencies("   \t\n  ") == {}
 
-            monkeypatch.setattr("app.core.text_utils.sanitize_text", lambda _text: "")
+            monkeypatch.setattr(
+                "smart_autosorter.core.text_utils.sanitize_text", lambda _text: ""
+            )
             assert db.compute_term_frequencies("redacted secret payload") == {}
 
 
@@ -562,12 +564,12 @@ def test_compute_term_frequencies_and_sort_pipeline_execute_avoid_sklearn_and_sc
         import sys
         from pathlib import Path
 
-        from app.config import AppSettings
-        from app.core.db import Database
-        from app.core.db_conn import clear_connection_cache
-        from app.core.db_worker import DBWorker
-        from app.core.pipeline import SortPipeline
-        from app.core.session import AppSession
+        from smart_autosorter.config import AppSettings
+        from smart_autosorter.core.db import Database
+        from smart_autosorter.core.db_conn import clear_connection_cache
+        from smart_autosorter.core.db_worker import DBWorker
+        from smart_autosorter.core.pipeline import SortPipeline
+        from smart_autosorter.core.session import AppSession
 
 
         def assert_no_ml_imports(stage: str) -> None:

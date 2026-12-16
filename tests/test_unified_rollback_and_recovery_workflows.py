@@ -13,27 +13,27 @@ import pytest
 from textual.widgets import Button, Checkbox, DataTable, Label, Select, TabbedContent
 from textual.worker import WorkerCancelled
 
-from app.cli.undo_cli import execute_undo_command
-from app.config import AppSettings
-from app.core.db_conn import get_db_connection
-from app.core.move_retry import execute_journaled_retry
-from app.core.mover import execute_moves
-from app.core.pipeline import SortPipeline
-from app.core.services import acquire_services
-from app.core.session import AppSession
-from app.core.session_catalog import (
+from smart_autosorter.cli.undo_cli import execute_undo_command
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.db_conn import get_db_connection
+from smart_autosorter.core.move_retry import execute_journaled_retry
+from smart_autosorter.core.mover import execute_moves
+from smart_autosorter.core.pipeline import SortPipeline
+from smart_autosorter.core.services import acquire_services
+from smart_autosorter.core.session import AppSession
+from smart_autosorter.core.session_catalog import (
     find_abandoned_sessions,
     list_sessions,
 )
-from app.core.store import open_store
-from app.ui.modals.reports import AuditReportModal
-from app.ui.modals.session import (
+from smart_autosorter.core.store import open_store
+from smart_autosorter.ui.modals.reports import AuditReportModal
+from smart_autosorter.ui.modals.session import (
     HistoryModal,
     MultiSessionRecoveryModal,
     RollbackConfirmModal,
     SessionRecoveryModal,
 )
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 
 def _sha256(data: bytes) -> str:
@@ -396,7 +396,7 @@ async def test_startup_recovery_distinguishes_interrupted_sort_resume_from_incom
     class _SimulatedHardCrash(BaseException):
         """Simulate abrupt process crash after chunk 1 completes."""
 
-    from app.core import resilient_file_ops
+    from smart_autosorter.core import resilient_file_ops
 
     real_move = resilient_file_ops.resilient_move
     call_counter = {"n": 0}
@@ -410,7 +410,7 @@ async def test_startup_recovery_distinguishes_interrupted_sort_resume_from_incom
     with acquire_services(store) as services:
         with (
             patch(
-                "app.core.resilient_file_ops.resilient_move",
+                "smart_autosorter.core.resilient_file_ops.resilient_move",
                 side_effect=_crash_on_second,
             ),
             pytest.raises(_SimulatedHardCrash),

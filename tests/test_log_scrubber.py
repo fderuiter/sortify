@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from app.log_filter import LogScrubbingFilter
+from smart_autosorter.log_filter import LogScrubbingFilter
 
 
 @pytest.fixture
@@ -85,7 +85,7 @@ def test_filter_encrypted_credentials(memory_log):
 
 
 def test_scrub_diagnostic_text_user_home_paths():
-    from app.log_filter import scrub_diagnostic_text
+    from smart_autosorter.log_filter import scrub_diagnostic_text
 
     home = str(Path.home())
     text = f"Error occurred at {home}/config/app.json and {home.replace('/', '\\')}\\data\\db.sqlite"
@@ -96,7 +96,7 @@ def test_scrub_diagnostic_text_user_home_paths():
 
 
 def test_scrub_diagnostic_text_sensitive_credentials():
-    from app.log_filter import scrub_diagnostic_text
+    from smart_autosorter.log_filter import scrub_diagnostic_text
 
     raw_text = "Connect error: proxy=enc:U2VjcmV0VG9rZW4xMjM= password=super_secret Bearer eyJhbGciOiJIUzI1NiI="
     scrubbed = scrub_diagnostic_text(raw_text)
@@ -108,7 +108,7 @@ def test_scrub_diagnostic_text_sensitive_credentials():
 
 
 def test_write_smoke_test_error_scrubs_diagnostic_file(tmp_path, monkeypatch):
-    from app.main import write_smoke_test_error
+    from smart_autosorter.main import write_smoke_test_error
 
     home = str(Path.home())
     diag_file = tmp_path / "smoke_test_error.txt"
@@ -132,7 +132,7 @@ def test_write_smoke_test_error_scrubs_diagnostic_file(tmp_path, monkeypatch):
 
 
 def test_write_smoke_test_error_fallback_scrubs_diagnostic_file(tmp_path, monkeypatch):
-    from app.main import write_smoke_test_error
+    from smart_autosorter.main import write_smoke_test_error
 
     home = Path.home()
     fallback_dir = tmp_path / "fallback_config"
@@ -148,7 +148,7 @@ def test_write_smoke_test_error_fallback_scrubs_diagnostic_file(tmp_path, monkey
         return original_open(file, mode, *args, **kwargs)
 
     monkeypatch.setattr("builtins.open", restricted_open)
-    monkeypatch.setattr("app.config.get_app_dir", lambda: fallback_dir)
+    monkeypatch.setattr("smart_autosorter.config.get_app_dir", lambda: fallback_dir)
 
     err_msg = f"Failed with {home}/user_data and enc:SecretFallbackKey123"
     write_smoke_test_error(err_msg, include_traceback=False)
@@ -165,7 +165,7 @@ def test_write_smoke_test_error_fallback_scrubs_diagnostic_file(tmp_path, monkey
 def test_write_smoke_test_error_sys_temp_fallback_scrubs_diagnostic_file(
     tmp_path, monkeypatch
 ):
-    from app.main import write_smoke_test_error
+    from smart_autosorter.main import write_smoke_test_error
 
     home = Path.home()
 
@@ -194,7 +194,7 @@ def test_write_smoke_test_error_sys_temp_fallback_scrubs_diagnostic_file(
 
 
 def test_scrub_user_home_paths_win32_short_paths(monkeypatch):
-    from app.core.path_utils import scrub_user_home_paths
+    from smart_autosorter.core.path_utils import scrub_user_home_paths
 
     monkeypatch.setenv("USERPROFILE", r"C:\USERS\RUNNER~1")
     raw_text = r"Error at C:\USERS\RUNNER~1\AppData\Local\Temp\file.log"
@@ -203,7 +203,7 @@ def test_scrub_user_home_paths_win32_short_paths(monkeypatch):
 
 
 def test_scrub_user_home_paths_env_var_aliases(monkeypatch):
-    from app.core.path_utils import scrub_user_home_paths
+    from smart_autosorter.core.path_utils import scrub_user_home_paths
 
     monkeypatch.setenv("HOMEDRIVE", "D:")
     monkeypatch.setenv("HOMEPATH", r"\Users\CustomUser")
@@ -220,7 +220,7 @@ def test_scrub_user_home_paths_env_var_aliases(monkeypatch):
 
 
 def test_scrub_user_home_paths_edge_cases():
-    from app.core.path_utils import scrub_user_home_paths
+    from smart_autosorter.core.path_utils import scrub_user_home_paths
 
     assert scrub_user_home_paths(None) is None
     assert scrub_user_home_paths("") == ""
@@ -231,9 +231,9 @@ def test_scrub_user_home_paths_edge_cases():
 
 
 def test_scrubbing_parity_between_logging_and_prompt(monkeypatch):
-    from app.core.analyzer_strategies import _scrub_user_home_paths
-    from app.core.path_utils import scrub_user_home_paths
-    from app.log_filter import scrub_diagnostic_text
+    from smart_autosorter.core.analyzer_strategies import _scrub_user_home_paths
+    from smart_autosorter.core.path_utils import scrub_user_home_paths
+    from smart_autosorter.log_filter import scrub_diagnostic_text
 
     monkeypatch.setenv("USERPROFILE", r"C:\Users\TestUser")
     monkeypatch.setenv("HOME", r"/home/testuser")
@@ -265,7 +265,10 @@ def test_scrubbing_parity_between_logging_and_prompt(monkeypatch):
 
 
 def test_scrub_user_home_paths_caching():
-    from app.core.path_utils import _get_compiled_home_patterns, scrub_user_home_paths
+    from smart_autosorter.core.path_utils import (
+        _get_compiled_home_patterns,
+        scrub_user_home_paths,
+    )
 
     _get_compiled_home_patterns.cache_clear()
     info_start = _get_compiled_home_patterns.cache_info()
@@ -290,7 +293,7 @@ def test_cli_main_does_not_leak_log_scrubbing_filters_onto_root_logger(
     from types import SimpleNamespace
     from unittest.mock import patch
 
-    from app.main import (
+    from smart_autosorter.main import (
         _close_tracked_log_handlers,
         _configure_settings_and_logging,
         main,

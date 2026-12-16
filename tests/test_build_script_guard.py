@@ -440,7 +440,7 @@ def test_spec_pyinstaller_v6_api_contract(tmp_path, lite_build, cpu_build):
     assert not ({"zipfiles", "zipped_data"} & attributes)
     assert "a.zipfiles" not in spec_content
 
-    pure_entries = [("app.main", "/src/app/main.py", "PYMODULE")]
+    pure_entries = [("smart_autosorter.main", "/src/app/main.py", "PYMODULE")]
     scripts_entries = [("main", "/src/app/main.py", "PYSOURCE")]
     raw_binaries = [("pkg\\bin\\helper.so", "/src/pkg/bin/helper.so", "BINARY")]
     raw_datas = [("pkg\\data\\config.json", "/src/pkg/data/config.json", "DATA")]
@@ -775,9 +775,9 @@ def test_package_sidecar_models_hydrates_without_unverified_files(
     """Verify archives produced by package_sidecar_models hydrate cleanly without extracting requirements.txt."""
     import hashlib
 
-    from app.core.offline_loader import OfflineModelLoader
-    from app.core.shared_registry import SharedModelRegistry
     from scripts.build import PINNED_HASHES, package_sidecar_models
+    from smart_autosorter.core.offline_loader import OfflineModelLoader
+    from smart_autosorter.core.shared_registry import SharedModelRegistry
 
     bundle = tmp_path / "offline_bundle"
     model_dir = bundle / "model"
@@ -1192,7 +1192,9 @@ def test_download_and_prepare_weights_pinned_hashes_success(tmp_path, monkeypatc
             download_and_prepare_weights()
 
             mock_package.assert_called_once()
-            hashes_registry_path = tmp_path / "app" / "core" / "hashes_registry.py"
+            hashes_registry_path = (
+                tmp_path / "smart_autosorter" / "core" / "hashes_registry.py"
+            )
             assert hashes_registry_path.exists()
             content = hashes_registry_path.read_text(encoding="utf-8")
             assert "HASHES =" in content

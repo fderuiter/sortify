@@ -80,7 +80,7 @@ def test_validate_security_policy_detects_invalid_fallback_policy(tmp_path):
         "# Security Policy\n\n"
         "## Telemetry and Network Access\n\n"
         "- **Model security advisories.** Before a downloaded or side-loaded model is loaded, "
-        "`app/core/security_advisory.py` queries `https://security.huggingface.co/api/advisories` with "
+        "`smart_autosorter/core/security_advisory.py` queries `https://security.huggingface.co/api/advisories` with "
         "the model's repository id and the SHA-256 hash of the model file. This is on by default. "
         "Point `SECURITY_ADVISORY_ENDPOINT` at a mirror to change where it goes, and "
         "`SECURITY_ADVISORY_FALLBACK_POLICY` (`strict` or `permissive`) decides what happens when the endpoint "
@@ -105,9 +105,9 @@ def test_update_security_md_fails_on_policy_drift(tmp_path, monkeypatch):
     """Verify update_security_md raises ValueError when SECURITY.md contains invalid fallback policy prose."""
     import json
 
-    (tmp_path / "app").mkdir()
+    (tmp_path / "smart_autosorter").mkdir()
     (tmp_path / "network_rules.json").write_text(
-        json.dumps({"targets": ["app"], "rules": []})
+        json.dumps({"targets": ["smart_autosorter"], "rules": []})
     )
     bad_sec = tmp_path / "SECURITY.md"
     bad_sec.write_text(
@@ -153,7 +153,7 @@ def test_audit_privacy_policy_detects_missing_fail_closed_or_runtime_drift(
     tmp_path, monkeypatch
 ):
     """Verify PRIVACY.md audit catches missing fail-closed prose or db_conn flag drift."""
-    import app.core.db_conn
+    import smart_autosorter.core.db_conn
 
     baseline = Path("PRIVACY.md").read_text(encoding="utf-8")
     no_error_claim = baseline.replace(
@@ -165,7 +165,9 @@ def test_audit_privacy_policy_detects_missing_fail_closed_or_runtime_drift(
     errors = audit_privacy_policy(doc_path=str(bad_privacy))
     assert any("fails closed and raises an error" in e for e in errors)
 
-    monkeypatch.setattr(app.core.db_conn, "_disable_pytest_win_fallback", False)
+    monkeypatch.setattr(
+        smart_autosorter.core.db_conn, "_disable_pytest_win_fallback", False
+    )
     runtime_drift_errors = audit_privacy_policy(content=baseline, doc_path="PRIVACY.md")
     assert any("_disable_pytest_win_fallback" in e for e in runtime_drift_errors)
 
@@ -199,7 +201,8 @@ def test_audit_adr_0001_detects_stale_socket_sandbox_citation(tmp_path):
     adr_path = Path("docs/adr/0001-local-first-no-cloud-processing.md")
     baseline = adr_path.read_text(encoding="utf-8")
     drifted = baseline.replace(
-        "app/core/network_guard.py", "app/core/shared_registry.py"
+        "smart_autosorter/core/network_guard.py",
+        "smart_autosorter/core/shared_registry.py",
     )
     bad_adr_dir = tmp_path / "adr"
     bad_adr_dir.mkdir()
@@ -207,14 +210,14 @@ def test_audit_adr_0001_detects_stale_socket_sandbox_citation(tmp_path):
     bad_adr.write_text(drifted, encoding="utf-8")
 
     errors = audit_adr_status(doc_path=str(bad_adr))
-    assert any("app/core/network_guard.py" in e for e in errors)
-    assert any("app/core/shared_registry.py" in e for e in errors)
+    assert any("smart_autosorter/core/network_guard.py" in e for e in errors)
+    assert any("smart_autosorter/core/shared_registry.py" in e for e in errors)
 
     with patch(
         "scripts.generate_docs.get_handwritten_docs", return_value=[str(bad_adr)]
     ):
         hw_errors = audit_handwritten_docs()
-        assert any("app/core/network_guard.py" in e for e in hw_errors)
+        assert any("smart_autosorter/core/network_guard.py" in e for e in hw_errors)
 
 
 @pytest.mark.parametrize(
@@ -314,7 +317,7 @@ def test_audit_model_hosts_clean():
 
 def test_architecture_doc_model_hosts_and_egress_rules():
     """Verify that docs/architecture.md contains all ALLOWED_MODEL_HOSTS and egress rules."""
-    from app.core.downloader import ALLOWED_MODEL_HOSTS
+    from smart_autosorter.core.downloader import ALLOWED_MODEL_HOSTS
 
     arch_file = Path("docs/architecture.md")
     assert arch_file.exists(), f"{arch_file} does not exist"
@@ -339,7 +342,7 @@ def test_architecture_doc_model_hosts_and_egress_rules():
 
 def test_security_policy_model_hosts_and_ssrf_rules():
     """Verify that SECURITY.md contains all ALLOWED_MODEL_HOSTS and SSRF protection boundaries."""
-    from app.core.downloader import ALLOWED_MODEL_HOSTS
+    from smart_autosorter.core.downloader import ALLOWED_MODEL_HOSTS
 
     sec_file = Path("SECURITY.md")
     assert sec_file.exists(), f"{sec_file} does not exist"
@@ -418,12 +421,14 @@ def test_audit_model_hosts_detects_missing_ssrf_rules(tmp_path):
 
 def test_audit_model_hosts_detects_new_allowed_host(monkeypatch):
     """Verify audit_model_hosts reports an error if a new host is added to ALLOWED_MODEL_HOSTS without docs."""
-    import app.core.downloader
+    import smart_autosorter.core.downloader
 
     new_hosts = frozenset(
-        app.core.downloader.ALLOWED_MODEL_HOSTS | {"models.example.org"}
+        smart_autosorter.core.downloader.ALLOWED_MODEL_HOSTS | {"models.example.org"}
     )
-    monkeypatch.setattr(app.core.downloader, "ALLOWED_MODEL_HOSTS", new_hosts)
+    monkeypatch.setattr(
+        smart_autosorter.core.downloader, "ALLOWED_MODEL_HOSTS", new_hosts
+    )
 
     errors = audit_model_hosts()
     assert errors
@@ -432,12 +437,15 @@ def test_audit_model_hosts_detects_new_allowed_host(monkeypatch):
 
 def test_audit_model_hosts_detects_new_advisory_host(monkeypatch):
     """Verify audit_model_hosts reports errors if a new host is added to ALLOWED_ADVISORY_HOSTS without docs."""
-    import app.core.security_advisory
+    import smart_autosorter.core.security_advisory
 
     new_hosts = frozenset(
-        app.core.security_advisory.ALLOWED_ADVISORY_HOSTS | {"advisories.example.org"}
+        smart_autosorter.core.security_advisory.ALLOWED_ADVISORY_HOSTS
+        | {"advisories.example.org"}
     )
-    monkeypatch.setattr(app.core.security_advisory, "ALLOWED_ADVISORY_HOSTS", new_hosts)
+    monkeypatch.setattr(
+        smart_autosorter.core.security_advisory, "ALLOWED_ADVISORY_HOSTS", new_hosts
+    )
 
     errors = audit_model_hosts()
     assert len(errors) == 2
@@ -447,7 +455,7 @@ def test_audit_model_hosts_detects_new_advisory_host(monkeypatch):
 def test_audit_handwritten_docs_detects_invalid_path(tmp_path):
     bad_doc = tmp_path / "bad_guide.md"
     bad_doc.write_text(
-        "Reference to nonexistent file: `app/nonexistent_module_xyz123.py`\n"
+        "Reference to nonexistent file: `smart_autosorter/nonexistent_module_xyz123.py`\n"
     )
 
     with patch(
@@ -456,7 +464,7 @@ def test_audit_handwritten_docs_detects_invalid_path(tmp_path):
         errors = audit_handwritten_docs()
         assert len(errors) == 1
         assert "Invalid codebase path reference" in errors[0]
-        assert "app/nonexistent_module_xyz123.py" in errors[0]
+        assert "smart_autosorter/nonexistent_module_xyz123.py" in errors[0]
 
 
 def test_audit_handwritten_docs_detects_broken_link(tmp_path):
@@ -839,7 +847,10 @@ def test_main_detects_unsynced_files_on_check():
                 Path("docs/ui.md").as_posix(): ["content2", "different_content2"],
                 Path("docs/admin_guide.md").as_posix(): ["content3", "content3"],
                 "SECURITY.md": ["content4", "content4"],
-                Path("app/config_schema.json").as_posix(): ["schema1", "schema1"],
+                Path("smart_autosorter/config_schema.json").as_posix(): [
+                    "schema1",
+                    "schema1",
+                ],
             }
 
             counters = dict.fromkeys(file_contents, 0)
@@ -905,7 +916,10 @@ def test_main_clean_on_check():
                 Path("docs/ui.md").as_posix(): ["content2", "content2"],
                 Path("docs/admin_guide.md").as_posix(): ["content3", "content3"],
                 "SECURITY.md": ["content4", "content4"],
-                Path("app/config_schema.json").as_posix(): ["schema1", "schema1"],
+                Path("smart_autosorter/config_schema.json").as_posix(): [
+                    "schema1",
+                    "schema1",
+                ],
             }
 
             counters = dict.fromkeys(file_contents, 0)
@@ -971,7 +985,10 @@ def test_main_detects_unsynced_config_schema_on_check():
                 Path("docs/ui.md").as_posix(): ["content2", "content2"],
                 Path("docs/admin_guide.md").as_posix(): ["content3", "content3"],
                 "SECURITY.md": ["content4", "content4"],
-                Path("app/config_schema.json").as_posix(): ["schema_old", "schema_new"],
+                Path("smart_autosorter/config_schema.json").as_posix(): [
+                    "schema_old",
+                    "schema_new",
+                ],
             }
 
             counters = dict.fromkeys(file_contents, 0)
@@ -1185,9 +1202,9 @@ def test_diagram_toolchain_click_directives_and_fallback_svg():
     A["Node A"]
     click A "https://example.com" "Tooltip A" _blank
     B["Node B"]
-    click B "docs/ui.md#appuiheading" "Tooltip B"
+    click B "docs/ui.md#smart_autosorteruiheading" "Tooltip B"
     C["Node C"]
-    click C "docs/ui.md#appuimixinstree_view" "Tooltip C"
+    click C "docs/ui.md#smart_autosorteruimixinstree_view" "Tooltip C"
     D["Node D"]
     click D "https://example.com#section" "Tooltip D"
     E["Node E"]
@@ -1775,8 +1792,8 @@ def test_update_security_md_scans_only_network_rules_targets(tmp_path, monkeypat
 
     from scripts.generate_docs import update_security_md
 
-    (tmp_path / "app").mkdir()
-    (tmp_path / "app" / "client.py").write_text(
+    (tmp_path / "smart_autosorter").mkdir()
+    (tmp_path / "smart_autosorter" / "client.py").write_text(
         'URL = "https://shipped.example.org/api"\n'
     )
     (tmp_path / "tests").mkdir()
@@ -1784,7 +1801,7 @@ def test_update_security_md_scans_only_network_rules_targets(tmp_path, monkeypat
         'PROXY = "http://user:secret@fixture.example.net:8080"\n'
     )
     (tmp_path / "network_rules.json").write_text(
-        json.dumps({"targets": ["app"], "rules": []})
+        json.dumps({"targets": ["smart_autosorter"], "rules": []})
     )
     (tmp_path / "SECURITY.md").write_text(
         "# Security Policy\n\n## Network Dependencies\n\nstale\n"
@@ -1852,7 +1869,7 @@ def test_keyboard_shortcuts_page_is_in_sync():
 
 
 def test_config_reference_describes_types_defaults_and_bounds():
-    from app.config import Settings
+    from smart_autosorter.config import Settings
 
     fields = Settings.model_fields
     assert _describe_type(fields["IGNORED_EXTENSIONS"].annotation) == "list[str]"
@@ -1999,7 +2016,7 @@ def test_user_guide_command_palette_section():
     assert "search filtering" in content.lower() or "filter" in content.lower()
 
     # Workflows without dedicated shortcuts
-    from app.ui.modals.command_palette import DEFAULT_COMMAND_CATALOG
+    from smart_autosorter.ui.modals.command_palette import DEFAULT_COMMAND_CATALOG
 
     unbound_section = content.split("### Workflows Without Dedicated Shortcuts")[
         1
@@ -2048,7 +2065,7 @@ def test_user_guide_rename_shortcut_and_tui_bindings():
     assert "[Ctrl+R] rename" not in content
 
     # Assert that AutoSorterTUI.BINDINGS retains ctrl+r for open_active_rules and f2 for rename_node
-    from app.ui.tui import AutoSorterTUI
+    from smart_autosorter.ui.tui import AutoSorterTUI
 
     bindings_by_key = {
         getattr(b, "key", None): getattr(b, "action", None)
@@ -2060,8 +2077,8 @@ def test_user_guide_rename_shortcut_and_tui_bindings():
 
 def test_admin_guide_field_descriptions_policies_and_env_vars():
     """Verify docs/admin_guide.md documents all Settings field descriptions, 12 policy types, 6 actions, 8 post-unarchive values, and runtime env vars."""
-    from app.config import Settings
-    from app.core.policy_engine import PolicyEngine
+    from smart_autosorter.config import Settings
+    from smart_autosorter.core.policy_engine import PolicyEngine
 
     admin_content = Path("docs/admin_guide.md").read_text(encoding="utf-8")
 
@@ -2149,10 +2166,10 @@ def test_admin_guide_nested_subcommands_json_contracts_and_no_gui():
 
 
 def test_api_reference_includes_dunder_all_init_packages():
-    """Verify docs/api_reference.md includes package __init__.py modules defining __all__ such as app.cli."""
+    """Verify docs/api_reference.md includes package __init__.py modules defining __all__ such as smart_autosorter.cli."""
     api_content = Path("docs/api_reference.md").read_text(encoding="utf-8")
-    assert "## `app.cli`" in api_content
-    assert "::: app.cli" in api_content
+    assert "## `smart_autosorter.cli`" in api_content
+    assert "::: smart_autosorter.cli" in api_content
 
 
 def test_diagram_toolchain_verify_only_never_mutates_mmd_or_creates_dir(tmp_path):
@@ -2177,12 +2194,12 @@ def test_update_security_md_worker_exception_raises_critical(tmp_path, monkeypat
 
     from scripts.generate_docs import update_security_md
 
-    (tmp_path / "app").mkdir()
-    (tmp_path / "app" / "net.py").write_text(
+    (tmp_path / "smart_autosorter").mkdir()
+    (tmp_path / "smart_autosorter" / "net.py").write_text(
         'ENDPOINT = "https://unreachable.invalid/v1"\n', encoding="utf-8"
     )
     (tmp_path / "network_rules.json").write_text(
-        json.dumps({"targets": ["app"], "rules": []}), encoding="utf-8"
+        json.dumps({"targets": ["smart_autosorter"], "rules": []}), encoding="utf-8"
     )
     sec_md = tmp_path / "SECURITY.md"
     initial_sec = "# Security Policy\n\n## Network Dependencies\n\nstale\n"
@@ -2205,9 +2222,9 @@ def test_update_security_md_excludes_xml_namespaces_and_ui_placeholders(
     """Verify XML xmlns URIs and UI placeholder URLs are omitted from SECURITY.md."""
     import json
 
-    (tmp_path / "app" / "ui" / "modals").mkdir(parents=True)
+    (tmp_path / "smart_autosorter" / "ui" / "modals").mkdir(parents=True)
     (tmp_path / "scripts").mkdir()
-    (tmp_path / "app" / "ui" / "modals" / "models.py").write_text(
+    (tmp_path / "smart_autosorter" / "ui" / "modals" / "models.py").write_text(
         'Input(placeholder="http://proxy.example.com:8080", id="inp-proxy")\n'
         'Input(placeholder="Optional HTTP/HTTPS proxy URL (e.g. http://corp-proxy.example.net:8080)", id="input-wizard-proxy")\n'
         'LIVE_URL = "https://shipped.example.org/models"\n',
@@ -2218,7 +2235,8 @@ def test_update_security_md_excludes_xml_namespaces_and_ui_placeholders(
         encoding="utf-8",
     )
     (tmp_path / "network_rules.json").write_text(
-        json.dumps({"targets": ["app", "scripts"], "rules": []}), encoding="utf-8"
+        json.dumps({"targets": ["smart_autosorter", "scripts"], "rules": []}),
+        encoding="utf-8",
     )
     sec_md = tmp_path / "SECURITY.md"
     sec_md.write_text(
@@ -2430,7 +2448,9 @@ def test_generate_docs_offline_check_and_sync_under_host_env(tmp_path):
             "sync_config_schema",
             side_effect=lambda: __import__(
                 "scripts.validate_config", fromlist=["sync_config_schema"]
-            ).sync_config_schema(schema_path=stage_dir / "app" / "config_schema.json"),
+            ).sync_config_schema(
+                schema_path=stage_dir / "smart_autosorter" / "config_schema.json"
+            ),
         ),
         patch("subprocess.run") as mock_mkdocs,
     ):

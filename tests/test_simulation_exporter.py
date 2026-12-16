@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from app.core.simulation_exporter import SimulationExporter
+from smart_autosorter.core.simulation_exporter import SimulationExporter
 
 
 def _is_ci_or_parallel() -> bool:
@@ -209,8 +209,8 @@ def test_cli_sort_export_report_dry_run(tmp_path, capsys):
 
     out_html = tmp_path / "cli_report.html"
 
-    from app.config import AppSettings
-    from app.main import build_parser, handle_sort_command
+    from smart_autosorter.config import AppSettings
+    from smart_autosorter.main import build_parser, handle_sort_command
 
     parser = build_parser()
     args = parser.parse_args(
@@ -239,8 +239,8 @@ def test_cli_scan_export_report_json(tmp_path, capsys):
 
     out_json = tmp_path / "scan_report.json"
 
-    from app.config import AppSettings
-    from app.main import build_parser, handle_scan_command
+    from smart_autosorter.config import AppSettings
+    from smart_autosorter.main import build_parser, handle_scan_command
 
     parser = build_parser()
     args = parser.parse_args(
@@ -267,8 +267,8 @@ def test_cli_scan_export_report_json(tmp_path, capsys):
 def test_tui_export_report_modal(tmp_path):
     import asyncio
 
-    from app.config import AppSettings
-    from app.ui.tui import AutoSorterTUI
+    from smart_autosorter.config import AppSettings
+    from smart_autosorter.ui.tui import AutoSorterTUI
 
     async def _test():
         settings = AppSettings()
@@ -455,8 +455,8 @@ def test_tui_export_report_modal_uses_settings_conflict_policy(tmp_path):
     """TUI action_export_simulation_report passes settings.CONFLICT_POLICY to SimulationExporter."""
     import asyncio
 
-    from app.config import AppSettings
-    from app.ui.tui import AutoSorterTUI
+    from smart_autosorter.config import AppSettings
+    from smart_autosorter.ui.tui import AutoSorterTUI
 
     src_doc = tmp_path / "test.txt"
     src_doc.write_text("Incoming text")

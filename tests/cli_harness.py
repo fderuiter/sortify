@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.core.db_conn import clear_connection_cache
+from smart_autosorter.core.db_conn import clear_connection_cache
 
 _REPO_ROOT = str(Path(__file__).resolve().parent.parent)
 
@@ -39,8 +39,8 @@ def _execute_cli(
     catch_exceptions: bool = False,
     input_responses: Iterable[str] | None = None,
 ) -> tuple[int, str, str]:
-    """Execute ``app.main.main()`` in-process with isolated env, stdio, and state resets."""
-    import app.main as app_main
+    """Execute ``smart_autosorter.main.main()`` in-process with isolated env, stdio, and state resets."""
+    import smart_autosorter.main as app_main
 
     old_env = os.environ.copy()
     old_cwd = os.getcwd() if cwd is not None else None
@@ -121,7 +121,7 @@ def invoke_cli(
     keys_dir: Path,
     monkeypatch: pytest.MonkeyPatch | None = None,
 ) -> tuple[int, str, str]:
-    """Run ``app.main.main()`` in-process with isolated environment, cwd, and stdio."""
+    """Run ``smart_autosorter.main.main()`` in-process with isolated environment, cwd, and stdio."""
     _ = monkeypatch  # Accepted for keyword-contract compatibility; state is restored in finally.
     return _execute_cli(
         argv,
@@ -147,7 +147,7 @@ def run_cli(
     catch_exceptions: bool = False,
     patch_stdin: bool = True,
 ) -> tuple[int, str, str]:
-    """Run ``app.main.main()`` in-process and return ``(exit_code, stdout, stderr)``."""
+    """Run ``smart_autosorter.main.main()`` in-process and return ``(exit_code, stdout, stderr)``."""
     return _execute_cli(
         args,
         prog=prog,
@@ -166,7 +166,7 @@ def run_interactive_cli(
     *,
     prog: str = "main.py",
 ) -> tuple[int, str, str]:
-    """Run ``app.main.main()`` in-process with simulated interactive terminal and inputs."""
+    """Run ``smart_autosorter.main.main()`` in-process with simulated interactive terminal and inputs."""
     return _execute_cli(
         args,
         prog=prog,

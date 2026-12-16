@@ -7,11 +7,15 @@ from unittest import mock
 
 import pytest
 
-from app.cli import handle_cli_command, register_cli_subcommands
-from app.cli.ledger_cli import handle_ledger_command, register_subparser
-from app.config import AppSettings
-from app.core.exceptions import AuditExportError
-from app.core.moves import STATUS_FAILED_CONFLICT, MoveLedger, format_move_failure
+from smart_autosorter.cli import handle_cli_command, register_cli_subcommands
+from smart_autosorter.cli.ledger_cli import handle_ledger_command, register_subparser
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.exceptions import AuditExportError
+from smart_autosorter.core.moves import (
+    STATUS_FAILED_CONFLICT,
+    MoveLedger,
+    format_move_failure,
+)
 
 
 @pytest.fixture
@@ -322,7 +326,9 @@ def test_export_command(temp_ledger, tmp_path, capsys):
     mock_lease = mock.MagicMock()
     mock_lease.history = mock_history
 
-    with mock.patch("app.core.services.acquire_services", return_value=mock_lease):
+    with mock.patch(
+        "smart_autosorter.core.services.acquire_services", return_value=mock_lease
+    ):
         args_export = argparse.Namespace(
             subcommand="ledger",
             ledger_command="export",
@@ -408,10 +414,10 @@ def test_reconcile_warns_when_acquire_services_fails_in_text_and_json(
     )
 
     settings = AppSettings(filepath=str(tmp_path / "settings.json"))
-    caplog.set_level(logging.WARNING, logger="app.cli.ledger_cli")
+    caplog.set_level(logging.WARNING, logger="smart_autosorter.cli.ledger_cli")
 
     with mock.patch(
-        "app.core.services.acquire_services",
+        "smart_autosorter.core.services.acquire_services",
         side_effect=RuntimeError("store locked"),
     ):
         args_json = argparse.Namespace(
@@ -581,9 +587,9 @@ def test_ledger_retry_dry_run_is_strictly_read_only(tmp_path, capsys):
 
 def test_ledger_retry_session_id_and_idempotency(tmp_path, monkeypatch, capsys):
     """Verify ledger retry executes journaled retry, verifies SHA-256, and is idempotent on second run."""
-    from app.core import services
-    from app.core.db_conn import clear_connection_cache
-    from app.core.moves import VERIFIED
+    from smart_autosorter.core import services
+    from smart_autosorter.core.db_conn import clear_connection_cache
+    from smart_autosorter.core.moves import VERIFIED
 
     app_dir = tmp_path / "app_store"
     keys_dir = tmp_path / "keys_store"
@@ -655,8 +661,8 @@ def test_ledger_retry_latest_partial_success_and_total_failure(
     tmp_path, monkeypatch, capsys
 ):
     """Verify --latest targets only latest failed session and exits 3 on partial success and 1 on total failure."""
-    from app.core import services
-    from app.core.db_conn import clear_connection_cache
+    from smart_autosorter.core import services
+    from smart_autosorter.core.db_conn import clear_connection_cache
 
     app_dir = tmp_path / "app_store"
     keys_dir = tmp_path / "keys_store"

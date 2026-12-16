@@ -2,11 +2,11 @@
 
 from unittest.mock import MagicMock, patch
 
-from app.config import AppSettings
-from app.core.analyzer import IncrementalAnalyzer
-from app.core.db import Database
-from app.core.db_worker import DBWorker
-from app.core.extractor import build_corpus_generator
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.analyzer import IncrementalAnalyzer
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.extractor import build_corpus_generator
 
 
 def test_batch_chunking_50_item_increments(tmp_path):
@@ -29,7 +29,8 @@ def test_batch_chunking_50_item_increments(tmp_path):
         return item, f"Extracted text for {item}", f"hash_{item}"
 
     with patch(
-        "app.core.extractor.process_item_worker", side_effect=mock_process_item_worker
+        "smart_autosorter.core.extractor.process_item_worker",
+        side_effect=mock_process_item_worker,
     ):
         generator = build_corpus_generator(
             base_dir=str(base_dir),
@@ -92,7 +93,8 @@ def test_large_directory_5000_files_no_queue_saturation(tmp_path):
         return item, f"text_{item}", f"hash_{item}"
 
     with patch(
-        "app.core.extractor.process_item_worker", side_effect=mock_process_item_worker
+        "smart_autosorter.core.extractor.process_item_worker",
+        side_effect=mock_process_item_worker,
     ):
         generator = build_corpus_generator(
             base_dir=str(base_dir),

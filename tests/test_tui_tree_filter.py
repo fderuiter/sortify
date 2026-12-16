@@ -7,8 +7,8 @@ import tempfile
 import pytest
 from textual.widgets import Input, Tree
 
-from app.config import AppSettings
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.config import AppSettings
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 pytestmark = [
     pytest.mark.xdist_group(name="tui_tree_filters"),
@@ -854,7 +854,7 @@ def test_tui_tree_filter_lookup_efficiency_large_collection(temp_workspace):
 
 def test_path_lookup_index_helpers_and_tuple_coercion(temp_workspace):
     """Verify PathLookupIndex helpers distinguish path-only checks from basename __contains__ checks and coerce plain tuples."""
-    from app.ui.mixins.tree_view import PathLookupIndex
+    from smart_autosorter.ui.mixins.tree_view import PathLookupIndex
 
     settings = AppSettings()
     settings._settings_model.AI_CONSENT_GRANTED = True
@@ -993,7 +993,7 @@ def test_resolve_node_target_path_windows_drives_and_fallbacks(temp_workspace):
 
 def test_invalid_locks_parity_across_tree_and_inspector(temp_workspace):
     """Verify invalid_locks helpers support SortingPlan and dict plans and all 4 lookup variants in tree and inspector."""
-    from app.core.analyzer import SortingPlan
+    from smart_autosorter.core.analyzer import SortingPlan
 
     async def _test():
         settings = AppSettings()
@@ -1112,7 +1112,7 @@ def test_search_input_handoff_keys_flush_timer_keep_filter_and_enable_tree_actio
     temp_workspace, handoff_key
 ):
     """Enter, Down, and Escape in #tree-search-input flush pending debounce, keep query, focus #plan-tree, and scope single-key actions to visible matches."""
-    from app.ui.modals.edit import ReassignModal
+    from smart_autosorter.ui.modals.edit import ReassignModal
 
     async def _test():
         settings = AppSettings()
@@ -1457,7 +1457,7 @@ def test_render_tree_precomputed_folder_badge_parity_nested_visual_and_search(
     """Verify folder badges, leaf state side effects, and summary strip stay exact across nested plans, visual folder selection, and search filters."""
     from textual.widgets import Static
 
-    from app.ui.mixins.tree_view import resolve_file_selection_id
+    from smart_autosorter.ui.mixins.tree_view import resolve_file_selection_id
 
     settings = AppSettings()
     app = AutoSorterTUI(settings=settings, base_dir=temp_workspace)
@@ -1594,8 +1594,8 @@ def test_render_tree_bounded_helper_call_counts(temp_workspace):
     """Assert render_tree bounds helper call counts in baseline and visual-folder+search modes."""
     from unittest.mock import patch
 
-    from app.ui.mixins import tree_view as tv_mod
-    from app.ui.mixins.tree_view import TreeViewMixin
+    from smart_autosorter.ui.mixins import tree_view as tv_mod
+    from smart_autosorter.ui.mixins.tree_view import TreeViewMixin
 
     settings = AppSettings()
     app = AutoSorterTUI(settings=settings, base_dir=temp_workspace)

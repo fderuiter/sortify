@@ -6,8 +6,8 @@ from unittest.mock import MagicMock
 import pytest
 from textual.widgets import Tree
 
-from app.ui.modals.edit import RenameModal, RenameResult
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.ui.modals.edit import RenameModal, RenameResult
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 pytestmark = [
     pytest.mark.xdist_group(name="tui_modals_rules"),
@@ -294,7 +294,7 @@ def test_batch_rename_validation_worker_trigger(sample_plan):
             assert app.run_validation_worker.called
 
             # Test collision detection in VerificationEngine
-            from app.core.verifier import VerificationEngine
+            from smart_autosorter.core.verifier import VerificationEngine
 
             # Create a naming collision where multiple files share the exact same target path
             collision_plan = {
@@ -429,7 +429,7 @@ def test_batch_rename_nested_folders_and_non_dict_metadata(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify on_batch_renamed mutates nested folder dicts and guards non-dict metadata safely."""
-    from app.config import AppSettings
+    from smart_autosorter.config import AppSettings
 
     async def _test() -> None:
         settings = AppSettings()
@@ -560,11 +560,11 @@ def test_manual_edits_persist_sqlite_doc_relpath_nested_ops_and_rescan(
     async def _test():
         from textual.widgets import Tree
 
-        from app.config import AppSettings
-        from app.core.metadata import MetadataPass
-        from app.core.pipeline import SortPipeline
-        from app.core.scanner import get_files_from_sources
-        from app.core.session import AppSession
+        from smart_autosorter.config import AppSettings
+        from smart_autosorter.core.metadata import MetadataPass
+        from smart_autosorter.core.pipeline import SortPipeline
+        from smart_autosorter.core.scanner import get_files_from_sources
+        from smart_autosorter.core.session import AppSession
 
         settings = AppSettings(filepath=str(tmp_path / "settings.json"))
         settings._settings_model.AI_CONSENT_GRANTED = True
@@ -801,7 +801,7 @@ def test_manual_edits_persist_sqlite_doc_relpath_nested_ops_and_rescan(
                 assert found_notes[0]["is_checked"] is False
 
                 # 6. Switching workspace prompts UnsavedWorkspaceSwitchModal and clears cached manual edits when confirmed
-                from app.ui.modals.edit import UnsavedWorkspaceSwitchModal
+                from smart_autosorter.ui.modals.edit import UnsavedWorkspaceSwitchModal
 
                 pushed_modals: list[object] = []
 

@@ -4,9 +4,9 @@ import io
 
 from reportlab.pdfgen import canvas
 
-from app.config import AppSettings
-from app.core.extractor_strategies import PdfExtractor
-from app.ui.tui import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.extractor_strategies import PdfExtractor
+from smart_autosorter.ui.tui import (
     AutoSorterTUI,
     DensitySlider,
     ExtractionPreviewModal,

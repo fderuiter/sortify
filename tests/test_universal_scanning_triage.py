@@ -1,12 +1,12 @@
 import os
 from unittest.mock import MagicMock, patch
 
-from app.config import AppSettings
-from app.core.analyzer import IncrementalAnalyzer
-from app.core.db import Database
-from app.core.db_worker import DBWorker
-from app.core.metadata import MetadataPass, get_extension_category_target
-from app.core.scanner import get_files_recursively
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.analyzer import IncrementalAnalyzer
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.metadata import MetadataPass, get_extension_category_target
+from smart_autosorter.core.scanner import get_files_recursively
 
 
 def test_get_files_recursively_includes_unsupported_extensions(tmp_path):
@@ -50,7 +50,9 @@ def test_metadata_pass_evaluates_rules_on_unsupported_files(tmp_path):
     archive_file = tmp_path / "my_archive_data.zip"
     archive_file.touch()
 
-    with patch("app.core.metadata.get_file_hash", return_value="hash_test"):
+    with patch(
+        "smart_autosorter.core.metadata.get_file_hash", return_value="hash_test"
+    ):
         bypassed = MetadataPass.run(
             str(tmp_path),
             ["installer_v1.exe", "my_archive_data.zip"],
@@ -174,7 +176,9 @@ def test_unmatched_unsupported_files_get_status_token_and_bypass_extraction(tmp_
     unknown_file = tmp_path / "binary.unknownext"
     unknown_file.touch()
 
-    with patch("app.core.metadata.get_file_hash", return_value="hash_unknown"):
+    with patch(
+        "smart_autosorter.core.metadata.get_file_hash", return_value="hash_unknown"
+    ):
         bypassed = MetadataPass.run(
             str(tmp_path), ["binary.unknownext"], settings, db, None, None
         )

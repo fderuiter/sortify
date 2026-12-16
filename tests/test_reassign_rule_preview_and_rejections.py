@@ -7,21 +7,24 @@ import json
 import pytest
 from textual.widgets import Checkbox, DataTable, Input, Label, Tree
 
-from app.config import AppSettings
-from app.core.metadata import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.metadata import (
     MetadataPass,
     derive_learned_pattern_for_files,
     evaluate_static_file_routing,
     matches_learned_rule_pattern,
     tokenize_filename_for_rule,
 )
-from app.core.mover import execute_moves
-from app.core.policy_engine import compute_active_rule_masking, is_masked_by
-from app.core.rule_scopes import resolve_scoped_settings
-from app.core.session import AppSession
-from app.ui.modals.edit import ReassignModal, RenameModal
-from app.ui.modals.rules import ActiveRuleManagerModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.core.mover import execute_moves
+from smart_autosorter.core.policy_engine import (
+    compute_active_rule_masking,
+    is_masked_by,
+)
+from smart_autosorter.core.rule_scopes import resolve_scoped_settings
+from smart_autosorter.core.session import AppSession
+from smart_autosorter.ui.modals.edit import ReassignModal, RenameModal
+from smart_autosorter.ui.modals.rules import ActiveRuleManagerModal
+from smart_autosorter.ui.tui import AutoSorterTUI
 from tests.cli_harness import run_cli as _run_cli
 
 pytestmark = pytest.mark.usefixtures("isolated_app_dir")

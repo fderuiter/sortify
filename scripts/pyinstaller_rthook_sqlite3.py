@@ -6,7 +6,7 @@ application database access uses SQLCipher.  Third-party ML dependencies
 (notably ``llama_cpp`` -> ``diskcache``) unconditionally execute
 ``import sqlite3`` at import time.
 
-This hook runs only inside the frozen executable before ``app/main.py`` and
+This hook runs only inside the frozen executable before ``smart_autosorter/main.py`` and
 registers ``sqlcipher3.dbapi2`` as ``sys.modules["sqlite3"]`` when stdlib
 ``sqlite3`` is absent.
 """

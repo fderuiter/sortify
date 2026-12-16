@@ -5,8 +5,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from app.core.services import acquire_services
-from app.core.store import Store
+from smart_autosorter.core.services import acquire_services
+from smart_autosorter.core.store import Store
 
 pytestmark = pytest.mark.real_db_worker
 
@@ -111,7 +111,7 @@ def test_reopening_waits_for_the_previous_writer_to_drain(tmp_path):
     with ThreadPoolExecutor(max_workers=2) as pool:
         closing = pool.submit(first.close)
         # Wait for close to enqueue the drain marker, not an arbitrary sleep.
-        from app.core import services
+        from smart_autosorter.core import services
 
         with services._condition:
             services._condition.wait_for(lambda: first._services.closing, timeout=10)
@@ -124,9 +124,9 @@ def test_reopening_waits_for_the_previous_writer_to_drain(tmp_path):
 
 
 def test_live_session_and_history_export_share_services(tmp_path):
-    from app.config import AppSettings
-    from app.core.history import open_session_history
-    from app.core.session import AppSession
+    from smart_autosorter.config import AppSettings
+    from smart_autosorter.core.history import open_session_history
+    from smart_autosorter.core.session import AppSession
 
     store = Store(tmp_path, tmp_path / "sortify.db")
     settings = AppSettings(str(tmp_path / "settings.json"))
@@ -141,10 +141,10 @@ def test_live_session_and_history_export_share_services(tmp_path):
 
 
 def test_acquire_services_opens_standalone_main_database(tmp_path):
-    from app.core.db import Database
-    from app.core.db_conn import get_db_connection
-    from app.core.db_worker import DBWorker
-    from app.core.migrations import StoreTooNewError
+    from smart_autosorter.core.db import Database
+    from smart_autosorter.core.db_conn import get_db_connection
+    from smart_autosorter.core.db_worker import DBWorker
+    from smart_autosorter.core.migrations import StoreTooNewError
 
     standalone_db = tmp_path / "standalone.db"
     setup_worker = DBWorker()
@@ -175,17 +175,17 @@ def test_acquire_services_opens_standalone_main_database(tmp_path):
 def test_cold_acquire_services_runs_migrate_once_and_preserves_store_too_new(
     tmp_path, monkeypatch
 ):
-    from app import config as config_mod
-    from app.core import cache as cache_mod
-    from app.core import db as db_mod
-    from app.core import history as history_mod
-    from app.core import migrations as migrations_mod
-    from app.core import store as store_mod
-    from app.core.db import Database
-    from app.core.db_conn import get_db_connection
-    from app.core.db_worker import DBWorker
-    from app.core.migrations import StoreTooNewError
-    from app.core.store import STORE_MIGRATIONS, open_store
+    from smart_autosorter import config as config_mod
+    from smart_autosorter.core import cache as cache_mod
+    from smart_autosorter.core import db as db_mod
+    from smart_autosorter.core import history as history_mod
+    from smart_autosorter.core import migrations as migrations_mod
+    from smart_autosorter.core import store as store_mod
+    from smart_autosorter.core.db import Database
+    from smart_autosorter.core.db_conn import get_db_connection
+    from smart_autosorter.core.db_worker import DBWorker
+    from smart_autosorter.core.migrations import StoreTooNewError
+    from smart_autosorter.core.store import STORE_MIGRATIONS, open_store
 
     calls = 0
     real_migrate = migrations_mod.migrate
@@ -262,8 +262,8 @@ def test_concurrent_acquire_services_for_unrelated_dbs_do_not_block(
 def test_base_exception_during_init_unblocks_waiters_and_cleans_initializing(
     tmp_path, monkeypatch
 ):
-    from app.core import services
-    from app.core.db_worker import DBWorker
+    from smart_autosorter.core import services
+    from smart_autosorter.core.db_worker import DBWorker
 
     store = Store(tmp_path, tmp_path / "sortify.db")
     entered_first = threading.Event()

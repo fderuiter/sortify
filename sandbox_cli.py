@@ -12,7 +12,7 @@ from collections.abc import Generator
 from pathlib import Path
 from typing import Any
 
-from app.core.extractor import extract_file_text
+from smart_autosorter.core.extractor import extract_file_text
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SANDBOX_DIR = os.path.join(BASE_DIR, "sandbox", "dataset")
@@ -35,7 +35,7 @@ def _sandbox_keys_dir() -> Path:
 @contextlib.contextmanager
 def _isolated_sandbox_env() -> Generator[Path, None, None]:
     """Scope app state, fallback keys, and log output to the sandbox state dir."""
-    from app.log_filter import LogScrubbingFilter
+    from smart_autosorter.log_filter import LogScrubbingFilter
 
     state_dir = _sandbox_state_dir()
     keys_dir = _sandbox_keys_dir()
@@ -104,7 +104,7 @@ def _ensure_sandbox_seeded(quiet: bool = False) -> None:
 
 def _delete_sandbox_keys() -> None:
     """Remove isolated and sidecar `.key` files associated with sandbox databases."""
-    from app.core.crypto import CryptoManager, secure_delete_file
+    from smart_autosorter.core.crypto import CryptoManager, secure_delete_file
 
     state_dir = _sandbox_state_dir()
     sandbox_root = Path(SANDBOX_DB_PATH).resolve().parent
@@ -137,7 +137,7 @@ def _delete_sandbox_keys() -> None:
 
 def reset_sandbox(quiet: bool = False) -> None:
     """Restore the sandbox dataset to its original state from the golden dataset."""
-    from app.core.db_conn import clear_connection_cache
+    from smart_autosorter.core.db_conn import clear_connection_cache
 
     clear_connection_cache(only_current_and_inactive=False)
     _delete_sandbox_keys()
@@ -191,11 +191,11 @@ def analyze_all(json_output: bool = False, quiet: bool = False) -> None:
     """Run the analysis pipeline on all sandbox files."""
     _ensure_sandbox_seeded(quiet=quiet)
 
-    from app.config import Settings
-    from app.core.db_conn import clear_connection_cache
-    from app.core.pipeline import SortPipeline
-    from app.core.session import AppSession
-    from app.core.store import open_store
+    from smart_autosorter.config import Settings
+    from smart_autosorter.core.db_conn import clear_connection_cache
+    from smart_autosorter.core.pipeline import SortPipeline
+    from smart_autosorter.core.session import AppSession
+    from smart_autosorter.core.store import open_store
 
     with _isolated_sandbox_env() as state_dir:
         settings = Settings(
@@ -335,7 +335,7 @@ def main() -> None:
     no_color = bool(getattr(args, "no_color", False) or os.environ.get("NO_COLOR"))
 
     if no_color:
-        from app.main import ANSIStrippingWriter
+        from smart_autosorter.main import ANSIStrippingWriter
 
         os.environ.setdefault("NO_COLOR", "1")
         if sys.stdout is not None and not isinstance(sys.stdout, ANSIStrippingWriter):
@@ -346,8 +346,8 @@ def main() -> None:
     if getattr(args, "tui", False) or getattr(args, "interactive", False):
         _ensure_sandbox_seeded(quiet=quiet)
         with _isolated_sandbox_env():
-            from app.config import AppSettings
-            from app.ui.tui import run_tui
+            from smart_autosorter.config import AppSettings
+            from smart_autosorter.ui.tui import run_tui
 
             settings = AppSettings()
             try:

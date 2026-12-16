@@ -195,8 +195,8 @@ def test_is_docs_input_path_and_has_docs_input_changes():
         "mkdocs.yml",
         "README.md",
         "CONTRIBUTING.MD",
-        "app/main.py",
-        "app/core/analyzer.py",
+        "smart_autosorter/main.py",
+        "smart_autosorter/core/analyzer.py",
         "scripts/prepare_offline.py",
         "sandbox_cli.py",
         "network_rules.json",
@@ -223,7 +223,9 @@ def test_is_docs_input_path_and_has_docs_input_changes():
         has_docs_input_changes(["tests/test_a.py", "offline_bundle/requirements.txt"])
         is False
     )
-    assert has_docs_input_changes(["tests/test_a.py", "app/main.py"]) is True
+    assert (
+        has_docs_input_changes(["tests/test_a.py", "smart_autosorter/main.py"]) is True
+    )
 
 
 def test_process_queue_updates_behind_branch():
@@ -614,7 +616,7 @@ def test_process_queue_ignores_automerge_label_added_by_pr_author():
         304, labels=["automerge:eligible", "automerge"]
     )
     client.get_commit_verification.return_value = {"verified": True}
-    _stub_pr_contents(client, ["app/core/analyzer.py"])
+    _stub_pr_contents(client, ["smart_autosorter/core/analyzer.py"])
     client.list_issue_events.return_value = [
         _label_event("google-labs-stitch[bot]", actor_type="Bot")
     ]
@@ -634,7 +636,7 @@ def test_process_queue_merges_production_pr_labelled_by_maintainer():
         305, labels=["automerge:eligible", "automerge"]
     )
     client.get_commit_verification.return_value = {"verified": True}
-    _stub_pr_contents(client, ["app/core/analyzer.py"])
+    _stub_pr_contents(client, ["smart_autosorter/core/analyzer.py"])
     client.list_issue_events.return_value = [_label_event("fderuiter")]
     client.get_collaborator_permission.return_value = "admin"
     client.get_required_ci_conclusion.return_value = "success"
@@ -2448,7 +2450,7 @@ def test_owner_approved_protected_prs_update_sequentially_and_pass_required_ci_b
     client.get_pull_request.side_effect = lambda num: dict(prs_state[num])
     client.get_commit_verification.return_value = {"verified": True}
     client.list_pull_request_files.return_value = [
-        {"filename": "app/core/db.py", "additions": 6, "deletions": 2}
+        {"filename": "smart_autosorter/core/db.py", "additions": 6, "deletions": 2}
     ]
     client.list_pull_request_commits.side_effect = lambda num: list(commits_by_pr[num])
     client.list_pull_request_reviews.side_effect = lambda num: list(reviews_by_pr[num])

@@ -8,7 +8,7 @@ from unittest import mock
 import pytest
 from watchdog.events import FileCreatedEvent
 
-from app.core.daemon import (
+from smart_autosorter.core.daemon import (
     ContinuousWatchdogDaemon,
     DaemonFolderHandler,
     DaemonState,
@@ -167,8 +167,10 @@ async def test_targeted_triage_without_whole_directory_scans(tmp_path, session_d
     daemon._get_or_create_session = mock.MagicMock(return_value=mock_session)
 
     with (
-        mock.patch("app.core.daemon.get_files_recursively") as mock_scan,
-        mock.patch("app.core.metadata.MetadataPass.run", return_value=[]) as mock_meta,
+        mock.patch("smart_autosorter.core.daemon.get_files_recursively") as mock_scan,
+        mock.patch(
+            "smart_autosorter.core.metadata.MetadataPass.run", return_value=[]
+        ) as mock_meta,
     ):
         event = FileChangeEvent(event_type="created", file_path=str(file_a))
         await daemon._process_single_event(event)
@@ -209,9 +211,9 @@ async def test_reconciliation_audit_does_not_stall_event_loop_and_preserves_prio
 ):
     """Regression test: _run_reconciliation_audit keeps 10 ms heartbeat stall under 100 ms,
     reuses a single ScanFilter per pass, and matches sync enqueue_event priority keys."""
-    from app.config import AppSettings
-    from app.core.jev_classifier import JevClassifierEngine
-    from app.core.scanner import ScanFilter
+    from smart_autosorter.config import AppSettings
+    from smart_autosorter.core.jev_classifier import JevClassifierEngine
+    from smart_autosorter.core.scanner import ScanFilter
 
     ws = tmp_path / "workspace"
     ws.mkdir()
@@ -307,7 +309,7 @@ async def test_reconciliation_audit_cancellation_aborts_within_one_chunk(tmp_pat
     import threading
     from types import SimpleNamespace
 
-    from app.config import AppSettings
+    from smart_autosorter.config import AppSettings
 
     ws = tmp_path / "cancel_ws"
     ws.mkdir()
@@ -351,7 +353,7 @@ async def test_enqueue_event_async_offloads_to_worker_thread_and_preserves_guard
     import threading
     from types import SimpleNamespace
 
-    from app.config import AppSettings
+    from smart_autosorter.config import AppSettings
 
     loop_thread_id = threading.get_ident()
     classify_threads: list[int] = []
@@ -399,7 +401,7 @@ async def test_enqueue_unarchived_children_async(tmp_path):
     """_enqueue_unarchived_children asynchronously enqueues valid extracted children."""
     from types import SimpleNamespace
 
-    from app.config import AppSettings
+    from smart_autosorter.config import AppSettings
 
     settings = AppSettings(filepath=str(tmp_path / "settings.json"))
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
@@ -432,7 +434,7 @@ async def test_enqueue_unarchived_children_async(tmp_path):
 @pytest.mark.anyio
 async def test_schedule_quiescence_requeue_cancels_pending_tasks_on_stop(tmp_path):
     """stop() cancels pending deferred requeue tasks cleanly with no orphan tasks."""
-    from app.config import AppSettings
+    from smart_autosorter.config import AppSettings
 
     settings = AppSettings(filepath=str(tmp_path / "settings.json"))
     settings.DEBOUNCE_DELAY = 0.05

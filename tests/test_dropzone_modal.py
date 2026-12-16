@@ -8,7 +8,7 @@ from textual.events import Paste
 from textual.widgets import Button
 from textual.worker import WorkerCancelled
 
-from app.ui.tui import AutoSorterTUI, DropPlanConfirmModal, DropZoneModal
+from smart_autosorter.ui.tui import AutoSorterTUI, DropPlanConfirmModal, DropZoneModal
 
 
 class DummySettings:
@@ -557,7 +557,9 @@ def test_dropzone_worker_batch_error_isolation(mocker, tmp_path):
             pipeline.execute.return_value = outcome3
         return pipeline
 
-    mocker.patch("app.core.pipeline.SortPipeline", side_effect=mock_pipeline_init)
+    mocker.patch(
+        "smart_autosorter.core.pipeline.SortPipeline", side_effect=mock_pipeline_init
+    )
     mocker.patch.object(dropzone, "dismiss")
     mocker.patch.object(dropzone, "update_status_msg")
 
@@ -608,7 +610,9 @@ def test_dropzone_worker_total_failure_and_cleanup(mocker, tmp_path):
         pipeline.execute.side_effect = OSError("Disk full")
         return pipeline
 
-    mocker.patch("app.core.pipeline.SortPipeline", side_effect=mock_pipeline_init)
+    mocker.patch(
+        "smart_autosorter.core.pipeline.SortPipeline", side_effect=mock_pipeline_init
+    )
     mocker.patch.object(dropzone, "dismiss")
     mocker.patch.object(dropzone, "update_status_msg")
 
@@ -750,7 +754,7 @@ async def test_dropzone_browse_button_and_native_dialog_error_fallback(
     """Browse populates #input-dest-dir on selection and keeps manual input active on NativeDialogError."""
     from textual.widgets import Input, Label
 
-    from app.core.native_dialog import NativeDialogError
+    from smart_autosorter.core.native_dialog import NativeDialogError
 
     settings = DummySettings(tmp_path)
     chosen_dir = tmp_path / "picked_dest"
@@ -763,7 +767,7 @@ async def test_dropzone_browse_button_and_native_dialog_error_fallback(
         assert isinstance(modal, DropZoneModal)
 
         mocker.patch(
-            "app.core.native_dialog.select_native_directory",
+            "smart_autosorter.core.native_dialog.select_native_directory",
             return_value=str(chosen_dir),
         )
         modal.query_one("#btn-browse-dest", Button).press()
@@ -777,7 +781,7 @@ async def test_dropzone_browse_button_and_native_dialog_error_fallback(
         )
 
         mocker.patch(
-            "app.core.native_dialog.select_native_directory",
+            "smart_autosorter.core.native_dialog.select_native_directory",
             side_effect=NativeDialogError("No GUI available on headless Linux"),
         )
         modal.query_one("#btn-browse-dest", Button).press()
@@ -1107,7 +1111,7 @@ async def test_dropzone_queue_priority_preview_overrides_workspace_sync_and_ctrl
         assert (in_b / "Miscellaneous" / "two.fig").exists()
 
         # Press Ctrl+Z to undo the multi-folder drop in one step
-        from app.ui.tui import RollbackConfirmModal
+        from smart_autosorter.ui.tui import RollbackConfirmModal
 
         await pilot.press("ctrl+z")
         await _wait_for(
@@ -1129,7 +1133,7 @@ async def test_drop_plan_confirm_modal_live_trash_stage_summary_and_exclusion_re
     from textual.coordinate import Coordinate
     from textual.widgets import DataTable, Label, Static
 
-    from app.core.pipeline import DropBatchPlan, DropBatchPlanItem
+    from smart_autosorter.core.pipeline import DropBatchPlan, DropBatchPlanItem
 
     items = [
         DropBatchPlanItem(
@@ -1401,7 +1405,7 @@ async def test_dropzone_async_directory_staging_enforces_max_depth_and_cancel(
 
     from textual.widgets import Label
 
-    from app.core.metadata import evaluate_static_file_routing
+    from smart_autosorter.core.metadata import evaluate_static_file_routing
 
     settings = DummySettings(tmp_path)
     setattr(settings, "SCAN_MAX_DEPTH", 1)
@@ -1428,7 +1432,8 @@ async def test_dropzone_async_directory_staging_enforces_max_depth_and_cancel(
         return orig_eval(*args, **kwargs)
 
     mocker.patch(
-        "app.core.metadata.evaluate_static_file_routing", side_effect=_spy_eval
+        "smart_autosorter.core.metadata.evaluate_static_file_routing",
+        side_effect=_spy_eval,
     )
 
     app = ModalTestApp(settings=settings, base_dir=str(tmp_path))
@@ -1465,7 +1470,7 @@ async def test_dropzone_async_directory_staging_enforces_max_depth_and_cancel(
 
     started = threading.Event()
     orig_expand = __import__(
-        "app.core.pipeline", fromlist=["expand_drop_scope_files"]
+        "smart_autosorter.core.pipeline", fromlist=["expand_drop_scope_files"]
     ).expand_drop_scope_files
 
     def _slow_expand(path, *, settings=None, group_root=None):
@@ -1473,7 +1478,10 @@ async def test_dropzone_async_directory_staging_enforces_max_depth_and_cancel(
         time.sleep(0.2)
         return orig_expand(path, settings=settings, group_root=group_root)
 
-    mocker.patch("app.core.pipeline.expand_drop_scope_files", side_effect=_slow_expand)
+    mocker.patch(
+        "smart_autosorter.core.pipeline.expand_drop_scope_files",
+        side_effect=_slow_expand,
+    )
 
     cancel_app = ModalTestApp(settings=settings, base_dir=str(tmp_path))
     async with cancel_app.run_test(size=(110, 45)) as pilot:
@@ -1497,7 +1505,7 @@ def test_drop_batch_coordinator_apply_user_overrides_target_filename_validation_
     tmp_path, monkeypatch
 ):
     """DropBatchCoordinator.apply_user_overrides validates target_filename, re-verifies collisions, and moves using the new name."""
-    from app.core.pipeline import DropBatchCoordinator
+    from smart_autosorter.core.pipeline import DropBatchCoordinator
 
     monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_dir"))
     settings = DummySettings(tmp_path)
@@ -1591,7 +1599,7 @@ async def test_drop_plan_confirm_modal_batch_selection_scope_picker_rename_ratio
     from textual.coordinate import Coordinate
     from textual.widgets import DataTable, Input, Select, Static
 
-    from app.core.pipeline import DropBatchPlan, DropBatchPlanItem
+    from smart_autosorter.core.pipeline import DropBatchPlan, DropBatchPlanItem
 
     dest_dir = tmp_path / "dest"
     (dest_dir / "Finance" / "Invoices").mkdir(parents=True)
@@ -1874,13 +1882,13 @@ async def test_dropzone_primary_coordinator_partial_failure_retains_failed_and_e
     from textual.coordinate import Coordinate
     from textual.widgets import DataTable, Label
 
-    from app.core.pipeline import (
+    from smart_autosorter.core.pipeline import (
         DropBatchGroupPlan,
         DropBatchPlan,
         DropBatchPlanItem,
         DropBatchResult,
     )
-    from app.ui.notifications import NotificationManager
+    from smart_autosorter.ui.notifications import NotificationManager
 
     settings = DummySettings(tmp_path)
     src_dir = tmp_path / "src"
@@ -2032,13 +2040,13 @@ async def test_dropzone_primary_coordinator_total_failure_stays_open_and_emits_e
     """Primary DropBatchCoordinator total failure emits error toast, retains all failed items, and stays open."""
     from typing import Any, cast
 
-    from app.core.pipeline import (
+    from smart_autosorter.core.pipeline import (
         DropBatchGroupPlan,
         DropBatchPlan,
         DropBatchPlanItem,
         DropBatchResult,
     )
-    from app.ui.notifications import NotificationManager
+    from smart_autosorter.ui.notifications import NotificationManager
 
     settings = DummySettings(tmp_path)
     src_dir = tmp_path / "src"
@@ -2202,7 +2210,7 @@ def test_dropzone_finalize_matches_dropped_directories_for_failed_excluded_and_s
     dismiss_mock = mocker.patch.object(modal, "dismiss")
     mocker.patch.object(modal, "_refresh_table")
     mocker.patch.object(modal, "update_status_msg")
-    mocker.patch("app.ui.modals.drop_zone.notify")
+    mocker.patch("smart_autosorter.ui.modals.drop_zone.notify")
 
     modal._finalize_drop_execution(
         {
@@ -2232,7 +2240,7 @@ async def test_tui_on_drop_done_handles_partial_and_failed_status_and_rescan(
     tmp_path, monkeypatch
 ):
     """AutoSorterTUI.action_open_dropzone on_drop_done reports failure counts accurately and skips rescan when processed_count == 0."""
-    from app.ui.notifications import NotificationManager
+    from smart_autosorter.ui.notifications import NotificationManager
 
     settings = DummySettings(tmp_path)
     tui = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
@@ -2307,7 +2315,7 @@ async def test_drop_plan_confirm_modal_inline_error_banner_and_clearing(tmp_path
     from textual.app import App
     from textual.widgets import Button, Static
 
-    from app.core.pipeline import DropBatchPlan, DropBatchPlanItem
+    from smart_autosorter.core.pipeline import DropBatchPlan, DropBatchPlanItem
 
     src_dir = tmp_path / "src"
     dest_dir = tmp_path / "dest"

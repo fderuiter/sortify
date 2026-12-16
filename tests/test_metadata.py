@@ -1,6 +1,6 @@
 from unittest.mock import MagicMock, patch
 
-from app.core.metadata import (
+from smart_autosorter.core.metadata import (
     MetadataPass,
     _evaluate_metadata_policy_tier,
     _evaluate_post_sensitivity_tiers,
@@ -85,7 +85,7 @@ def test_metadata_pass_cache_bypass(tmp_path):
 
     callback = MagicMock()
 
-    with patch("app.core.metadata.get_file_hash", return_value="hash123"):
+    with patch("smart_autosorter.core.metadata.get_file_hash", return_value="hash123"):
         res = MetadataPass.run(
             str(tmp_path), ["file1.txt"], settings, db, callback, None
         )
@@ -105,7 +105,7 @@ def test_metadata_pass_keyword_rule(tmp_path):
     file1 = tmp_path / "my_invoice_2026.pdf"
     file1.touch()
 
-    with patch("app.core.metadata.get_file_hash", return_value="hash456"):
+    with patch("smart_autosorter.core.metadata.get_file_hash", return_value="hash456"):
         res = MetadataPass.run(
             str(tmp_path), ["my_invoice_2026.pdf"], settings, db, None, None
         )
@@ -124,7 +124,7 @@ def test_metadata_pass_keyword_rule_with_empty_keyword(tmp_path):
     file1 = tmp_path / "my_invoice_2026.pdf"
     file1.touch()
 
-    with patch("app.core.metadata.get_file_hash", return_value="hash456"):
+    with patch("smart_autosorter.core.metadata.get_file_hash", return_value="hash456"):
         res = MetadataPass.run(
             str(tmp_path), ["my_invoice_2026.pdf"], settings, db, None, None
         )
@@ -141,7 +141,7 @@ def test_metadata_pass_learned_rule(tmp_path):
     file1 = tmp_path / "super_receipt.png"
     file1.touch()
 
-    with patch("app.core.metadata.get_file_hash", return_value="hash789"):
+    with patch("smart_autosorter.core.metadata.get_file_hash", return_value="hash789"):
         res = MetadataPass.run(
             str(tmp_path), ["super_receipt.png"], settings, db, None, None
         )
@@ -160,7 +160,7 @@ def test_metadata_pass_learned_rule_with_empty_keyword(tmp_path):
     file1 = tmp_path / "super_receipt.png"
     file1.touch()
 
-    with patch("app.core.metadata.get_file_hash", return_value="hash789"):
+    with patch("smart_autosorter.core.metadata.get_file_hash", return_value="hash789"):
         res = MetadataPass.run(
             str(tmp_path), ["super_receipt.png"], settings, db, None, None
         )
@@ -177,7 +177,7 @@ def test_metadata_pass_no_match(tmp_path):
     file1 = tmp_path / "unrelated.txt"
     file1.touch()
 
-    with patch("app.core.metadata.get_file_hash", return_value="hashabc"):
+    with patch("smart_autosorter.core.metadata.get_file_hash", return_value="hashabc"):
         res = MetadataPass.run(
             str(tmp_path), ["unrelated.txt"], settings, db, None, None
         )
@@ -193,7 +193,7 @@ def test_metadata_pass_no_settings_attributes(tmp_path):
     file1 = tmp_path / "unrelated.txt"
     file1.touch()
 
-    with patch("app.core.metadata.get_file_hash", return_value="hashabc"):
+    with patch("smart_autosorter.core.metadata.get_file_hash", return_value="hashabc"):
         res = MetadataPass.run(
             str(tmp_path), ["unrelated.txt"], settings, db, None, None
         )
@@ -215,7 +215,7 @@ def test_metadata_pass_invalid_db_records(tmp_path):
     file1 = tmp_path / "file1.txt"
     file1.touch()
 
-    with patch("app.core.metadata.get_file_hash", return_value="hash123"):
+    with patch("smart_autosorter.core.metadata.get_file_hash", return_value="hash123"):
         res = MetadataPass.run(str(tmp_path), ["file1.txt"], settings, db, None, None)
         # Should not be bypassed because none of the invalid records should map hash123
         assert res == []
@@ -241,7 +241,7 @@ def test_metadata_pass_policy_override_match(tmp_path):
     file1 = sub_dir / "unrelated_name.txt"
     file1.touch()
 
-    with patch("app.core.metadata.get_file_hash", return_value="hash_ovr"):
+    with patch("smart_autosorter.core.metadata.get_file_hash", return_value="hash_ovr"):
         res = MetadataPass.run(
             str(sub_dir), ["unrelated_name.txt"], settings, db, None, None
         )
@@ -267,7 +267,7 @@ def test_metadata_pass_policy_pattern_match(tmp_path):
     file1 = tmp_path / "my_invoice_abc.pdf"
     file1.touch()
 
-    with patch("app.core.metadata.get_file_hash", return_value="hash_pat"):
+    with patch("smart_autosorter.core.metadata.get_file_hash", return_value="hash_pat"):
         res = MetadataPass.run(
             str(tmp_path), ["my_invoice_abc.pdf"], settings, db, None, None
         )
@@ -299,7 +299,9 @@ def test_metadata_pass_policy_priority_ordering(tmp_path):
     file1 = tmp_path / "test_file.txt"
     file1.touch()
 
-    with patch("app.core.metadata.get_file_hash", return_value="hash_prio"):
+    with patch(
+        "smart_autosorter.core.metadata.get_file_hash", return_value="hash_prio"
+    ):
         res = MetadataPass.run(
             str(tmp_path), ["test_file.txt"], settings, db, None, None
         )
@@ -332,7 +334,9 @@ def test_metadata_pass_policy_keyword_halts_lower_rules(tmp_path):
     file1 = tmp_path / "unrelated.txt"
     file1.touch()
 
-    with patch("app.core.metadata.get_file_hash", return_value="hash_halt"):
+    with patch(
+        "smart_autosorter.core.metadata.get_file_hash", return_value="hash_halt"
+    ):
         res = MetadataPass.run(
             str(tmp_path), ["unrelated.txt"], settings, db, None, None
         )
@@ -365,7 +369,9 @@ def test_metadata_pass_policy_cascades_by_default(tmp_path):
     file1 = tmp_path / "unrelated.txt"
     file1.touch()
 
-    with patch("app.core.metadata.get_file_hash", return_value="hash_cascade"):
+    with patch(
+        "smart_autosorter.core.metadata.get_file_hash", return_value="hash_cascade"
+    ):
         res = MetadataPass.run(
             str(tmp_path), ["unrelated.txt"], settings, db, None, None
         )
@@ -419,7 +425,9 @@ def test_metadata_pass_policy_wildcard_extension_and_unarchive(tmp_path):
     for fname in files:
         (tmp_path / fname).touch()
 
-    with patch("app.core.metadata.get_file_hash", side_effect=lambda p: f"h_{p}"):
+    with patch(
+        "smart_autosorter.core.metadata.get_file_hash", side_effect=lambda p: f"h_{p}"
+    ):
         res = MetadataPass.run(str(tmp_path), files, settings, db, None, None)
 
     # report.PDF matches .pdf, scan_07.txt matches scan_[0-9][0-9].txt, release_v2.zip matches unarchive
@@ -553,7 +561,9 @@ def test_shared_post_sensitivity_helpers_and_static_routing_parity(tmp_path):
         ("rejected_vendor_receipt.bin", "", "h_rej", "!Vendors/Blocked"),
     ]
     db.get_all_document_ratings.return_value = {}
-    with patch("app.core.metadata.get_file_hash", side_effect=lambda p: f"h_{p}"):
+    with patch(
+        "smart_autosorter.core.metadata.get_file_hash", side_effect=lambda p: f"h_{p}"
+    ):
         bypassed = MetadataPass.run(str(tmp_path), files, settings, db, None, None)
 
     # Both supported .txt and OCR-capable .png defer when earlier KEYWORD_RULES ("bodyonly") fails filename match
@@ -566,7 +576,9 @@ def test_shared_post_sensitivity_helpers_and_static_routing_parity(tmp_path):
     (tmp_path / "plain_photo.png").write_bytes(b"sample")
     settings.POLICIES = []
     settings.KEYWORD_RULES = {}
-    with patch("app.core.metadata.get_file_hash", side_effect=lambda p: f"h_{p}"):
+    with patch(
+        "smart_autosorter.core.metadata.get_file_hash", side_effect=lambda p: f"h_{p}"
+    ):
         img_bypassed = MetadataPass.run(
             str(tmp_path),
             ["Screenshot_2026-12-07.png", "plain_photo.png"],
@@ -582,9 +594,9 @@ def test_metadata_pass_reuses_single_os_stat_across_policy_tiers(tmp_path, monke
     """Verify MetadataPass.run and _evaluate_metadata_policy_tier share one _LazyFileAttributes across pre/post metadata tiers."""
     import os
 
-    import app.core.policy_engine as pe
-    from app.config import AppSettings
-    from app.core.metadata import _evaluate_metadata_policy_tier
+    import smart_autosorter.core.policy_engine as pe
+    from smart_autosorter.config import AppSettings
+    from smart_autosorter.core.metadata import _evaluate_metadata_policy_tier
 
     sample = tmp_path / "report.bin"
     sample.write_bytes(b"a" * 4096)
@@ -666,7 +678,9 @@ def test_metadata_pass_reuses_single_os_stat_across_policy_tiers(tmp_path, monke
     db.get_all_documents.return_value = []
     db.get_all_document_ratings.return_value = {}
 
-    with patch("app.core.metadata.get_file_hash", side_effect=lambda p: f"h_{p}"):
+    with patch(
+        "smart_autosorter.core.metadata.get_file_hash", side_effect=lambda p: f"h_{p}"
+    ):
         bypassed = MetadataPass.run(
             str(tmp_path), ["report.bin"], settings, db, None, None
         )
@@ -682,7 +696,7 @@ def test_snapshot_scoped_post_tier_rules_fallbacks():
     """Verify _snapshot_scoped_post_tier_rules preserves None, missing, and non-dict fallbacks."""
     from types import SimpleNamespace
 
-    from app.core.metadata import (
+    from smart_autosorter.core.metadata import (
         _evaluate_post_sensitivity_tiers,
         _snapshot_scoped_post_tier_rules,
     )
@@ -717,9 +731,9 @@ def test_snapshot_scoped_post_tier_rules_fallbacks():
 
 def test_metadata_pass_caches_scoped_rule_snapshots_per_root(tmp_path, monkeypatch):
     """Verify MetadataPass.run resolves scoped rule tables and deep-copies EXTENSION_CATEGORIES once per unique root."""
-    import app.core.rule_scopes as rs
-    from app.config import AppSettings
-    from app.core.rule_scopes import ScopedSettingsView
+    import smart_autosorter.core.rule_scopes as rs
+    from smart_autosorter.config import AppSettings
+    from smart_autosorter.core.rule_scopes import ScopedSettingsView
 
     root_a = tmp_path / "root_a"
     root_b = tmp_path / "root_b"
@@ -795,12 +809,12 @@ def test_metadata_pass_caches_scoped_rule_snapshots_per_root(tmp_path, monkeypat
 
 def test_metadata_pass_scoped_snapshot_equivalence_and_freshness(tmp_path):
     """Verify scoped snapshot routing matches live ScopedSettingsView precedence across roots and reflects later edits."""
-    from app.config import AppSettings
-    from app.core.metadata import (
+    from smart_autosorter.config import AppSettings
+    from smart_autosorter.core.metadata import (
         _evaluate_post_sensitivity_tiers,
         _snapshot_scoped_post_tier_rules,
     )
-    from app.core.rule_scopes import (
+    from smart_autosorter.core.rule_scopes import (
         normalize_folder_scope_key,
         resolve_scoped_settings,
     )
@@ -868,7 +882,9 @@ def test_metadata_pass_scoped_snapshot_equivalence_and_freshness(tmp_path):
     db.get_all_documents.return_value = []
     db.get_all_document_ratings.return_value = {}
 
-    with patch("app.core.metadata.get_file_hash", side_effect=lambda p: f"h_{p}"):
+    with patch(
+        "smart_autosorter.core.metadata.get_file_hash", side_effect=lambda p: f"h_{p}"
+    ):
         bypassed = MetadataPass.run(
             str(root_a),
             items,
@@ -899,7 +915,9 @@ def test_metadata_pass_scoped_snapshot_equivalence_and_freshness(tmp_path):
         "kw_match": "GlobalKeyword",
         "policy_match": "KeywordLowerThanPolicy",
     }
-    with patch("app.core.metadata.get_file_hash", side_effect=lambda p: f"h_{p}"):
+    with patch(
+        "smart_autosorter.core.metadata.get_file_hash", side_effect=lambda p: f"h_{p}"
+    ):
         bypassed_after_edit = MetadataPass.run(
             str(root_b),
             ["learned_match.txt"],

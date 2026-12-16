@@ -3,12 +3,16 @@ import shutil
 
 import pytest
 
-from app.core.cache import CacheManager
-from app.core.db import Database
-from app.core.db_worker import DBWorker
-from app.core.history import HistoryManager
-from app.core.mover import _update_path_map_entry, execute_moves, resolve_new_target
-from app.core.verifier import VerificationEngine, VirtualFilesystemTracker
+from smart_autosorter.core.cache import CacheManager
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.history import HistoryManager
+from smart_autosorter.core.mover import (
+    _update_path_map_entry,
+    execute_moves,
+    resolve_new_target,
+)
+from smart_autosorter.core.verifier import VerificationEngine, VirtualFilesystemTracker
 
 pytestmark = pytest.mark.cross_platform
 

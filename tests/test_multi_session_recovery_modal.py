@@ -7,13 +7,13 @@ from unittest.mock import patch
 import pytest
 from textual.widgets import Button, DataTable, Label
 
-from app.config import AppSettings
-from app.ui.modals.session import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.ui.modals.session import (
     MultiSessionRecoveryModal,
     RecoveryResult,
     SessionRecoveryModal,
 )
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 pytestmark = [
     pytest.mark.xdist_group(name="tui_recovery_quarantine"),
@@ -254,7 +254,7 @@ def test_selective_session_recovery_scenario(tmp_path, sample_abandoned_sessions
                 result = val
 
             with patch(
-                "app.core.session_catalog.forget_abandoned_session"
+                "smart_autosorter.core.session_catalog.forget_abandoned_session"
             ) as mock_forget:
                 app.push_screen(modal, on_dismiss)
                 await pilot.pause(0.05)
@@ -288,7 +288,7 @@ def test_tui_startup_branching_single_vs_multi(tmp_path, sample_abandoned_sessio
     async def _test_single():
         app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path))
         with patch(
-            "app.core.session_catalog.find_abandoned_sessions",
+            "smart_autosorter.core.session_catalog.find_abandoned_sessions",
             return_value=[sample_abandoned_sessions[0]],
         ):
             async with app.run_test() as pilot:
@@ -300,7 +300,7 @@ def test_tui_startup_branching_single_vs_multi(tmp_path, sample_abandoned_sessio
     async def _test_multi():
         app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path))
         with patch(
-            "app.core.session_catalog.find_abandoned_sessions",
+            "smart_autosorter.core.session_catalog.find_abandoned_sessions",
             return_value=sample_abandoned_sessions,
         ):
             async with app.run_test() as pilot:
@@ -312,7 +312,7 @@ def test_tui_startup_branching_single_vs_multi(tmp_path, sample_abandoned_sessio
     async def _test_none():
         app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path))
         with patch(
-            "app.core.session_catalog.find_abandoned_sessions",
+            "smart_autosorter.core.session_catalog.find_abandoned_sessions",
             return_value=[],
         ):
             async with app.run_test() as pilot:
@@ -339,7 +339,7 @@ def test_tui_multi_session_clean_all_integration(tmp_path, sample_abandoned_sess
         app._do_recovery_clean = lambda s: cleaned_sessions.append(s["session_id"])
 
         with patch(
-            "app.core.session_catalog.find_abandoned_sessions",
+            "smart_autosorter.core.session_catalog.find_abandoned_sessions",
             return_value=sample_abandoned_sessions,
         ):
             async with app.run_test() as pilot:
@@ -377,7 +377,7 @@ def test_tui_multi_session_rollback_all_integration(
         app.action_scan_directory = lambda: globals().update(scan_called=True)
 
         with patch(
-            "app.core.session_catalog.find_abandoned_sessions",
+            "smart_autosorter.core.session_catalog.find_abandoned_sessions",
             return_value=sample_abandoned_sessions,
         ):
             async with app.run_test() as pilot:
@@ -417,7 +417,7 @@ def test_tui_multi_session_resume_retains_unselected(
         )
 
         with patch(
-            "app.core.session_catalog.find_abandoned_sessions",
+            "smart_autosorter.core.session_catalog.find_abandoned_sessions",
             return_value=sample_abandoned_sessions,
         ):
             async with app.run_test() as pilot:

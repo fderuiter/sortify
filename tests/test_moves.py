@@ -9,20 +9,24 @@ from types import SimpleNamespace
 
 import pytest
 
-import app.core.resilient_file_ops as resilient_file_ops
-from app.core.cache import CacheManager
-from app.core.db import Database
-from app.core.db_conn import get_db_connection
-from app.core.db_worker import DBWorker
-from app.core.history import (
+import smart_autosorter.core.resilient_file_ops as resilient_file_ops
+from smart_autosorter.core.cache import CacheManager
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_conn import get_db_connection
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.history import (
     HISTORY_DB_MIGRATIONS,
     HistoryManager,
 )
-from app.core.migrations import migrate, schema_version
-from app.core.mover import execute_moves
-from app.core.moves import MoveLedger, decode_move_failure, import_step_ledger
-from app.core.session_catalog import list_sessions
-from app.core.store import STORE_MIGRATIONS, open_store
+from smart_autosorter.core.migrations import migrate, schema_version
+from smart_autosorter.core.mover import execute_moves
+from smart_autosorter.core.moves import (
+    MoveLedger,
+    decode_move_failure,
+    import_step_ledger,
+)
+from smart_autosorter.core.session_catalog import list_sessions
+from smart_autosorter.core.store import STORE_MIGRATIONS, open_store
 
 HistoryEnv = tuple[str, Database, CacheManager, HistoryManager, DBWorker]
 
@@ -683,7 +687,7 @@ def test_session_catalog_and_history_report_canonical_counts_across_statuses(tmp
 @pytest.mark.real_abandoned_sessions
 def test_pending_entries_and_orphan_intents_use_partial_state_index(tmp_path):
     """EXPLAIN QUERY PLAN uses SEARCH via idx_moves_pending_state without temp B-tree sort for single-state filters."""
-    from app.core.session_catalog import find_abandoned_sessions
+    from smart_autosorter.core.session_catalog import find_abandoned_sessions
 
     store = open_store(tmp_path / "app", legacy_session_root=tmp_path / "none")
     conn = get_db_connection(str(store.path))
@@ -784,9 +788,9 @@ def test_find_abandoned_sessions_batched_constant_queries_and_legacy_parity(
     """find_abandoned_sessions executes constant SQL queries across many sessions and preserves audit/legacy parity."""
     import json
 
-    import app.core.moves as moves_mod
-    from app.core.history import _ensure_lifecycle_audit_schema
-    from app.core.session_catalog import find_abandoned_sessions
+    import smart_autosorter.core.moves as moves_mod
+    from smart_autosorter.core.history import _ensure_lifecycle_audit_schema
+    from smart_autosorter.core.session_catalog import find_abandoned_sessions
 
     def _run_case(case_name: str, count: int) -> tuple[list[dict], int]:
         store = open_store(
@@ -901,8 +905,8 @@ def test_unresolved_failed_entries_batched_queries_norm_path_and_legacy_fallback
     tmp_path, monkeypatch
 ):
     """get_unresolved_failed_entries executes constant queries, preserves _norm_ledger_path, and handles legacy fallback."""
-    import app.core.moves as moves_mod
-    from app.core.moves import (
+    import smart_autosorter.core.moves as moves_mod
+    from smart_autosorter.core.moves import (
         filter_unresolved_failed_entries,
         get_unresolved_failed_entries,
     )

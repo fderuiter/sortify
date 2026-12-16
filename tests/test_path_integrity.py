@@ -5,8 +5,12 @@ import time
 
 import pytest
 
-from app.core.link_manager import LinkManager
-from app.core.verifier import VerificationEngine, VirtualFilesystemTracker, VirtualNode
+from smart_autosorter.core.link_manager import LinkManager
+from smart_autosorter.core.verifier import (
+    VerificationEngine,
+    VirtualFilesystemTracker,
+    VirtualNode,
+)
 
 pytestmark = pytest.mark.cross_platform
 
@@ -203,7 +207,7 @@ def test_physical_filesystem_remains_unaltered():
 
 
 def test_safe_relpath(monkeypatch):
-    from app.core.path_utils import safe_relpath
+    from smart_autosorter.core.path_utils import safe_relpath
 
     # Standard relative path
     rel = safe_relpath("/app/tests/file.txt", "/app")

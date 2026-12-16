@@ -45,8 +45,8 @@ def test_get_all_target_files_non_git_fallback(tmp_path, monkeypatch):
     (tmp_path / ".github" / "pull_request_template.md").write_text(
         "pr\n", encoding="utf-8"
     )
-    (tmp_path / "app").mkdir(parents=True)
-    (tmp_path / "app" / "main.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "smart_autosorter").mkdir(parents=True)
+    (tmp_path / "smart_autosorter" / "main.py").write_text("x = 1\n", encoding="utf-8")
 
     # Excluded directories must not be walked in fallback mode
     for excluded_rel in (
@@ -66,7 +66,7 @@ def test_get_all_target_files_non_git_fallback(tmp_path, monkeypatch):
     )
     assert ".agents/skills/guide.md" in files
     assert ".github/pull_request_template.md" in files
-    assert "app/main.py" in files
+    assert "smart_autosorter/main.py" in files
     assert not any(
         f.startswith((".git/", ".venv/", ".pytest_cache/", "tests/")) for f in files
     )

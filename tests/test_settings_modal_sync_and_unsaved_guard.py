@@ -11,9 +11,9 @@ import pytest
 from textual.widgets import Button, Input, Label, Select, Static, Switch
 from textual.widgets._select import SelectOverlay
 
-from app.config import AppSettings
-from app.ui.modals.models import ModelManagerModal
-from app.ui.modals.settings import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.ui.modals.models import ModelManagerModal
+from smart_autosorter.ui.modals.settings import (
     _GEN_STRATEGY_READY_LABEL,
     _GEN_STRATEGY_UNAVAILABLE_LABEL,
     _SETTING_KEY_TO_WIDGET_ID,
@@ -21,7 +21,7 @@ from app.ui.modals.settings import (
     SettingsModal,
     UnsavedSettingsModal,
 )
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 pytestmark = [
     pytest.mark.usefixtures("isolated_app_dir"),
@@ -85,11 +85,11 @@ def test_enable_consent_in_model_manager_syncs_and_saves_without_purge(
         app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
         with (
             patch(
-                "app.core.downloader.get_ai_runtime_state",
+                "smart_autosorter.core.downloader.get_ai_runtime_state",
                 return_value=_mock_onnx_state(True, True),
             ),
             patch(
-                "app.core.downloader.inspect_generative_runtime_state",
+                "smart_autosorter.core.downloader.inspect_generative_runtime_state",
                 return_value=_mock_gen_state(False),
             ),
             patch.object(
@@ -165,15 +165,15 @@ def test_revoke_consent_in_model_manager_syncs_without_duplicate_modal_or_revers
         app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
         with (
             patch(
-                "app.core.downloader.get_ai_runtime_state",
+                "smart_autosorter.core.downloader.get_ai_runtime_state",
                 return_value=_mock_onnx_state(True, True),
             ),
             patch(
-                "app.core.downloader.inspect_generative_runtime_state",
+                "smart_autosorter.core.downloader.inspect_generative_runtime_state",
                 return_value=_mock_gen_state(False),
             ),
             patch(
-                "app.ui.modals.consent_coordinator.revoke_ai_consent",
+                "smart_autosorter.ui.modals.consent_coordinator.revoke_ai_consent",
                 side_effect=lambda _screen, s, persist_settings=None, on_purge_done=None: (
                     setattr(s, "AI_CONSENT_GRANTED", False),
                     setattr(s, "AI_ASSISTED_NAMING", False),
@@ -251,11 +251,11 @@ def test_gguf_readiness_change_refreshes_strategy_label_and_preserves_selection(
         app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
         with (
             patch(
-                "app.core.downloader.get_ai_runtime_state",
+                "smart_autosorter.core.downloader.get_ai_runtime_state",
                 return_value=_mock_onnx_state(True, True),
             ),
             patch(
-                "app.core.downloader.inspect_generative_runtime_state",
+                "smart_autosorter.core.downloader.inspect_generative_runtime_state",
                 side_effect=lambda **_kw: _mock_gen_state(gen_state_holder["ready"]),
             ),
         ):

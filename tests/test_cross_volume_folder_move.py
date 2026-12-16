@@ -5,8 +5,8 @@ import os
 
 import pytest
 
-import app.core.resilient_file_ops as rfo
-from app.core.exceptions import PartialMoveError
+import smart_autosorter.core.resilient_file_ops as rfo
+from smart_autosorter.core.exceptions import PartialMoveError
 
 pytestmark = pytest.mark.cross_platform
 

@@ -2,9 +2,12 @@ import os
 import tempfile
 from unittest.mock import MagicMock, patch
 
-from app.core.analyzer_strategies import GenerativeNamingStrategy, gguf_worker_main
-from app.core.db import Database
-from app.core.db_worker import DBWorker
+from smart_autosorter.core.analyzer_strategies import (
+    GenerativeNamingStrategy,
+    gguf_worker_main,
+)
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_worker import DBWorker
 
 
 def test_dynamic_timeout_scaling():
@@ -22,7 +25,9 @@ def test_dynamic_timeout_scaling():
 
     # Case 1: Short prompt (approx 2 tokens)
     short_prompt = "Hi"
-    with patch("app.core.analyzer_strategies.cooperative_queue_get") as mock_get:
+    with patch(
+        "smart_autosorter.core.analyzer_strategies.cooperative_queue_get"
+    ) as mock_get:
         mock_get.return_value = {"text": "Descriptive Name"}
         res = strategy._run_prompt(short_prompt, 15)
         assert res == "Descriptive Name"
@@ -33,7 +38,9 @@ def test_dynamic_timeout_scaling():
 
     # Case 2: Long prompt (approx 1000 tokens / 4000 chars)
     long_prompt = "A" * 4000
-    with patch("app.core.analyzer_strategies.cooperative_queue_get") as mock_get:
+    with patch(
+        "smart_autosorter.core.analyzer_strategies.cooperative_queue_get"
+    ) as mock_get:
         mock_get.return_value = {"text": "Descriptive Name"}
         res = strategy._run_prompt(long_prompt, 15)
         assert res == "Descriptive Name"
@@ -44,7 +51,9 @@ def test_dynamic_timeout_scaling():
 
     # Case 3: Extremely long prompt (approx 2000 tokens / 8000 chars) -> Capped at 60.0s
     huge_prompt = "A" * 8000
-    with patch("app.core.analyzer_strategies.cooperative_queue_get") as mock_get:
+    with patch(
+        "smart_autosorter.core.analyzer_strategies.cooperative_queue_get"
+    ) as mock_get:
         mock_get.return_value = {"text": "Descriptive Name"}
         res = strategy._run_prompt(huge_prompt, 15)
         assert res == "Descriptive Name"
@@ -102,7 +111,7 @@ def test_sqlite_tfidf_few_shot_retrieval_and_injection(tmp_path):
     correct matches are injected into the prompt based on TF-IDF + exact cosine
     similarity on CPU.
     """
-    from app.core.db_conn import clear_connection_cache
+    from smart_autosorter.core.db_conn import clear_connection_cache
 
     db_worker = DBWorker()
     try:

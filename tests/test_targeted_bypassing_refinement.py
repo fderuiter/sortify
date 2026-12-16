@@ -1,7 +1,7 @@
-from app.core.analyzer import IncrementalAnalyzer
-from app.core.db import Database
-from app.core.db_worker import DBWorker
-from app.core.metadata import MetadataPass
+from smart_autosorter.core.analyzer import IncrementalAnalyzer
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.metadata import MetadataPass
 
 
 def test_targeted_bypassing_refinement_acceptance_criteria(tmp_path):

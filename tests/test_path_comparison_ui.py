@@ -9,8 +9,8 @@ import pytest
 from rich.table import Table
 from textual.widgets import Static, Tree
 
-from app.config import AppSettings
-from app.ui.tui import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.ui.tui import (
     AutoSorterTUI,
     _diff_highlight_paths,
     format_folder_path_comparison,

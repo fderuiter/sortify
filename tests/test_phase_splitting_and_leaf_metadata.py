@@ -2,14 +2,16 @@
 
 import pytest
 
-from app.config import AppSettings
-from app.core.analyzer import SortingPlanNode
-from app.core.analyzer_strategies import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.analyzer import SortingPlanNode
+from smart_autosorter.core.analyzer_strategies import (
     GenerativeNamingStrategy,
     RecursiveKMeansStrategy,
 )
-from app.core.session import AppSession
-from app.plugins.clinical_compliance.clinical_strategy import ClinicalTMFStrategy
+from smart_autosorter.core.session import AppSession
+from smart_autosorter.plugins.clinical_compliance.clinical_strategy import (
+    ClinicalTMFStrategy,
+)
 
 
 def test_recursive_kmeans_strategy_leaf_metadata():

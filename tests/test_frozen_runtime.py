@@ -1,4 +1,4 @@
-"""Tests for the packaged Windows runtime setup in app.frozen_runtime."""
+"""Tests for the packaged Windows runtime setup in smart_autosorter.frozen_runtime."""
 
 import importlib
 import os
@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app import frozen_runtime
+from smart_autosorter import frozen_runtime
 
 pytestmark = pytest.mark.cross_platform
 
@@ -21,8 +21,8 @@ def _reset_prepared(monkeypatch):
 def test_importing_main_has_no_frozen_side_effects():
     """Importing the entry module must not touch streams, DLL paths or db_conn."""
     code = (
-        "import sys, app.main; "
-        "assert 'app.core.db_conn' not in sys.modules; "
+        "import sys, smart_autosorter.main; "
+        "assert 'smart_autosorter.core.db_conn' not in sys.modules; "
         "assert 'sqlcipher3' not in sys.modules"
     )
     subprocess.run([sys.executable, "-c", code], check=True)

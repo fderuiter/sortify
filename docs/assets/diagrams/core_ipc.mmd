@@ -6,7 +6,7 @@ flowchart TD
     client --> pipe
     pipe -->|Send Payload| serializer
     serializer -->|Dispatch Event| handler
-    click client "docs/api_reference.md#appcoreipc" "IPC Client"
+    click client "docs/api_reference.md#smart_autosortercoreipc" "IPC Client"
     click pipe tooltip "Named Pipe"
     click serializer tooltip "Message Serializer"
-    click handler "docs/api_reference.md#appcoredaemon" "Command Handler"
+    click handler "docs/api_reference.md#smart_autosortercoredaemon" "Command Handler"

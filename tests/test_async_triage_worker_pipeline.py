@@ -6,9 +6,9 @@ from pathlib import Path
 
 from PIL import Image
 
-from app.core.db import Database
-from app.core.db_worker import DBWorker
-from app.core.extractor import extract_file_text
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.extractor import extract_file_text
 
 
 def _is_ci_or_parallel() -> bool:

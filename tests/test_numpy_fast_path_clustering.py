@@ -10,8 +10,8 @@ from typing import Any
 import numpy as np
 import pytest
 
-from app.core.analyzer import SortingPlan
-from app.core.analyzer_strategies import (
+from smart_autosorter.core.analyzer import SortingPlan
+from smart_autosorter.core.analyzer_strategies import (
     _DEFAULT_INLINE_FAST_PATH_MAX_DOCS,
     GenerativeNamingStrategy,
     RecursiveKMeansStrategy,
@@ -20,8 +20,8 @@ from app.core.analyzer_strategies import (
     _numpy_kmeans_fit_predict,
     _numpy_tfidf_fit_transform,
 )
-from app.core.path_utils import sanitize_name
-from app.core.sample_corpus import SAMPLE_CORPUS_ITEMS
+from smart_autosorter.core.path_utils import sanitize_name
+from smart_autosorter.core.sample_corpus import SAMPLE_CORPUS_ITEMS
 
 
 def _collect_leaves_and_folders(
@@ -52,8 +52,8 @@ import json
 import multiprocessing
 import sys
 
-from app.core.analyzer_strategies import RecursiveKMeansStrategy
-from app.core.sample_corpus import SAMPLE_CORPUS_ITEMS
+from smart_autosorter.core.analyzer_strategies import RecursiveKMeansStrategy
+from smart_autosorter.core.sample_corpus import SAMPLE_CORPUS_ITEMS
 
 spawn_calls = []
 orig_get_context = multiprocessing.get_context
@@ -407,7 +407,7 @@ import json
 import multiprocessing
 import sys
 
-from app.core.analyzer_strategies import RecursiveKMeansStrategy
+from smart_autosorter.core.analyzer_strategies import RecursiveKMeansStrategy
 
 spawn_calls = []
 orig_get_context = multiprocessing.get_context
@@ -607,7 +607,7 @@ def test_generate_plan_mid_iteration_cancellation_in_tfidf_and_kmeans(
         raise AssertionError("KMeans should not run after TF-IDF cancellation")
 
     monkeypatch.setattr(
-        "app.core.analyzer_strategies._numpy_kmeans_fit_predict",
+        "smart_autosorter.core.analyzer_strategies._numpy_kmeans_fit_predict",
         _fail_if_kmeans_called,
     )
 
@@ -661,7 +661,7 @@ def test_generate_plan_mid_iteration_cancellation_in_tfidf_and_kmeans(
         return orig_kmeans(*args, **kwargs)
 
     monkeypatch.setattr(
-        "app.core.analyzer_strategies._numpy_kmeans_fit_predict",
+        "smart_autosorter.core.analyzer_strategies._numpy_kmeans_fit_predict",
         _wrapped_kmeans,
     )
 

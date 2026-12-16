@@ -1,8 +1,8 @@
 """Unit tests for onboarding starter rule template gallery and policy integration."""
 
-from app.config import AppSettings
-from app.core.policy_engine import PolicyEngine
-from app.core.rule_templates import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.policy_engine import PolicyEngine
+from smart_autosorter.core.rule_templates import (
     analyze_starter_template_conflicts,
     apply_starter_templates,
     build_starter_template_import_result,

@@ -3,9 +3,9 @@ import math
 
 import pytest
 
-from app.core.analyzer import IncrementalAnalyzer
-from app.core.db import Database
-from app.core.db_conn import get_db_connection
+from smart_autosorter.core.analyzer import IncrementalAnalyzer
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_conn import get_db_connection
 
 pytestmark = [pytest.mark.slow, pytest.mark.ml]
 
@@ -59,7 +59,7 @@ def test_per_comparison_hybrid_routing(mocker, session_db: Database):
 
     # Mock semantic manager properties
     mocker.patch(
-        "app.core.semantic_embeddings.SemanticEmbeddingManager.is_mock",
+        "smart_autosorter.core.semantic_embeddings.SemanticEmbeddingManager.is_mock",
         new_callable=mocker.PropertyMock,
         return_value=False,
     )
@@ -129,7 +129,7 @@ def test_similarity_score_merging_range(mocker, session_db: Database):
     )
 
     mocker.patch(
-        "app.core.semantic_embeddings.SemanticEmbeddingManager.is_mock",
+        "smart_autosorter.core.semantic_embeddings.SemanticEmbeddingManager.is_mock",
         new_callable=mocker.PropertyMock,
         return_value=False,
     )

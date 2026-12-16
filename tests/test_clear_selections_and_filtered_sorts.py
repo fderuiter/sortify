@@ -8,16 +8,16 @@ from typing import Any
 
 from textual.widgets import Button, Input, Static
 
-from app.config import AppSettings
-from app.ui.modals.edit import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.ui.modals.edit import (
     DirectorySelectModal,
     FilteredExecutionConfirmModal,
     ReassignModal,
     RenameModal,
     UnsavedWorkspaceSwitchModal,
 )
-from app.ui.tui import AutoSorterTUI
-from app.ui.widgets.vim_tree import VimTree
+from smart_autosorter.ui.tui import AutoSorterTUI
+from smart_autosorter.ui.widgets.vim_tree import VimTree
 
 
 def _make_settings(tmp_path: Path, **overrides: Any) -> AppSettings:

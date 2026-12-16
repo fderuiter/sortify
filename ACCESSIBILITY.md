@@ -4,7 +4,7 @@ Sortify aims to make its terminal user interface (TUI) and documentation usable 
 
 ## Terminal UI Accessibility Features
 
-Shared accessibility support lives in `app/ui/a11y.py` (`A11yMixin` and `inspect_tui_component`) and is applied across screens and modal dialogs:
+Shared accessibility support lives in `smart_autosorter/ui/a11y.py` (`A11yMixin` and `inspect_tui_component`) and is applied across screens and modal dialogs:
 
 - **Screen-reader announcements and status live region**: Interactive actions call `announce()` to log sanitized messages and update the visual status region so terminal screen readers can track state changes without exposing secrets or home paths.
 - **Opt-in spoken announcements**: Set `SPEAK_ANNOUNCEMENTS=true` in Settings (or configuration) to speak status updates aloud using native OS speech binaries (`say` on macOS, `spd-say` or `say` on Linux), with automatic fallback to the visual status region on Windows or headless environments.
@@ -17,7 +17,7 @@ Shared accessibility support lives in `app/ui/a11y.py` (`A11yMixin` and `inspect
 Sortify runs a headless accessibility audit across all registered TUI screens and modals in CI and pre-commit hooks:
 
 ```bash
-uv run python -m app.ui.catalog --audit-only
+uv run python -m smart_autosorter.ui.catalog --audit-only
 ```
 
 The audit verifies control labels, `Esc` bindings on modals, single-character shortcut gating, screen-reader announcement hooks, visual status region availability, and heading hierarchy.

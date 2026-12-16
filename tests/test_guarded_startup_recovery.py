@@ -4,10 +4,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.config import AppSettings as Settings
-from app.core.session import AppSession
-from app.core.session_catalog import find_abandoned_sessions
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.config import AppSettings as Settings
+from smart_autosorter.core.session import AppSession
+from smart_autosorter.core.session_catalog import find_abandoned_sessions
+from smart_autosorter.ui.tui import AutoSorterTUI
 
 pytestmark = pytest.mark.xdist_group(name="tui_recovery_quarantine")
 
@@ -26,20 +26,21 @@ def mock_session_base(isolated_app_dir, tmp_path, monkeypatch):
         return session_base
 
     monkeypatch.setattr(
-        "app.core.path_utils.get_session_base_dir", mock_get_session_base_dir
+        "smart_autosorter.core.path_utils.get_session_base_dir",
+        mock_get_session_base_dir,
     )
     return session_base
 
 
 def test_resilient_move_retries_transient_lock(tmp_path, monkeypatch):
     """Test that resilient_move retries and succeeds when transient locks occur."""
-    from app.core.resilient_file_ops import resilient_move
+    from smart_autosorter.core.resilient_file_ops import resilient_move
 
     src = tmp_path / "src.txt"
     dst = tmp_path / "dst.txt"
     src.write_text("content")
 
-    from app.core import resilient_file_ops
+    from smart_autosorter.core import resilient_file_ops
 
     original_atomic_move = resilient_file_ops.atomic_move_non_clobber
 
@@ -52,9 +53,10 @@ def test_resilient_move_retries_transient_lock(tmp_path, monkeypatch):
         return original_atomic_move(s, d)
 
     monkeypatch.setattr(
-        "app.core.resilient_file_ops.atomic_move_non_clobber", mock_atomic_move
+        "smart_autosorter.core.resilient_file_ops.atomic_move_non_clobber",
+        mock_atomic_move,
     )
-    monkeypatch.setattr("app.core.resilient_file_ops.RETRY_DELAY", 0.01)
+    monkeypatch.setattr("smart_autosorter.core.resilient_file_ops.RETRY_DELAY", 0.01)
 
     resilient_move(str(src), str(dst))
     assert dst.exists()
@@ -86,7 +88,7 @@ def test_unrecoverable_error_preserves_safety_storage_and_session(
 
     # Attempt rollback while mocking resilient_move to always raise PermissionError
     with patch(
-        "app.core.resilient_file_ops.resilient_move",
+        "smart_autosorter.core.resilient_file_ops.resilient_move",
         side_effect=PermissionError("Destination locked"),
     ):
         with pytest.raises(PermissionError) as exc_info:
@@ -134,7 +136,7 @@ def test_recovery_completes_and_cleans_up_after_fixing_permissions(
     tmp_path, mock_session_base, monkeypatch
 ):
     """Test that once permissions are restored, re-running recovery completes and cleans up session and safety storage."""
-    monkeypatch.setattr("app.core.resilient_file_ops.RETRY_DELAY", 0.001)
+    monkeypatch.setattr("smart_autosorter.core.resilient_file_ops.RETRY_DELAY", 0.001)
     base_dir = str(tmp_path / "work_dir")
     os.makedirs(base_dir, exist_ok=True)
 
@@ -153,7 +155,7 @@ def test_recovery_completes_and_cleans_up_after_fixing_permissions(
 
     # 1. Rollback fails first time
     with patch(
-        "app.core.resilient_file_ops.resilient_move",
+        "smart_autosorter.core.resilient_file_ops.resilient_move",
         side_effect=PermissionError("Access denied"),
     ):
         with pytest.raises(PermissionError):
@@ -185,7 +187,7 @@ def test_tui_do_recovery_rollback_failure_preserves_session_dir(mock_session_bas
         "session_dir": str(session_dir),
     }
 
-    with patch("app.core.session.AppSession") as mock_app_session_cls:
+    with patch("smart_autosorter.core.session.AppSession") as mock_app_session_cls:
         mock_instance = MagicMock()
         history = mock_instance.history_manager
         history.get_sessions.return_value = [
@@ -209,9 +211,9 @@ def test_session_startup_and_failed_transition_log_warnings_with_tracebacks(
     """Verify AppSession logs warnings with tracebacks for JEV db init, startup recovery, and FAILED transition errors."""
     import logging
 
-    from app.core.moves import MoveLedger
-    from app.core.pipeline import PipelineLifecycleState
-    from app.core.shared_registry import SharedModelRegistry
+    from smart_autosorter.core.moves import MoveLedger
+    from smart_autosorter.core.pipeline import PipelineLifecycleState
+    from smart_autosorter.core.shared_registry import SharedModelRegistry
 
     base_dir = str(tmp_path / "work_dir")
     os.makedirs(base_dir, exist_ok=True)
@@ -225,7 +227,7 @@ def test_session_startup_and_failed_transition_log_warnings_with_tracebacks(
     mock_jev = MagicMock()
     mock_jev.set_database.side_effect = RuntimeError("jev db attach failed")
 
-    caplog.set_level(logging.WARNING, logger="app.core.session")
+    caplog.set_level(logging.WARNING, logger="smart_autosorter.core.session")
     with (
         patch.object(
             SharedModelRegistry.get_instance(),
@@ -277,7 +279,7 @@ def test_session_startup_and_failed_transition_log_warnings_with_tracebacks(
         caplog.clear()
         with (
             patch(
-                "app.core.mover.execute_moves",
+                "smart_autosorter.core.mover.execute_moves",
                 side_effect=OSError("simulated move failure"),
             ),
             patch.object(app_session, "transition_to", side_effect=flaky_transition),
@@ -303,8 +305,8 @@ def test_mover_logs_resume_flush_and_transition_errors_and_still_unwinds(
     """Verify execute_moves logs resume lookup/registration, batch flush, and pipeline transition errors while still running unwind_session."""
     import logging
 
-    from app.core.mover import execute_moves
-    from app.core.pipeline import PipelineLifecycleState
+    from smart_autosorter.core.mover import execute_moves
+    from smart_autosorter.core.pipeline import PipelineLifecycleState
 
     base_dir = tmp_path / "mover_diag"
     base_dir.mkdir(parents=True)
@@ -330,7 +332,7 @@ def test_mover_logs_resume_flush_and_transition_errors_and_still_unwinds(
             }
         }
     }
-    caplog.set_level(logging.WARNING, logger="app.core.mover")
+    caplog.set_level(logging.WARNING, logger="smart_autosorter.core.mover")
     cancel_summary = execute_moves(
         str(base_dir),
         plan_resume,
@@ -376,7 +378,7 @@ def test_mover_logs_resume_flush_and_transition_errors_and_still_unwinds(
             },
         }
     }
-    from app.core import mover
+    from smart_autosorter.core import mover
 
     real_process_item = mover._process_move_item
     call_count = [0]
@@ -388,7 +390,7 @@ def test_mover_logs_resume_flush_and_transition_errors_and_still_unwinds(
         return real_process_item(*args, **kwargs)
 
     with patch(
-        "app.core.mover._process_move_item",
+        "smart_autosorter.core.mover._process_move_item",
         side_effect=fail_second_item,
     ):
         with pytest.raises(PermissionError, match="second chunk locked"):

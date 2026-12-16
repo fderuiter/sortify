@@ -9,12 +9,12 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from app.core.resilient_file_ops import resilient_file_hash  # noqa: E402
 from scripts.offline_bundle_utils import (  # noqa: E402
     format_hashes_registry,
     sync_hashes_registry,
 )
 from scripts.prepare_offline import NORMALIZED_ARCHIVE_DATE_TIME  # noqa: E402
+from smart_autosorter.core.resilient_file_ops import resilient_file_hash  # noqa: E402
 
 PINNED_HASHES = {
     "generative_naming": {
@@ -123,7 +123,7 @@ def safe_extract_archive(zip_path, extract_to):
     import zipfile
     from pathlib import Path
 
-    from app.core.path_utils import safe_extract_path
+    from smart_autosorter.core.path_utils import safe_extract_path
 
     extract_to_path = Path(extract_to).resolve()
     extract_to_path.mkdir(parents=True, exist_ok=True)
@@ -270,7 +270,7 @@ def download_and_prepare_weights():
     registry_data["model_download"] = dict(hashes["model_download"])
     registry_data["easyocr"] = dict(hashes["easyocr"])
 
-    hashes_registry_path = Path("app/core/hashes_registry.py")
+    hashes_registry_path = Path("smart_autosorter/core/hashes_registry.py")
     sync_hashes_registry(hashes_registry_path, registry_data)
     print(
         f"Successfully prepared weights and verified model hashes against pinned registry: {hashes_registry_path}"
@@ -517,7 +517,7 @@ def main(argv=None):
         # Ensure hashes_registry.py exists to prevent import errors in lite builds
         from pathlib import Path
 
-        hashes_registry_path = Path("app") / "core" / "hashes_registry.py"
+        hashes_registry_path = Path("smart_autosorter") / "core" / "hashes_registry.py"
         if not hashes_registry_path.exists():
             hashes_registry_path.parent.mkdir(parents=True, exist_ok=True)
             with open(hashes_registry_path, "w", encoding="utf-8") as f:

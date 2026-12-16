@@ -5,9 +5,9 @@ from unittest.mock import patch
 
 import pytest
 
-import app.core.resilient_file_ops as rfo
-from app.core.db_conn import get_db_connection
-from app.core.mover import execute_moves
+import smart_autosorter.core.resilient_file_ops as rfo
+from smart_autosorter.core.db_conn import get_db_connection
+from smart_autosorter.core.mover import execute_moves
 
 pytestmark = pytest.mark.cross_platform
 

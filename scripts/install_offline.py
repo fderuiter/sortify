@@ -122,15 +122,15 @@ def _hydrate_offline_model_bundle(
         return False
 
     try:
-        from app.core.downloader import (
+        from smart_autosorter.core.downloader import (
             _REQUIRED_BUNDLE_FILES,
             _VERIFICATION_CACHE,
             _VERIFICATION_CACHE_LOCK,
             get_user_model_dir,
             verify_downloaded_model,
         )
-        from app.core.offline_loader import OfflineModelLoader
-        from app.core.shared_registry import SharedModelRegistry
+        from smart_autosorter.core.offline_loader import OfflineModelLoader
+        from smart_autosorter.core.shared_registry import SharedModelRegistry
 
         dest_dir = (
             Path(target_model_dir) if target_model_dir else Path(get_user_model_dir())
@@ -171,7 +171,9 @@ def _hydrate_offline_model_bundle(
                 raise RuntimeError(
                     f"Offline model hydration subprocess failed with exit code {result.returncode}."
                 )
-        print(f"Warning: Could not import app modules for model hydration: {exc}")
+        print(
+            f"Warning: Could not import smart_autosorter modules for model hydration: {exc}"
+        )
         return False
 
     if has_extracted_model:

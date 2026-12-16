@@ -10,9 +10,9 @@ flowchart TD
     templates --> eval
     eval -->|Violation Match| quarantine
     eval -->|Rule Matched| route
-    click doc "docs/api_reference.md#appcorepolicy_engine" "Document Input"
-    click templates "docs/api_reference.md#appcorerule_templates" "Templates Engine"
+    click doc "docs/api_reference.md#smart_autosortercorepolicy_engine" "Document Input"
+    click templates "docs/api_reference.md#smart_autosortercorerule_templates" "Templates Engine"
     click sort tooltip "Sort Priority"
     click eval tooltip "Evaluate Rule"
-    click quarantine "docs/api_reference.md#appcorequarantine_interceptor" "Quarantine Trigger"
+    click quarantine "docs/api_reference.md#smart_autosortercorequarantine_interceptor" "Quarantine Trigger"
     click route tooltip "Destination Category"

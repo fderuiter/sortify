@@ -1,7 +1,7 @@
 {
   "targets": [
     "scripts",
-    "app",
+    "smart_autosorter",
     ".github"
   ],
   "rules": [

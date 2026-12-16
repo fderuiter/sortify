@@ -5,9 +5,9 @@ import os
 
 import pytest
 
-from app.config import AppSettings
-from app.plugins.clinical_compliance.tui_views import CROForensicModal
-from app.ui.tui import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.plugins.clinical_compliance.tui_views import CROForensicModal
+from smart_autosorter.ui.tui import (
     AutoSorterTUI,
     DirectorySelectModal,
     ExtractionPreviewModal,

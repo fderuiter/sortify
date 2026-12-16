@@ -11,17 +11,17 @@ from unittest.mock import patch
 import pytest
 from textual.widgets import Input, Switch, Tree
 
-from app.config import AppSettings, Settings
-from app.core.daemon import ContinuousWatchdogDaemon
-from app.core.db_conn import clear_connection_cache
-from app.core.mover import execute_moves
-from app.core.pipeline import validate_drop_paths
-from app.core.scanner import ScanFilter, get_files_recursively
-from app.core.session import AppSession
-from app.ui.modals.drop_zone import DropZoneModal
-from app.ui.modals.edit import DirectorySelectModal
-from app.ui.modals.settings import SettingsModal
-from app.ui.tui import AutoSorterTUI
+from smart_autosorter.config import AppSettings, Settings
+from smart_autosorter.core.daemon import ContinuousWatchdogDaemon
+from smart_autosorter.core.db_conn import clear_connection_cache
+from smart_autosorter.core.mover import execute_moves
+from smart_autosorter.core.pipeline import validate_drop_paths
+from smart_autosorter.core.scanner import ScanFilter, get_files_recursively
+from smart_autosorter.core.session import AppSession
+from smart_autosorter.ui.modals.drop_zone import DropZoneModal
+from smart_autosorter.ui.modals.edit import DirectorySelectModal
+from smart_autosorter.ui.modals.settings import SettingsModal
+from smart_autosorter.ui.tui import AutoSorterTUI
 from tests.cli_harness import invoke_cli as _invoke_cli_inproc
 
 pytestmark = pytest.mark.xdist_group(name="tui_scan_daemon")
@@ -69,7 +69,8 @@ def test_scan_filter_skips_active_writes_and_avoids_probing_dirs_and_symlinks(
 
     scan_filter = ScanFilter(base_dir=str(ws), max_depth=0)
     with patch(
-        "app.core.resilient_file_ops.has_open_write_handle", side_effect=fake_open_write
+        "smart_autosorter.core.resilient_file_ops.has_open_write_handle",
+        side_effect=fake_open_write,
     ):
         assert scan_filter.has_open_write_handle(str(subdir), base_dir=str(ws)) is False
         if has_symlink:
@@ -146,7 +147,7 @@ def test_async_move_engine_rechecks_active_write_before_relocation(
 
     try:
         with patch(
-            "app.core.resilient_file_ops.has_open_write_handle",
+            "smart_autosorter.core.resilient_file_ops.has_open_write_handle",
             side_effect=fake_open_write,
         ):
             result = execute_moves(
@@ -192,7 +193,8 @@ def test_daemon_scan_filtered_workspace_retains_steady_stat_active_writes(
         return os.path.abspath(path) == os.path.abspath(str(stream_file))
 
     with patch(
-        "app.core.resilient_file_ops.has_open_write_handle", side_effect=fake_open_write
+        "smart_autosorter.core.resilient_file_ops.has_open_write_handle",
+        side_effect=fake_open_write,
     ):
         files = daemon._scan_filtered_workspace(resolve_paths=False)
 
@@ -575,7 +577,7 @@ def test_daemon_scan_filtered_workspace_enforces_daemon_ignores_and_monkeypatch_
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """_scan_filtered_workspace preserves daemon ignore patterns, active-write checks, and monkeypatch hooks."""
-    import app.core.path_utils as path_utils
+    import smart_autosorter.core.path_utils as path_utils
 
     ws = tmp_path / "watched"
     ws.mkdir()
@@ -618,7 +620,8 @@ def test_daemon_scan_filtered_workspace_enforces_daemon_ignores_and_monkeypatch_
 
     # 1. Default unpatched scan filters daemon patterns, companion locks, and open write handles
     with patch(
-        "app.core.resilient_file_ops.has_open_write_handle", side_effect=fake_open_write
+        "smart_autosorter.core.resilient_file_ops.has_open_write_handle",
+        side_effect=fake_open_write,
     ):
         files = daemon._scan_filtered_workspace(resolve_paths=False)
     assert sorted(files) == ["custom_skip.txt", "report.txt"]
@@ -634,12 +637,13 @@ def test_daemon_scan_filtered_workspace_enforces_daemon_ignores_and_monkeypatch_
     with (
         monkeypatch.context() as mp,
         patch(
-            "app.core.resilient_file_ops.has_open_write_handle",
+            "smart_autosorter.core.resilient_file_ops.has_open_write_handle",
             side_effect=fake_open_write,
         ),
     ):
         mp.setattr(
-            "app.core.daemon.get_files_recursively", lambda _base: list(synthetic_paths)
+            "smart_autosorter.core.daemon.get_files_recursively",
+            lambda _base: list(synthetic_paths),
         )
         patched_scan_files = daemon._scan_filtered_workspace(resolve_paths=False)
     assert patched_scan_files == ["report.txt"]
@@ -648,7 +652,7 @@ def test_daemon_scan_filtered_workspace_enforces_daemon_ignores_and_monkeypatch_
     with (
         monkeypatch.context() as mp,
         patch(
-            "app.core.resilient_file_ops.has_open_write_handle",
+            "smart_autosorter.core.resilient_file_ops.has_open_write_handle",
             side_effect=fake_open_write,
         ),
     ):
@@ -670,7 +674,7 @@ def test_daemon_scan_filtered_workspace_enforces_daemon_ignores_and_monkeypatch_
     with (
         monkeypatch.context() as mp,
         patch(
-            "app.core.resilient_file_ops.has_open_write_handle",
+            "smart_autosorter.core.resilient_file_ops.has_open_write_handle",
             side_effect=fake_open_write,
         ),
     ):
@@ -684,9 +688,9 @@ def test_daemon_scan_filtered_workspace_batches_scandir_session_dir_and_active_w
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Regression: 50-file daemon scan uses O(1) scandir and get_session_base_dir with zero standalone active-write calls."""
-    import app.core.path_utils as path_utils
-    import app.core.resilient_file_ops as rfo
-    import app.core.scanner as scanner_mod
+    import smart_autosorter.core.path_utils as path_utils
+    import smart_autosorter.core.resilient_file_ops as rfo
+    import smart_autosorter.core.scanner as scanner_mod
 
     ws = tmp_path / "workspace_50"
     ws.mkdir()

@@ -6,14 +6,14 @@ from unittest.mock import patch
 
 import pytest
 
-from app.config import AppSettings
-from app.core.rule_importers import (
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.rule_importers import (
     DropItRuleImporter,
     HazelRuleImporter,
     SortifyRuleImporter,
     get_rule_importer,
 )
-from app.core.rule_templates import export_active_rules
+from smart_autosorter.core.rule_templates import export_active_rules
 
 
 @pytest.fixture
@@ -294,7 +294,7 @@ def test_export_unarchive_policy_roundtrip_all_formats(tmp_path):
 
 def test_dropit_fail_closed_export_skips_incompatible_and_wildcard_deletes(tmp_path):
     """Verify DropIt INI skips duplicate, metadata, content-only, and disabled rules fail-closed."""
-    from app.core.rule_templates import plan_rule_export
+    from smart_autosorter.core.rule_templates import plan_rule_export
 
     settings = AppSettings(filepath=str(tmp_path / "fail_closed.json"))
     settings.KEYWORD_RULES = {"invoice": "Finance/Invoices"}
@@ -393,7 +393,7 @@ def test_dropit_fail_closed_export_skips_incompatible_and_wildcard_deletes(tmp_p
 
 def test_dropit_only_incompatible_rules_writes_header_with_zero_associations(tmp_path):
     """When only disabled/incompatible rules exist, DropIt writes [DropIt] header and reports 0 written."""
-    from app.core.rule_templates import plan_rule_export
+    from smart_autosorter.core.rule_templates import plan_rule_export
 
     settings = AppSettings(filepath=str(tmp_path / "only_incompat.json"))
     settings.KEYWORD_RULES = {}

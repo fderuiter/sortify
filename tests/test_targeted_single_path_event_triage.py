@@ -7,16 +7,16 @@ from unittest import mock
 import pytest
 from watchdog.events import FileCreatedEvent
 
-from app.core.analyzer import IncrementalAnalyzer
-from app.core.daemon import (
+from smart_autosorter.core.analyzer import IncrementalAnalyzer
+from smart_autosorter.core.daemon import (
     ContinuousWatchdogDaemon,
     DaemonFolderHandler,
     DaemonState,
     FileChangeEvent,
 )
-from app.core.db import Database
-from app.core.db_worker import DBWorker
-from app.core.session import AppSession
+from smart_autosorter.core.db import Database
+from smart_autosorter.core.db_worker import DBWorker
+from smart_autosorter.core.session import AppSession
 
 
 class DummySettings:
@@ -41,7 +41,7 @@ class DummySettings:
 
 def test_daemon_handler_enqueues_event_without_recalculation(tmp_path):
     """Verify DaemonFolderHandler.on_any_event enqueues FileChangeEvent and does not trigger legacy recalculation."""
-    from app.core.db_conn import clear_connection_cache
+    from smart_autosorter.core.db_conn import clear_connection_cache
 
     settings = DummySettings()
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
@@ -73,7 +73,7 @@ def test_daemon_handler_enqueues_event_without_recalculation(tmp_path):
 
 def test_analyzer_and_session_generate_sorting_plan_target_paths_filter(tmp_path):
     """Verify generate_sorting_plan accepts target_paths and restricts plan output to target file paths."""
-    from app.core.db_conn import clear_connection_cache
+    from smart_autosorter.core.db_conn import clear_connection_cache
 
     settings = DummySettings()
     db_path = tmp_path / "autosorter.db"
@@ -134,7 +134,7 @@ def test_analyzer_and_session_generate_sorting_plan_target_paths_filter(tmp_path
 
 def test_db_get_all_documents_targeted_query(tmp_path):
     """Verify get_all_documents with target_paths executes targeted query without loading all docs when cache empty."""
-    from app.core.db_conn import clear_connection_cache
+    from smart_autosorter.core.db_conn import clear_connection_cache
 
     db_path = tmp_path / "autosorter.db"
     worker = DBWorker()
@@ -166,7 +166,7 @@ def test_db_get_all_documents_targeted_query(tmp_path):
 
 def test_db_get_all_documents_zero_decryption_on_unrequested_rows(tmp_path, mocker):
     """Verify worker threads decrypt only rows confirmed by the pre-decryption guard and execute zero calls on unrequested rows."""
-    from app.core.db_conn import clear_connection_cache
+    from smart_autosorter.core.db_conn import clear_connection_cache
 
     db_path = tmp_path / "autosorter.db"
     worker = DBWorker()
@@ -205,7 +205,7 @@ def test_db_get_all_documents_chunked_queries_500_items(tmp_path, mocker):
     """Verify targeted lookups utilize parameterized filepath clauses chunked at 500 items."""
     import re
 
-    from app.core.db_conn import clear_connection_cache, get_db_connection
+    from smart_autosorter.core.db_conn import clear_connection_cache, get_db_connection
 
     db_path = tmp_path / "autosorter.db"
     worker = DBWorker()
@@ -251,7 +251,7 @@ def test_db_get_all_documents_chunked_queries_500_items(tmp_path, mocker):
                 return getattr(self._raw, name)
 
         proxy = ConnProxy(real_conn)
-        mocker.patch("app.core.db.get_db_connection", return_value=proxy)
+        mocker.patch("smart_autosorter.core.db.get_db_connection", return_value=proxy)
 
         docs = db.get_all_documents(base_dir, target_paths=target_paths)
 
@@ -279,7 +279,7 @@ def test_db_get_all_documents_chunked_queries_500_items(tmp_path, mocker):
 
 def test_db_get_all_documents_multi_root_targeted_guard(tmp_path, mocker):
     """Verify multi-root targeted queries only decrypt rows confirmed for the specific root key."""
-    from app.core.db_conn import clear_connection_cache
+    from smart_autosorter.core.db_conn import clear_connection_cache
 
     root1 = str(tmp_path / "root1")
     root2 = str(tmp_path / "root2")
@@ -319,8 +319,8 @@ def test_db_get_all_documents_multi_root_targeted_guard(tmp_path, mocker):
 
 def test_db_get_all_documents_empty_target_paths(tmp_path, mocker):
     """Verify empty target_paths immediately returns empty list without database or decryption overhead."""
-    import app.core.db
-    from app.core.db_conn import clear_connection_cache
+    import smart_autosorter.core.db
+    from smart_autosorter.core.db_conn import clear_connection_cache
 
     db_path = tmp_path / "autosorter.db"
     worker = DBWorker()
@@ -332,7 +332,7 @@ def test_db_get_all_documents_empty_target_paths(tmp_path, mocker):
         db.invalidate_cache()
 
         decrypt_spy = mocker.spy(db.crypto, "decrypt_text")
-        conn_spy = mocker.spy(app.core.db, "get_db_connection")
+        conn_spy = mocker.spy(smart_autosorter.core.db, "get_db_connection")
 
         docs = db.get_all_documents(base_dir, target_paths=[])
         assert docs == []
@@ -345,7 +345,7 @@ def test_db_get_all_documents_empty_target_paths(tmp_path, mocker):
 
 def test_db_get_all_documents_indexed_primary_key_lookup(tmp_path):
     """Verify that chunked targeted queries leverage the composite primary key index without full table scans."""
-    from app.core.db_conn import clear_connection_cache, get_db_connection
+    from smart_autosorter.core.db_conn import clear_connection_cache, get_db_connection
 
     db_path = tmp_path / "autosorter.db"
     worker = DBWorker()
@@ -380,7 +380,7 @@ async def test_triage_file_path_passes_target_paths_and_no_get_files_recursively
     session_db,
 ):
     """Verify ContinuousWatchdogDaemon._triage_file_path passes target_paths to generate_sorting_plan without calling get_files_recursively."""
-    from app.core.db_conn import clear_connection_cache
+    from smart_autosorter.core.db_conn import clear_connection_cache
 
     settings = DummySettings()
     settings.AUTO_QUARANTINE_RATINGS = []
@@ -402,8 +402,10 @@ async def test_triage_file_path_passes_target_paths_and_no_get_files_recursively
             mock.patch.object(
                 daemon, "_get_or_create_session", return_value=mock_app_session
             ),
-            mock.patch("app.core.daemon.get_files_recursively") as mock_get_files,
-            mock.patch("app.core.metadata.MetadataPass.run"),
+            mock.patch(
+                "smart_autosorter.core.daemon.get_files_recursively"
+            ) as mock_get_files,
+            mock.patch("smart_autosorter.core.metadata.MetadataPass.run"),
         ):
             await daemon._triage_file_path(str(test_file))
 
@@ -422,7 +424,7 @@ async def test_triage_file_path_passes_target_paths_and_no_get_files_recursively
 @pytest.mark.anyio
 async def test_triage_file_path_missing_file_handled_gracefully(tmp_path, caplog):
     """Verify that if a target file is missing before triage completes, the task logs a debug message and completes gracefully."""
-    from app.core.db_conn import clear_connection_cache
+    from smart_autosorter.core.db_conn import clear_connection_cache
 
     settings = DummySettings()
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
@@ -443,7 +445,7 @@ async def test_triage_file_path_missing_file_handled_gracefully(tmp_path, caplog
 @pytest.mark.anyio
 async def test_reconciliation_audit_enqueues_untracked_files(tmp_path):
     """Verify periodic reconciliation audit scans directory and enqueues untracked files into the queue."""
-    from app.core.db_conn import clear_connection_cache
+    from smart_autosorter.core.db_conn import clear_connection_cache
 
     settings = DummySettings()
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
@@ -456,7 +458,8 @@ async def test_reconciliation_audit_enqueues_untracked_files(tmp_path):
 
     try:
         with mock.patch(
-            "app.core.daemon.get_files_recursively", return_value=[str(untracked1)]
+            "smart_autosorter.core.daemon.get_files_recursively",
+            return_value=[str(untracked1)],
         ):
             await daemon._run_reconciliation_audit()
 
@@ -475,7 +478,7 @@ async def test_triage_moves_files_off_the_event_loop(tmp_path, session_db):
     """Blocking sort work runs on the sort thread, so the loop stays responsive (#717)."""
     import threading
 
-    from app.core.db_conn import clear_connection_cache
+    from smart_autosorter.core.db_conn import clear_connection_cache
 
     settings = DummySettings()
     settings.AUTO_QUARANTINE_RATINGS = []
@@ -505,7 +508,7 @@ async def test_triage_moves_files_off_the_event_loop(tmp_path, session_db):
             mock.patch.object(
                 daemon, "_get_or_create_session", return_value=mock_app_session
             ),
-            mock.patch("app.core.metadata.MetadataPass.run"),
+            mock.patch("smart_autosorter.core.metadata.MetadataPass.run"),
         ):
             triage = asyncio.create_task(daemon._triage_file_path(str(test_file)))
             for _ in range(200):

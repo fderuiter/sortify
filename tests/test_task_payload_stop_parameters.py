@@ -2,7 +2,10 @@ import queue
 import sys
 from unittest.mock import MagicMock, patch
 
-from app.core.analyzer_strategies import GenerativeNamingStrategy, gguf_worker_main
+from smart_autosorter.core.analyzer_strategies import (
+    GenerativeNamingStrategy,
+    gguf_worker_main,
+)
 
 
 def test_gguf_worker_applies_stop_sequences():
@@ -113,7 +116,7 @@ def test_run_prompt_enqueues_stop_payload():
     strategy._gguf_input_queue = mock_input_queue
 
     with patch(
-        "app.core.analyzer_strategies.cooperative_queue_get",
+        "smart_autosorter.core.analyzer_strategies.cooperative_queue_get",
         return_value={"text": "Generated Name"},
     ):
         result = strategy._run_prompt(
@@ -145,7 +148,7 @@ def test_automated_folder_naming_includes_line_break_stop_sequences():
 
     strategy._run_prompt = mock_run_prompt
 
-    with patch("app.config.AppSettings") as mock_settings_cls:
+    with patch("smart_autosorter.config.AppSettings") as mock_settings_cls:
         mock_settings = MagicMock()
         mock_settings.OCR_LANGUAGES = "en"
         mock_settings_cls.return_value = mock_settings

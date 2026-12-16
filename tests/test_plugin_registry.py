@@ -4,9 +4,9 @@ import logging
 
 import pytest
 
-from app.config import AppSettings
-from app.core.analyzer_strategies import clustering_registry
-from app.core.plugin_registry import PluginRegistry
+from smart_autosorter.config import AppSettings
+from smart_autosorter.core.analyzer_strategies import clustering_registry
+from smart_autosorter.core.plugin_registry import PluginRegistry
 
 
 def test_plugin_registry_singleton():
@@ -121,14 +121,14 @@ def test_unprefixed_module_path_rejection(mocker, caplog):
 
     imported_args = [call.args[0] for call in spy_import.call_args_list]
     assert "some_external_package.some_module" not in imported_args
-    assert "app.plugins.some_external_package.some_module" in imported_args
+    assert "smart_autosorter.plugins.some_external_package.some_module" in imported_args
 
 
 def test_config_validation_rejects_disallowed_plugins():
     """Verify Settings model rejects raw stdlib or un-prefixed module paths in PLUGINS configuration."""
     from pydantic import ValidationError
 
-    from app.config import Settings
+    from smart_autosorter.config import Settings
 
     for bad_plugin in ["os", "sys", "subprocess", "some_external_pkg.mod"]:
         with pytest.raises(ValidationError):
@@ -137,13 +137,13 @@ def test_config_validation_rejects_disallowed_plugins():
 
 def test_valid_plugins_in_settings():
     """Verify Settings accepts valid plugin names and prefixed module paths."""
-    from app.config import Settings
+    from smart_autosorter.config import Settings
 
     s1 = Settings(PLUGINS=["clinical_compliance"])
     assert s1.PLUGINS == ["clinical_compliance"]
 
-    s2 = Settings(PLUGINS=["app.plugins.clinical_compliance"])
-    assert s2.PLUGINS == ["app.plugins.clinical_compliance"]
+    s2 = Settings(PLUGINS=["smart_autosorter.plugins.clinical_compliance"])
+    assert s2.PLUGINS == ["smart_autosorter.plugins.clinical_compliance"]
 
     s3 = Settings(PLUGINS=["sortify_plugin_external"])
     assert s3.PLUGINS == ["sortify_plugin_external"]
@@ -173,16 +173,16 @@ def test_load_plugins_from_settings_defers_heavy_clinical_imports():
     probe = """
 import json
 import sys
-from app.core.plugin_registry import PluginRegistry
+from smart_autosorter.core.plugin_registry import PluginRegistry
 
 reg = PluginRegistry.get_instance()
 reg.load_plugins_from_settings()
 
 heavy_modules = [
-    "app.core.analyzer",
-    "app.core.analyzer_strategies",
-    "app.plugins.clinical_compliance.clinical_strategy",
-    "app.plugins.clinical_compliance.tui_views",
+    "smart_autosorter.core.analyzer",
+    "smart_autosorter.core.analyzer_strategies",
+    "smart_autosorter.plugins.clinical_compliance.clinical_strategy",
+    "smart_autosorter.plugins.clinical_compliance.tui_views",
 ]
 payload = {
     "loaded": {m: (m in sys.modules) for m in heavy_modules},
@@ -200,10 +200,10 @@ print(json.dumps(payload))
     )
     data = json.loads(proc.stdout)
     assert data["loaded"] == {
-        "app.core.analyzer": False,
-        "app.core.analyzer_strategies": False,
-        "app.plugins.clinical_compliance.clinical_strategy": False,
-        "app.plugins.clinical_compliance.tui_views": False,
+        "smart_autosorter.core.analyzer": False,
+        "smart_autosorter.core.analyzer_strategies": False,
+        "smart_autosorter.plugins.clinical_compliance.clinical_strategy": False,
+        "smart_autosorter.plugins.clinical_compliance.tui_views": False,
     }
     assert ["Clinical TMF", "clinical_tmf"] in data["options"]
     assert ["Clinical ISF", "clinical_isf"] in data["options"]
@@ -212,9 +212,11 @@ print(json.dumps(payload))
 
 def test_lazy_clinical_strategies_and_view_resolve_and_cache_on_first_access():
     """Verify clinical strategies and CRO modal resolve lazily and cache on first access."""
-    from app.core.plugin_registry import _LazyPluginFactory
-    from app.plugins.clinical_compliance.clinical_strategy import ClinicalTMFStrategy
-    from app.plugins.clinical_compliance.tui_views import CROForensicModal
+    from smart_autosorter.core.plugin_registry import _LazyPluginFactory
+    from smart_autosorter.plugins.clinical_compliance.clinical_strategy import (
+        ClinicalTMFStrategy,
+    )
+    from smart_autosorter.plugins.clinical_compliance.tui_views import CROForensicModal
 
     clustering_registry.reset()
     registry = PluginRegistry.get_instance()
@@ -253,7 +255,7 @@ def test_lazy_factory_thread_safe_single_instantiation():
     import threading
     import time
 
-    from app.core.plugin_registry import _LazyPluginFactory
+    from smart_autosorter.core.plugin_registry import _LazyPluginFactory
 
     registry = PluginRegistry.get_instance()
     strat_calls = 0
@@ -300,7 +302,7 @@ def test_lazy_factory_thread_safe_single_instantiation():
 
 def test_lazy_factory_error_isolation_does_not_cache_broken_sentinel(caplog):
     """Verify a failing lazy factory logs an error, returns None, and does not cache a sentinel."""
-    from app.core.plugin_registry import _LazyPluginFactory
+    from smart_autosorter.core.plugin_registry import _LazyPluginFactory
 
     registry = PluginRegistry.get_instance()
     strat_attempts = 0

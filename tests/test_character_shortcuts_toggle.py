@@ -8,11 +8,11 @@ import pytest
 from pydantic import ValidationError
 from textual.widgets import Input, Switch, Tree
 
-from app.config import AppSettings, Settings
-from app.ui.modals.help import ShortcutCheatSheetModal
-from app.ui.modals.settings import SettingsModal
-from app.ui.tui import AutoSorterTUI
-from app.ui.widgets.vim_tree import VimTree
+from smart_autosorter.config import AppSettings, Settings
+from smart_autosorter.ui.modals.help import ShortcutCheatSheetModal
+from smart_autosorter.ui.modals.settings import SettingsModal
+from smart_autosorter.ui.tui import AutoSorterTUI
+from smart_autosorter.ui.widgets.vim_tree import VimTree
 
 
 @pytest.fixture
@@ -358,18 +358,18 @@ def test_f1_always_opens_cheat_sheet_regardless_of_shortcuts_state(temp_workspac
 
 
 def test_all_modal_subclasses_define_question_mark_and_f1_bindings():
-    """Verify every ModalScreen subclass in app.ui and app.plugins binds question_mark and f1 with show=False."""
+    """Verify every ModalScreen subclass in smart_autosorter.ui and smart_autosorter.plugins binds question_mark and f1 with show=False."""
     import importlib
     import pkgutil
 
     from textual.binding import Binding
     from textual.screen import ModalScreen
 
-    import app.plugins.clinical_compliance.tui_views  # noqa: F401
-    import app.ui.modals as modals_pkg
+    import smart_autosorter.plugins.clinical_compliance.tui_views  # noqa: F401
+    import smart_autosorter.ui.modals as modals_pkg
 
     for mod_info in pkgutil.iter_modules(modals_pkg.__path__):
-        importlib.import_module(f"app.ui.modals.{mod_info.name}")
+        importlib.import_module(f"smart_autosorter.ui.modals.{mod_info.name}")
 
     def _collect_subclasses(cls: type) -> set[type]:
         found: set[type] = set()
@@ -381,7 +381,9 @@ def test_all_modal_subclasses_define_question_mark_and_f1_bindings():
     app_modals = [
         cls
         for cls in _collect_subclasses(ModalScreen)
-        if cls.__module__.startswith(("app.ui.", "app.plugins."))
+        if cls.__module__.startswith(
+            ("smart_autosorter.ui.", "smart_autosorter.plugins.")
+        )
     ]
     assert len(app_modals) >= 33
 
@@ -403,8 +405,8 @@ def test_f1_and_question_mark_across_non_text_controls_and_modals(temp_workspace
     """Verify ? opens cheat sheet on non-text controls (main screen and modals) while Input/Select block ? and allow F1."""
     from textual.widgets import Button, Select
 
-    from app.ui.modals.command_palette import CommandPaletteModal
-    from app.ui.modals.reports import ExportReportModal
+    from smart_autosorter.ui.modals.command_palette import CommandPaletteModal
+    from smart_autosorter.ui.modals.reports import ExportReportModal
 
     settings = AppSettings()
     settings._settings_model.AI_CONSENT_GRANTED = True
@@ -495,8 +497,8 @@ def test_tree_search_input_isolates_global_shortcuts_keeping_whitelisted_keys(
     temp_workspace,
 ):
     """When #tree-search-input holds focus, _is_text_control_focused returns True and check_action blocks tree/modal shortcuts while keeping Ctrl+K, F1, Ctrl+Alt+K, Ctrl+F, Esc, and Ctrl+Q."""
-    from app.ui.modals.command_palette import CommandPaletteModal
-    from app.ui.modals.rules import ActiveRuleManagerModal
+    from smart_autosorter.ui.modals.command_palette import CommandPaletteModal
+    from smart_autosorter.ui.modals.rules import ActiveRuleManagerModal
 
     settings = AppSettings()
     settings._settings_model.AI_CONSENT_GRANTED = True
@@ -613,7 +615,7 @@ def test_quarantine_modal_gates_character_shortcuts_when_disabled(
     """QuarantineVaultModal blocks /, r, d, i when ENABLE_CHARACTER_KEY_SHORTCUTS is False while Ctrl+R and buttons work."""
     from textual.widgets import Button
 
-    from app.ui.modals.quarantine import QuarantineVaultModal
+    from smart_autosorter.ui.modals.quarantine import QuarantineVaultModal
 
     settings = AppSettings()
     settings._settings_model.AI_CONSENT_GRANTED = True
@@ -667,7 +669,7 @@ def test_active_rule_manager_modal_gates_character_shortcuts_when_disabled(
     temp_workspace,
 ):
     """ActiveRuleManagerModal blocks i, e, b when ENABLE_CHARACTER_KEY_SHORTCUTS is False while Ctrl+I/E/B and Space work."""
-    from app.ui.modals.rules import (
+    from smart_autosorter.ui.modals.rules import (
         ActiveRuleManagerModal,
         ExportRulesModal,
         RuleImportModal,
@@ -728,7 +730,7 @@ def test_active_rule_manager_modal_gates_character_shortcuts_when_disabled(
 
 def test_help_modals_gate_question_mark_close_when_disabled(temp_workspace):
     """ShortcutCheatSheetModal and TroubleshootingHelpModal block ? close when disabled while Escape and F1 still close."""
-    from app.ui.modals.help import TroubleshootingHelpModal
+    from smart_autosorter.ui.modals.help import TroubleshootingHelpModal
 
     settings = AppSettings()
     settings._settings_model.AI_CONSENT_GRANTED = True
@@ -809,11 +811,11 @@ def test_audit_a11y_compliance_flags_unguarded_single_character_binding(temp_wor
     from textual.app import ComposeResult
     from textual.binding import Binding
 
-    from app.ui.heading import Heading
-    from app.ui.layout import ModalBox, ResponsiveModalScreen
-    from app.ui.modals.help import TroubleshootingHelpModal
-    from app.ui.modals.quarantine import QuarantineVaultModal
-    from app.ui.modals.rules import ActiveRuleManagerModal
+    from smart_autosorter.ui.heading import Heading
+    from smart_autosorter.ui.layout import ModalBox, ResponsiveModalScreen
+    from smart_autosorter.ui.modals.help import TroubleshootingHelpModal
+    from smart_autosorter.ui.modals.quarantine import QuarantineVaultModal
+    from smart_autosorter.ui.modals.rules import ActiveRuleManagerModal
 
     class UnguardedCharModal(ResponsiveModalScreen[None]):
         BINDINGS = [
