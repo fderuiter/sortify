@@ -38,7 +38,14 @@ def test_release_workflow_attestations_and_sbom():
         "attestations": "write",
     }
     assert publish.get("needs") == "build-binaries"
-    assert publish.get("if") == "github.event_name == 'release'"
+    publish_if = str(publish.get("if", ""))
+    assert (
+        publish_if
+        == "${{ !cancelled() && github.event_name == 'release' && needs.build-binaries.result == 'success' }}"
+    )
+    assert "!cancelled()" in publish_if
+    assert "github.event_name == 'release'" in publish_if
+    assert "needs.build-binaries.result == 'success'" in publish_if
 
     build_steps = jobs["build-binaries"].get("steps", [])
     checkouts = _steps_using(build_steps, "actions/checkout")
@@ -679,6 +686,310 @@ def test_release_workflow_gates_pr_builds_on_packaging_changes():
     assert "github.event_name != 'pull_request'" in build_if
     assert "needs.check-packaging-changes.outputs.should_build == 'true'" in build_if
     assert "needs.check-packaging-changes.result == 'failure'" in build_if
+
+
+def _normalize_needs(needs: object) -> list[str]:
+    if needs is None:
+        return []
+    if isinstance(needs, str):
+        return [needs]
+    if isinstance(needs, list):
+        return [str(item) for item in needs]
+    return []
+
+
+def _evaluate_gha_expression(
+    expr: str,
+    *,
+    event_name: str,
+    needs_results: dict[str, str],
+    needs_outputs: dict[str, dict[str, str]],
+    status_funcs: dict[str, bool],
+) -> object:
+    """Evaluate a subset of GitHub Actions boolean/comparison expressions."""
+    import re
+
+    stripped = expr.strip()
+    if stripped.startswith("${{") and stripped.endswith("}}"):
+        stripped = stripped[3:-2].strip()
+
+    token_re = re.compile(
+        r"\s*(?:(?P<op>&&|\|\||==|!=|!|\(|\))"
+        r"|(?P<str>'[^']*')"
+        r"|(?P<func>[A-Za-z_][A-Za-z0-9_]*\(\))"
+        r"|(?P<ident>[A-Za-z_][A-Za-z0-9_.-]*))"
+    )
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    while pos < len(stripped):
+        match = token_re.match(stripped, pos)
+        if not match:
+            raise AssertionError(
+                f"Unsupported token in GitHub Actions expression at {pos}: {stripped[pos:]!r}"
+            )
+        pos = match.end()
+        kind = match.lastgroup
+        assert kind is not None
+        tokens.append((kind, match.group(kind)))
+
+    idx = 0
+
+    def peek() -> tuple[str, str] | None:
+        return tokens[idx] if idx < len(tokens) else None
+
+    def consume() -> tuple[str, str]:
+        nonlocal idx
+        tok = tokens[idx]
+        idx += 1
+        return tok
+
+    def parse_or() -> object:
+        left = parse_and()
+        while peek() == ("op", "||"):
+            consume()
+            right = parse_and()
+            left = bool(left) or bool(right)
+        return left
+
+    def parse_and() -> object:
+        left = parse_eq()
+        while peek() == ("op", "&&"):
+            consume()
+            right = parse_eq()
+            left = bool(left) and bool(right)
+        return left
+
+    def parse_eq() -> object:
+        left = parse_unary()
+        while (tok := peek()) is not None and tok in (("op", "=="), ("op", "!=")):
+            _, op = consume()
+            right = parse_unary()
+            left = (left == right) if op == "==" else (left != right)
+        return left
+
+    def parse_unary() -> object:
+        if peek() == ("op", "!"):
+            consume()
+            return not bool(parse_unary())
+        return parse_primary()
+
+    def parse_primary() -> object:
+        tok = consume()
+        kind, val = tok
+        if kind == "op" and val == "(":
+            inner = parse_or()
+            assert consume() == ("op", ")")
+            return inner
+        if kind == "str":
+            return val[1:-1]
+        if kind == "func":
+            fn_name = val[:-2]
+            if fn_name not in status_funcs:
+                raise AssertionError(f"Unsupported status function: {val}")
+            return status_funcs[fn_name]
+        if kind == "ident":
+            if val == "true":
+                return True
+            if val == "false":
+                return False
+            if val == "github.event_name":
+                return event_name
+            parts = val.split(".")
+            if len(parts) == 3 and parts[0] == "needs" and parts[2] == "result":
+                return needs_results.get(parts[1], "skipped")
+            if len(parts) == 4 and parts[0] == "needs" and parts[2] == "outputs":
+                return needs_outputs.get(parts[1], {}).get(parts[3], "")
+            raise AssertionError(f"Unsupported identifier in expression: {val!r}")
+        raise AssertionError(f"Unexpected token: {tok!r}")
+
+    value = parse_or()
+    assert idx == len(tokens), f"Unconsumed tokens: {tokens[idx:]}"
+    return value
+
+
+def _simulate_workflow_job_graph(
+    jobs: dict[str, dict[str, object]],
+    *,
+    event_name: str,
+    job_outcomes: dict[str, str] | None = None,
+    job_outputs: dict[str, dict[str, str]] | None = None,
+    cancelled_before: set[str] | None = None,
+) -> dict[str, str]:
+    """Simulate GitHub Actions job scheduling including implicit success() over transitive needs."""
+    import re
+
+    status_fn_re = re.compile(r"\b(?:always|success|failure|cancelled)\s*\(\s*\)")
+    outcomes = job_outcomes or {}
+    outputs = job_outputs or {}
+    cancelled_points = cancelled_before or set()
+
+    def all_ancestors(job_name: str) -> set[str]:
+        visited: set[str] = set()
+        stack = list(_normalize_needs(jobs[job_name].get("needs")))
+        while stack:
+            parent = stack.pop()
+            if parent in visited:
+                continue
+            visited.add(parent)
+            if parent in jobs:
+                stack.extend(_normalize_needs(jobs[parent].get("needs")))
+        return visited
+
+    results: dict[str, str] = {}
+    is_cancelled = False
+    remaining = list(jobs.keys())
+
+    while remaining:
+        progressed = False
+        for job_name in list(remaining):
+            direct_needs = _normalize_needs(jobs[job_name].get("needs"))
+            if not all(dep in results for dep in direct_needs):
+                continue
+            remaining.remove(job_name)
+            progressed = True
+
+            if job_name in cancelled_points:
+                is_cancelled = True
+
+            ancestors = all_ancestors(job_name)
+            status_funcs = {
+                "always": True,
+                "cancelled": is_cancelled,
+                "success": (not is_cancelled)
+                and all(results[anc] == "success" for anc in ancestors),
+                "failure": (not is_cancelled)
+                and any(results[anc] == "failure" for anc in ancestors),
+            }
+
+            raw_if = jobs[job_name].get("if")
+            if raw_if is None:
+                should_run = status_funcs["success"]
+            else:
+                expr = str(raw_if)
+                has_status_fn = bool(status_fn_re.search(expr))
+                evaluated = bool(
+                    _evaluate_gha_expression(
+                        expr,
+                        event_name=event_name,
+                        needs_results={dep: results[dep] for dep in direct_needs},
+                        needs_outputs={
+                            dep: outputs.get(dep, {})
+                            for dep in direct_needs
+                            if results[dep] == "success"
+                        },
+                        status_funcs=status_funcs,
+                    )
+                )
+                should_run = (
+                    evaluated
+                    if has_status_fn
+                    else (status_funcs["success"] and evaluated)
+                )
+
+            if should_run:
+                results[job_name] = outcomes.get(job_name, "success")
+            else:
+                results[job_name] = "skipped"
+
+        assert progressed, f"Cyclic or unresolved needs in workflow: {remaining}"
+
+    return results
+
+
+def test_release_workflow_job_graph_evaluates_publish_with_transitive_needs():
+    """Simulate implicit success() across transitive needs for release.yml."""
+    import copy
+
+    workflow = _load_release_workflow()
+    jobs = workflow["jobs"]
+
+    # 1. Published release: check-packaging-changes skipped, build-binaries succeeds -> publish runs.
+    release_results = _simulate_workflow_job_graph(jobs, event_name="release")
+    assert release_results == {
+        "check-packaging-changes": "skipped",
+        "build-binaries": "success",
+        "publish": "success",
+    }
+
+    # 2. Pull request with packaging changes: build-binaries runs, publish stays skipped.
+    pr_packaging_results = _simulate_workflow_job_graph(
+        jobs,
+        event_name="pull_request",
+        job_outputs={"check-packaging-changes": {"should_build": "true"}},
+    )
+    assert pr_packaging_results == {
+        "check-packaging-changes": "success",
+        "build-binaries": "success",
+        "publish": "skipped",
+    }
+
+    # 3. Pull request without packaging changes: build-binaries and publish stay skipped.
+    pr_non_packaging_results = _simulate_workflow_job_graph(
+        jobs,
+        event_name="pull_request",
+        job_outputs={"check-packaging-changes": {"should_build": "false"}},
+    )
+    assert pr_non_packaging_results == {
+        "check-packaging-changes": "success",
+        "build-binaries": "skipped",
+        "publish": "skipped",
+    }
+
+    # 4. Manual workflow_dispatch: build-binaries runs, publish stays skipped.
+    dispatch_results = _simulate_workflow_job_graph(
+        jobs, event_name="workflow_dispatch"
+    )
+    assert dispatch_results == {
+        "check-packaging-changes": "skipped",
+        "build-binaries": "success",
+        "publish": "skipped",
+    }
+
+    # 5. Release with failed build-binaries: publish must not run.
+    failed_build_results = _simulate_workflow_job_graph(
+        jobs,
+        event_name="release",
+        job_outcomes={"build-binaries": "failure"},
+    )
+    assert failed_build_results == {
+        "check-packaging-changes": "skipped",
+        "build-binaries": "failure",
+        "publish": "skipped",
+    }
+
+    # 6. Release with skipped build-binaries: publish must not run.
+    skipped_build_results = _simulate_workflow_job_graph(
+        jobs,
+        event_name="release",
+        job_outcomes={"build-binaries": "skipped"},
+    )
+    assert skipped_build_results == {
+        "check-packaging-changes": "skipped",
+        "build-binaries": "skipped",
+        "publish": "skipped",
+    }
+
+    # 7. Cancelled release run (even after build-binaries succeeded): publish must not run.
+    cancelled_results = _simulate_workflow_job_graph(
+        jobs,
+        event_name="release",
+        cancelled_before={"publish"},
+    )
+    assert cancelled_results == {
+        "check-packaging-changes": "skipped",
+        "build-binaries": "success",
+        "publish": "skipped",
+    }
+
+    # 8. Regression proof: omitting a status check function on publish skips it on release.
+    broken_jobs = copy.deepcopy(jobs)
+    broken_jobs["publish"]["if"] = "github.event_name == 'release'"
+    broken_results = _simulate_workflow_job_graph(broken_jobs, event_name="release")
+    assert broken_results == {
+        "check-packaging-changes": "skipped",
+        "build-binaries": "success",
+        "publish": "skipped",
+    }
 
 
 def test_release_workflow_model_weights_cache_excludes_pyproject_toml():
