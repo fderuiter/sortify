@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "2a052b0395ca3d86c0d2c00aa6f866f395bd61eba63531d3fc8e76eb97015301"
+    "checksum": "a1bc18567f821c78a77ef4f8feccbadda2c7bc32fc172c28e9de3e32f71fffdd"
   },
   "classes": [
     {
@@ -738,6 +738,34 @@
               "annotation": "bool",
               "default": "True",
               "name": "clear_manual_edits"
+            }
+          ],
+          "returns": "Any"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "run_preflight_worker",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "visible_only"
+            },
+            {
+              "annotation": "str",
+              "default": "'initial'",
+              "name": "stage"
+            },
+            {
+              "annotation": "dict[str, str] | None",
+              "default": "None",
+              "name": "precomputed_raw_hashes"
             }
           ],
           "returns": "Any"
@@ -2387,6 +2415,34 @@
               "annotation": "bool",
               "default": "True",
               "name": "clear_manual_edits"
+            }
+          ],
+          "returns": "Any"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "run_preflight_worker",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "visible_only"
+            },
+            {
+              "annotation": "str",
+              "default": "'initial'",
+              "name": "stage"
+            },
+            {
+              "annotation": "dict[str, str] | None",
+              "default": "None",
+              "name": "precomputed_raw_hashes"
             }
           ],
           "returns": "Any"
