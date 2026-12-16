@@ -569,3 +569,178 @@ def test_handle_drop_command_and_docs_distinguish_bundles_packages_and_locks(
     assert "Application bundle blocked" in troubleshooting
     assert "macOS document package blocked" in troubleshooting
     assert "Transient lock file" in troubleshooting
+
+
+def test_daemon_scan_filtered_workspace_enforces_daemon_ignores_and_monkeypatch_hooks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_scan_filtered_workspace preserves daemon ignore patterns, active-write checks, and monkeypatch hooks."""
+    import app.core.path_utils as path_utils
+
+    ws = tmp_path / "watched"
+    ws.mkdir()
+
+    safe_file = ws / "report.txt"
+    safe_file.write_text("finished report")
+    custom_skip = ws / "custom_skip.txt"
+    custom_skip.write_text("skip via custom hook")
+
+    # Daemon-specific metadata/cache patterns
+    for name in ("sortify.db", "settings.json", "plan.json", "autosorter.log"):
+        (ws / name).write_text("metadata")
+    pycache_dir = ws / "__pycache__"
+    pycache_dir.mkdir()
+    (pycache_dir / "mod.pyc").write_text("bytecode")
+
+    # Session directory name inside workspace
+    session_dir_name = path_utils.get_session_base_dir().name
+    session_like_dir = ws / session_dir_name
+    session_like_dir.mkdir()
+    (session_like_dir / "session_item.txt").write_text("session file")
+
+    # Companion locks and open write handle
+    locked_doc = ws / "draft.docx"
+    locked_doc.write_text("locked")
+    (ws / "~$draft.docx").write_text("office lock")
+    part_doc = ws / "video.mp4"
+    part_doc.write_text("partial")
+    (ws / "video.mp4.part").write_text("sidecar")
+    stream_file = ws / "capture.mkv"
+    stream_file.write_text("streaming")
+
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    settings.PROTECTED_PATHS = []
+    settings.SCAN_MAX_DEPTH = 3
+    daemon = ContinuousWatchdogDaemon(base_dir=str(ws), settings=settings)
+
+    def fake_open_write(path: str) -> bool:
+        return os.path.abspath(path) == os.path.abspath(str(stream_file))
+
+    # 1. Default unpatched scan filters daemon patterns, companion locks, and open write handles
+    with patch(
+        "app.core.resilient_file_ops.has_open_write_handle", side_effect=fake_open_write
+    ):
+        files = daemon._scan_filtered_workspace(resolve_paths=False)
+    assert sorted(files) == ["custom_skip.txt", "report.txt"]
+
+    # 2. Monkeypatched get_files_recursively still runs ScanFilter and sf.is_actively_written
+    synthetic_paths = [
+        "report.txt",
+        "settings.json",
+        "downloading.crdownload",
+        "draft.docx",
+        "capture.mkv",
+    ]
+    with (
+        monkeypatch.context() as mp,
+        patch(
+            "app.core.resilient_file_ops.has_open_write_handle",
+            side_effect=fake_open_write,
+        ),
+    ):
+        mp.setattr(
+            "app.core.daemon.get_files_recursively", lambda _base: list(synthetic_paths)
+        )
+        patched_scan_files = daemon._scan_filtered_workspace(resolve_paths=False)
+    assert patched_scan_files == ["report.txt"]
+
+    # 3. Monkeypatched daemon.should_ignore_path override is honored
+    with (
+        monkeypatch.context() as mp,
+        patch(
+            "app.core.resilient_file_ops.has_open_write_handle",
+            side_effect=fake_open_write,
+        ),
+    ):
+        mp.setattr(
+            daemon,
+            "should_ignore_path",
+            lambda p: os.path.basename(p) != "report.txt",
+        )
+        custom_ignore_files = daemon._scan_filtered_workspace(resolve_paths=False)
+    assert custom_ignore_files == ["report.txt"]
+
+    # 4. Monkeypatched daemon._is_file_actively_written override is honored
+    active_write_checked: list[str] = []
+
+    def custom_active_write(abs_path: str) -> bool:
+        active_write_checked.append(os.path.basename(abs_path))
+        return os.path.basename(abs_path) == "custom_skip.txt"
+
+    with (
+        monkeypatch.context() as mp,
+        patch(
+            "app.core.resilient_file_ops.has_open_write_handle",
+            side_effect=fake_open_write,
+        ),
+    ):
+        mp.setattr(daemon, "_is_file_actively_written", custom_active_write)
+        custom_active_files = daemon._scan_filtered_workspace(resolve_paths=False)
+    assert custom_active_files == ["report.txt"]
+    assert sorted(active_write_checked) == ["custom_skip.txt", "report.txt"]
+
+
+def test_daemon_scan_filtered_workspace_batches_scandir_session_dir_and_active_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression: 50-file daemon scan uses O(1) scandir and get_session_base_dir with zero standalone active-write calls."""
+    import app.core.path_utils as path_utils
+    import app.core.resilient_file_ops as rfo
+    import app.core.scanner as scanner_mod
+
+    ws = tmp_path / "workspace_50"
+    ws.mkdir()
+    for i in range(50):
+        (ws / f"doc_{i:02d}.txt").write_text(f"document {i}")
+
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    settings.PROTECTED_PATHS = []
+    settings.SCAN_MAX_DEPTH = 0
+    daemon = ContinuousWatchdogDaemon(base_dir=str(ws), settings=settings)
+
+    ws_abs = os.path.abspath(str(ws))
+    orig_scandir = os.scandir
+    orig_get_session_base_dir = path_utils.get_session_base_dir
+    orig_has_companion = scanner_mod.has_active_companion_file
+    orig_has_open_write = rfo.has_open_write_handle
+
+    ws_scandir_calls = 0
+    session_base_calls = 0
+    companion_calls = 0
+    open_write_calls = 0
+
+    def counting_scandir(path: str | os.PathLike[str] = ".") -> Any:
+        nonlocal ws_scandir_calls
+        if os.path.abspath(os.fspath(path)) == ws_abs:
+            ws_scandir_calls += 1
+        return orig_scandir(path)
+
+    def counting_session_base() -> Path:
+        nonlocal session_base_calls
+        session_base_calls += 1
+        return orig_get_session_base_dir()
+
+    def counting_companion(path_str: str, ignored_extensions: Any = None) -> bool:
+        nonlocal companion_calls
+        companion_calls += 1
+        return orig_has_companion(path_str, ignored_extensions=ignored_extensions)
+
+    def counting_open_write(path: str) -> bool:
+        nonlocal open_write_calls
+        open_write_calls += 1
+        return orig_has_open_write(path)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "scandir", counting_scandir)
+        mp.setattr(path_utils, "get_session_base_dir", counting_session_base)
+        mp.setattr(scanner_mod, "has_active_companion_file", counting_companion)
+        mp.setattr(rfo, "has_open_write_handle", counting_open_write)
+        mp.setattr(rfo, "_DEFAULT_HAS_OPEN_WRITE_HANDLE", counting_open_write)
+
+        files = daemon._scan_filtered_workspace(resolve_paths=False)
+
+    assert len(files) == 50
+    assert ws_scandir_calls == 1
+    assert session_base_calls == 1
+    assert companion_calls == 0
+    assert open_write_calls == 0
