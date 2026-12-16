@@ -38,13 +38,28 @@ def test_release_workflow_attestations_and_sbom():
         "attestations": "write",
     }
     assert publish.get("needs") == "build-binaries"
-    assert publish.get("if") == "github.event_name == 'release'"
+    publish_if = str(publish.get("if", ""))
+    assert "!cancelled()" in publish_if
+    assert "needs.build-binaries.result == 'success'" in publish_if
+    assert "github.event_name == 'release'" in publish_if
+    assert "github.event_name == 'workflow_dispatch'" in publish_if
+    assert "inputs.release_tag != ''" in publish_if
+
+    triggers = workflow.get("on", workflow.get(True))
+    dispatch_inputs = (triggers.get("workflow_dispatch") or {}).get("inputs") or {}
+    release_tag_input = dispatch_inputs.get("release_tag") or {}
+    assert release_tag_input.get("required") is False
+    assert release_tag_input.get("default") == ""
+    assert release_tag_input.get("type") == "string"
 
     build_steps = jobs["build-binaries"].get("steps", [])
     checkouts = _steps_using(build_steps, "actions/checkout")
     assert checkouts and all(
         s.get("with", {}).get("persist-credentials") is False for s in checkouts
     )
+    assert (checkouts[0].get("with") or {}).get(
+        "ref"
+    ) == "${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || '' }}"
 
     # 2. Anchore Syft SBOM steps check (scoped to shipped bundle and model archive)
     syft_steps = _steps_using(build_steps, "anchore/sbom-action")
@@ -195,9 +210,13 @@ def test_release_workflow_attestations_and_sbom():
 
     # 5. Upload Release Artifacts step check
     release_steps = _steps_using(publish_steps, "softprops/action-gh-release")
-    assert len(release_steps) > 0, (
-        "Missing softprops/action-gh-release step in release.yml"
+    assert len(release_steps) == 2, (
+        "Expected softprops/action-gh-release steps for both binary archives and model weights in release.yml"
     )
+    for release_step in release_steps:
+        assert (release_step.get("with") or {}).get("tag_name") == (
+            "${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.event.release.tag_name }}"
+        )
     files = release_steps[0].get("with", {}).get("files", "")
     assert "dist/${{ matrix.artifact_name }}.sbom.json" in files
     assert "smart-autosorter-models.zip.sbom.json" not in files
@@ -679,6 +698,362 @@ def test_release_workflow_gates_pr_builds_on_packaging_changes():
     assert "github.event_name != 'pull_request'" in build_if
     assert "needs.check-packaging-changes.outputs.should_build == 'true'" in build_if
     assert "needs.check-packaging-changes.result == 'failure'" in build_if
+
+
+def _normalize_needs(raw_needs: object) -> list[str]:
+    if raw_needs is None:
+        return []
+    if isinstance(raw_needs, str):
+        return [raw_needs]
+    if isinstance(raw_needs, list):
+        return [str(item) for item in raw_needs]
+    raise TypeError(f"Unsupported needs value: {raw_needs!r}")
+
+
+def _evaluate_gha_expression(
+    expr: str,
+    *,
+    event_name: str,
+    inputs: dict[str, str],
+    needs_results: dict[str, str],
+    needs_outputs: dict[str, dict[str, str]],
+    ancestor_results: dict[str, str],
+    cancelled: bool,
+) -> bool:
+    """Evaluate a GitHub Actions job `if` expression with status-check semantics."""
+    import re
+
+    stripped = expr.strip()
+    if stripped.startswith("${{") and stripped.endswith("}}"):
+        stripped = stripped[3:-2].strip()
+
+    token_re = re.compile(
+        r"\s*(?:(&&|\|\||==|!=|[()!])|'([^']*)'|([A-Za-z_][A-Za-z0-9_.-]*))"
+    )
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    while pos < len(stripped):
+        match = token_re.match(stripped, pos)
+        if not match:
+            raise ValueError(f"Unexpected token at {pos} in expression: {stripped!r}")
+        op, string_lit, ident = match.groups()
+        if op is not None:
+            tokens.append(("OP", op))
+        elif string_lit is not None:
+            tokens.append(("STR", string_lit))
+        elif ident is not None:
+            tokens.append(("IDENT", ident))
+        pos = match.end()
+
+    idx = 0
+
+    def peek() -> tuple[str, str] | None:
+        return tokens[idx] if idx < len(tokens) else None
+
+    def consume(expected: str | None = None) -> tuple[str, str]:
+        nonlocal idx
+        tok = tokens[idx]
+        if expected is not None and tok[1] != expected:
+            raise ValueError(f"Expected {expected!r}, got {tok!r} in {stripped!r}")
+        idx += 1
+        return tok
+
+    def _status_success() -> bool:
+        if cancelled:
+            return False
+        return all(res == "success" for res in ancestor_results.values())
+
+    def _status_failure() -> bool:
+        if cancelled:
+            return False
+        return any(res == "failure" for res in ancestor_results.values())
+
+    def parse_or() -> object:
+        val = parse_and()
+        while (tok := peek()) is not None and tok == ("OP", "||"):
+            consume("||")
+            rhs = parse_and()
+            val = bool(val) or bool(rhs)
+        return val
+
+    def parse_and() -> object:
+        val = parse_eq()
+        while (tok := peek()) is not None and tok == ("OP", "&&"):
+            consume("&&")
+            rhs = parse_eq()
+            val = bool(val) and bool(rhs)
+        return val
+
+    def parse_eq() -> object:
+        val = parse_unary()
+        while (tok := peek()) is not None and tok[0] == "OP" and tok[1] in {"==", "!="}:
+            op = consume()[1]
+            rhs = parse_unary()
+            val = (val == rhs) if op == "==" else (val != rhs)
+        return val
+
+    def parse_unary() -> object:
+        if (tok := peek()) is not None and tok == ("OP", "!"):
+            consume("!")
+            return not bool(parse_unary())
+        return parse_primary()
+
+    def parse_primary() -> object:
+        tok = consume()
+        if tok == ("OP", "("):
+            val = parse_or()
+            consume(")")
+            return val
+        if tok[0] == "STR":
+            return tok[1]
+        if tok[0] == "IDENT":
+            name = tok[1]
+            if peek() == ("OP", "("):
+                consume("(")
+                consume(")")
+                if name == "always":
+                    return True
+                if name == "cancelled":
+                    return cancelled
+                if name == "success":
+                    return _status_success()
+                if name == "failure":
+                    return _status_failure()
+                raise ValueError(f"Unsupported function call: {name}()")
+            if name == "true":
+                return True
+            if name == "false":
+                return False
+            if name == "github.event_name":
+                return event_name
+            if name.startswith("inputs."):
+                return inputs.get(name.removeprefix("inputs."), "")
+            if name.startswith("needs."):
+                parts = name.split(".")
+                if len(parts) == 3 and parts[2] == "result":
+                    return needs_results.get(parts[1], "")
+                if len(parts) == 4 and parts[2] == "outputs":
+                    return needs_outputs.get(parts[1], {}).get(parts[3], "")
+            raise ValueError(f"Unsupported identifier: {name!r}")
+        raise ValueError(f"Unexpected token: {tok!r}")
+
+    result = parse_or()
+    if idx != len(tokens):
+        raise ValueError(f"Trailing tokens in expression: {tokens[idx:]!r}")
+    return bool(result)
+
+
+def _simulate_workflow_graph(
+    workflow: dict[str, object],
+    *,
+    event_name: str,
+    inputs: dict[str, str] | None = None,
+    job_outcomes: dict[str, str] | None = None,
+    job_outputs: dict[str, dict[str, str]] | None = None,
+    cancelled: bool = False,
+) -> dict[str, str]:
+    """Simulate GitHub Actions job scheduling including transitive-skip rules.
+
+    Per GitHub Actions workflow syntax:
+    - A job without an explicit status check function (`always()`, `success()`,
+      `failure()`, `cancelled()`) in its `if:` expression has an implicit
+      `success()` prefix.
+    - `success()` is true only when the run is not cancelled and every job in
+      the current job's transitive `needs` ancestry finished with `success`
+      (not `failure`, `cancelled`, or `skipped`).
+    """
+    import re
+
+    status_fn_re = re.compile(r"\b(?:always|success|failure|cancelled)\s*\(\s*\)")
+    jobs = workflow["jobs"]
+    assert isinstance(jobs, dict)
+
+    resolved_inputs = dict(inputs or {})
+    outcomes = dict(job_outcomes or {})
+    outputs = dict(job_outputs or {})
+
+    # Topological order of jobs based on `needs`.
+    deps_map = {
+        job_id: _normalize_needs(job_cfg.get("needs"))
+        for job_id, job_cfg in jobs.items()
+    }
+    ordered: list[str] = []
+    visited: set[str] = set()
+
+    def _visit(jid: str) -> None:
+        if jid in visited:
+            return
+        for dep in deps_map[jid]:
+            _visit(dep)
+        visited.add(jid)
+        ordered.append(jid)
+
+    for jid in jobs:
+        _visit(jid)
+
+    def _transitive_ancestors(jid: str) -> set[str]:
+        ancestors: set[str] = set()
+        stack = list(deps_map[jid])
+        while stack:
+            cur = stack.pop()
+            if cur not in ancestors:
+                ancestors.add(cur)
+                stack.extend(deps_map[cur])
+        return ancestors
+
+    results: dict[str, str] = {}
+    for job_id in ordered:
+        job_cfg = jobs[job_id]
+        raw_if = job_cfg.get("if")
+        ancestors = _transitive_ancestors(job_id)
+        ancestor_results = {anc: results[anc] for anc in ancestors}
+        direct_results = {dep: results[dep] for dep in deps_map[job_id]}
+        direct_outputs = {
+            dep: (outputs.get(dep, {}) if results[dep] == "success" else {})
+            for dep in deps_map[job_id]
+        }
+
+        if raw_if is None:
+            effective_if = "success()"
+        else:
+            raw_if_str = str(raw_if).strip()
+            inner = (
+                raw_if_str[3:-2].strip()
+                if raw_if_str.startswith("${{") and raw_if_str.endswith("}}")
+                else raw_if_str
+            )
+            if status_fn_re.search(inner):
+                effective_if = inner
+            else:
+                effective_if = f"success() && ({inner})"
+
+        should_run = _evaluate_gha_expression(
+            effective_if,
+            event_name=event_name,
+            inputs=resolved_inputs,
+            needs_results=direct_results,
+            needs_outputs=direct_outputs,
+            ancestor_results=ancestor_results,
+            cancelled=cancelled,
+        )
+        if not should_run:
+            results[job_id] = "skipped"
+        else:
+            results[job_id] = outcomes.get(job_id, "success")
+
+    return results
+
+
+def test_release_workflow_publish_transitive_skip_graph():
+    """Simulate GitHub Actions transitive-skip rules across release, dispatch, and PR events."""
+    import copy
+
+    workflow = _load_release_workflow()
+
+    # 1. Published release: check-packaging-changes is skipped, build-binaries succeeds -> publish MUST run.
+    assert _simulate_workflow_graph(workflow, event_name="release") == {
+        "check-packaging-changes": "skipped",
+        "build-binaries": "success",
+        "publish": "success",
+    }
+
+    # 2. Published release where build-binaries fails -> publish MUST be skipped.
+    assert _simulate_workflow_graph(
+        workflow,
+        event_name="release",
+        job_outcomes={"build-binaries": "failure"},
+    ) == {
+        "check-packaging-changes": "skipped",
+        "build-binaries": "failure",
+        "publish": "skipped",
+    }
+
+    # 3. Cancelled release run -> publish MUST be skipped.
+    assert _simulate_workflow_graph(
+        workflow,
+        event_name="release",
+        cancelled=True,
+    ) == {
+        "check-packaging-changes": "skipped",
+        "build-binaries": "skipped",
+        "publish": "skipped",
+    }
+
+    # 4. Manual backfill dispatch with release_tag -> publish MUST run after build-binaries succeeds.
+    assert _simulate_workflow_graph(
+        workflow,
+        event_name="workflow_dispatch",
+        inputs={"release_tag": "v0.1.0"},
+    ) == {
+        "check-packaging-changes": "skipped",
+        "build-binaries": "success",
+        "publish": "success",
+    }
+
+    # 5. Manual backfill dispatch where build-binaries fails -> publish MUST be skipped.
+    assert _simulate_workflow_graph(
+        workflow,
+        event_name="workflow_dispatch",
+        inputs={"release_tag": "v0.1.0"},
+        job_outcomes={"build-binaries": "failure"},
+    ) == {
+        "check-packaging-changes": "skipped",
+        "build-binaries": "failure",
+        "publish": "skipped",
+    }
+
+    # 6. Manual dry-run dispatch with empty release_tag -> build runs, publish MUST be skipped.
+    assert _simulate_workflow_graph(
+        workflow,
+        event_name="workflow_dispatch",
+        inputs={"release_tag": ""},
+    ) == {
+        "check-packaging-changes": "skipped",
+        "build-binaries": "success",
+        "publish": "skipped",
+    }
+
+    # 7. Pull request with packaging changes -> build runs, publish MUST be skipped.
+    assert _simulate_workflow_graph(
+        workflow,
+        event_name="pull_request",
+        job_outputs={"check-packaging-changes": {"should_build": "true"}},
+    ) == {
+        "check-packaging-changes": "success",
+        "build-binaries": "success",
+        "publish": "skipped",
+    }
+
+    # 8. Pull request without packaging changes -> build and publish MUST be skipped.
+    assert _simulate_workflow_graph(
+        workflow,
+        event_name="pull_request",
+        job_outputs={"check-packaging-changes": {"should_build": "false"}},
+    ) == {
+        "check-packaging-changes": "success",
+        "build-binaries": "skipped",
+        "publish": "skipped",
+    }
+
+    # 9. Pull request where check-packaging-changes fails (fail-closed) -> build runs, publish MUST be skipped.
+    assert _simulate_workflow_graph(
+        workflow,
+        event_name="pull_request",
+        job_outcomes={"check-packaging-changes": "failure"},
+    ) == {
+        "check-packaging-changes": "failure",
+        "build-binaries": "success",
+        "publish": "skipped",
+    }
+
+    # 10. Regression proof: omitting a status check function on publish reproduces the silent transitive skip.
+    broken_workflow = copy.deepcopy(workflow)
+    broken_workflow["jobs"]["publish"]["if"] = "github.event_name == 'release'"
+    assert _simulate_workflow_graph(broken_workflow, event_name="release") == {
+        "check-packaging-changes": "skipped",
+        "build-binaries": "success",
+        "publish": "skipped",
+    }
 
 
 def test_release_workflow_model_weights_cache_excludes_pyproject_toml():
