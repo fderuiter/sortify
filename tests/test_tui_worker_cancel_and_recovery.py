@@ -33,6 +33,26 @@ def _make_app(tmp_path: Path) -> AutoSorterTUI:
     return AutoSorterTUI(settings=settings, base_dir=str(tmp_path))
 
 
+async def _click_button_when_settled(
+    pilot: Any, app: AutoSorterTUI, selector: str
+) -> None:
+    """Wait for cascading layout/scrollbar reflows to settle, then click button center."""
+    btn = app.query_one(selector, Button)
+    prev_region = None
+    for _ in range(10):
+        await pilot.pause()
+        curr_region = btn.region
+        if (
+            curr_region.width > 0
+            and curr_region.height > 0
+            and curr_region == prev_region
+        ):
+            break
+        prev_region = curr_region
+    offset = (max(0, btn.region.width // 2), max(0, btn.region.height // 2))
+    assert await pilot.click(selector, offset=offset) is True
+
+
 def test_cancel_scan_via_inline_button_preserves_plan_and_selection(
     tmp_path: Path,
 ) -> None:
@@ -94,7 +114,9 @@ def test_cancel_scan_via_inline_button_preserves_plan_and_selection(
                     assert btn_cancel.display is True
                     assert "Cancel" in str(btn_cancel.label)
 
-                    await pilot.click("#btn-cancel-operation")
+                    await _click_button_when_settled(
+                        pilot, app, "#btn-cancel-operation"
+                    )
                     await pilot.pause()
 
                     assert await asyncio.to_thread(observed_cancel.wait, 5.0)
@@ -339,7 +361,7 @@ def test_scan_worker_failure_shows_sanitized_toast_and_recovery_banner_with_retr
 
             # Clicking Retry clears banner and re-runs action_scan_directory
             with patch.object(app, "action_scan_directory") as mock_retry_scan:
-                await pilot.click("#btn-alert-retry")
+                await _click_button_when_settled(pilot, app, "#btn-alert-retry")
                 await pilot.pause()
                 assert mock_retry_scan.called
                 assert banner.display is False
@@ -353,7 +375,7 @@ def test_scan_worker_failure_shows_sanitized_toast_and_recovery_banner_with_retr
 
             assert banner.display is True
             with patch.object(app, "action_scan_subfolders") as mock_retry_sub:
-                await pilot.click("#btn-alert-retry")
+                await _click_button_when_settled(pilot, app, "#btn-alert-retry")
                 await pilot.pause()
                 mock_retry_sub.assert_called_once_with(from_character=False)
 
@@ -401,7 +423,7 @@ def test_execute_worker_failure_sets_failed_and_retries_exact_operation(
             assert "Disk full" in str(banner.render())
 
             with patch.object(app, "run_execute_worker") as mock_retry_exec:
-                await pilot.click("#btn-alert-retry")
+                await _click_button_when_settled(pilot, app, "#btn-alert-retry")
                 await pilot.pause()
                 mock_retry_exec.assert_called_once_with(
                     exec_plan_override=sample_plan,
@@ -458,7 +480,7 @@ def test_dismiss_error_banner_restores_active_validation_warnings(
             assert app.query_one("#alert-banner-actions", Horizontal).display is True
 
             # Click Dismiss -> restores validation warning and hides Retry/Dismiss actions
-            await pilot.click("#btn-alert-dismiss")
+            await _click_button_when_settled(pilot, app, "#btn-alert-dismiss")
             await pilot.pause()
 
             assert banner.display is True
