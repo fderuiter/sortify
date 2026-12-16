@@ -66,12 +66,15 @@ class AppSession:
         self._closed = False
 
         try:
-            if getattr(self.settings, "AI_CONSENT_GRANTED", None):
-                try:
-                    from app.core.shared_registry import SharedModelRegistry
+            from app.core.consent import is_ai_consent_granted
+            from app.core.shared_registry import SharedModelRegistry
 
+            SharedModelRegistry.get_instance().rebind_settings(self.settings)
+            if is_ai_consent_granted(self.settings):
+                try:
                     jev_engine = SharedModelRegistry.get_instance().get_jev_classifier()
-                    jev_engine.set_database(str(self.store.path), self.db_worker)
+                    if jev_engine is not None:
+                        jev_engine.set_database(str(self.store.path), self.db_worker)
                 except Exception:
                     logger.warning(
                         "Failed to attach database to JEV classifier for session %s",

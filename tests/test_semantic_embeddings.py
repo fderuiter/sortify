@@ -1332,21 +1332,30 @@ def test_cold_init_walks_and_hashes_onnx_once(db, temp_dir):
             hash_calls += 1
         return expected_hash
 
-    with (
-        patch.dict(sys.modules, {"onnxruntime": mock_ort}),
-        patch("os.walk", side_effect=counting_walk),
-        patch(
-            "app.core.resilient_file_ops.resilient_file_hash",
-            side_effect=counting_hash,
-        ),
-    ):
-        manager = SemanticEmbeddingManager(
-            db, model_path=str(model_dir), force_validation=True
-        )
-        assert manager.is_model_valid is True
-        assert manager.dimensions == 384
-        assert walk_calls == 1
-        assert hash_calls == 1
+    from types import SimpleNamespace
+
+    from app.core.shared_registry import SharedModelRegistry
+
+    registry = SharedModelRegistry.get_instance()
+    registry.bind_settings(SimpleNamespace(AI_CONSENT_GRANTED=True, MODEL_THREADS=2))
+    try:
+        with (
+            patch.dict(sys.modules, {"onnxruntime": mock_ort}),
+            patch("os.walk", side_effect=counting_walk),
+            patch(
+                "app.core.resilient_file_ops.resilient_file_hash",
+                side_effect=counting_hash,
+            ),
+        ):
+            manager = SemanticEmbeddingManager(
+                db, model_path=str(model_dir), force_validation=True
+            )
+            assert manager.is_model_valid is True
+            assert manager.dimensions == 384
+            assert walk_calls == 1
+            assert hash_calls == 1
+    finally:
+        registry.clear_cached_settings()
 
 
 def test_runtime_inference_failure_marks_invalid_and_skips_batch_retries(db, temp_dir):

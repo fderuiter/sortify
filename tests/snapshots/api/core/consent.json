@@ -1,0 +1,123 @@
+{
+  "_metadata": {
+    "checksum": "e87effc78a0f4d233f3859a22125f4251f6f137c56a5fd9d03ed46603b198974"
+  },
+  "classes": [
+    {
+      "class_name": "RevocationResult",
+      "decorators": [
+        "@dataclass(slots=True)"
+      ],
+      "methods": []
+    }
+  ],
+  "functions": [
+    {
+      "async": false,
+      "decorators": [],
+      "name": "disable_ai_consent_settings",
+      "parameters": [
+        {
+          "annotation": "Any",
+          "default": null,
+          "name": "settings"
+        },
+        {
+          "annotation": "Callable[[], None] | None",
+          "default": "None",
+          "name": "persist_settings"
+        }
+      ],
+      "returns": "None"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "get_model_cache_footprint_mb",
+      "parameters": [],
+      "returns": "float"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "get_vector_count",
+      "parameters": [
+        {
+          "annotation": "Any",
+          "default": "None",
+          "name": "db"
+        }
+      ],
+      "returns": "int"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "is_ai_consent_granted",
+      "parameters": [
+        {
+          "annotation": "Any",
+          "default": null,
+          "name": "settings"
+        }
+      ],
+      "returns": "bool"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "revoke_ai_consent_core",
+      "parameters": [
+        {
+          "annotation": "Any",
+          "default": null,
+          "name": "settings"
+        },
+        {
+          "annotation": "Any",
+          "default": "None",
+          "name": "db"
+        },
+        {
+          "annotation": "Callable[[], None] | None",
+          "default": "None",
+          "name": "persist_settings"
+        },
+        {
+          "annotation": "bool",
+          "default": "True",
+          "name": "async_purge"
+        },
+        {
+          "annotation": "Callable[[bool, Exception | None], None] | None",
+          "default": "None",
+          "name": "on_purge_done"
+        }
+      ],
+      "returns": "RevocationResult"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "scrub_and_purge_ai_artifacts",
+      "parameters": [
+        {
+          "annotation": "Any",
+          "default": "None",
+          "name": "db"
+        },
+        {
+          "annotation": "bool",
+          "default": "True",
+          "name": "async_purge"
+        },
+        {
+          "annotation": "Callable[[bool, Exception | None], None] | None",
+          "default": "None",
+          "name": "on_purge_done"
+        }
+      ],
+      "returns": "RevocationResult"
+    }
+  ]
+}

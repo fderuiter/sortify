@@ -45,7 +45,7 @@ def test_settings_vision_engine_default_and_validation(tmp_path):
 
 
 def test_vlm_router_florence2_image_extraction(mocker):
-    mock_settings = Settings(VISION_ENGINE="florence-2")
+    mock_settings = Settings(VISION_ENGINE="florence-2", AI_CONSENT_GRANTED=True)
 
     mock_image = MagicMock()
     mock_image.size = (800, 600)
@@ -73,7 +73,7 @@ def test_vlm_router_florence2_image_extraction(mocker):
 
 
 def test_vlm_router_florence2_scanned_pdf_extraction(mocker):
-    mock_settings = Settings(VISION_ENGINE="florence-2")
+    mock_settings = Settings(VISION_ENGINE="florence-2", AI_CONSENT_GRANTED=True)
 
     mocker.patch("builtins.open", mocker.mock_open())
 
@@ -114,7 +114,7 @@ def test_vlm_router_florence2_scanned_pdf_extraction(mocker):
 
 
 def test_vlm_router_fallback_on_florence2_exception(mocker, caplog):
-    mock_settings = Settings(VISION_ENGINE="florence-2")
+    mock_settings = Settings(VISION_ENGINE="florence-2", AI_CONSENT_GRANTED=True)
 
     mock_image = MagicMock()
     mock_image.size = (500, 500)

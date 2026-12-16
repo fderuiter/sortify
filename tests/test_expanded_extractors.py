@@ -666,7 +666,9 @@ def test_bmp_tiff_and_webp_ocr_respect_dimension_and_timeout_limits(tmp_path, mo
         "app.core.extractor_strategies.get_ocr_reader", return_value=fake_reader
     )
 
-    settings = Settings(IMAGE_MAX_DIMENSION=500, VISION_ENGINE="easyocr")
+    settings = Settings(
+        AI_CONSENT_GRANTED=True, IMAGE_MAX_DIMENSION=500, VISION_ENGINE="easyocr"
+    )
 
     bmp_path = tmp_path / "scan.bmp"
     Image.new("RGB", (1200, 800), color=(255, 255, 255)).save(bmp_path, format="BMP")
@@ -699,7 +701,10 @@ def test_bmp_tiff_and_webp_ocr_respect_dimension_and_timeout_limits(tmp_path, mo
 
     fake_reader.readtext.side_effect = _slow_readtext
     timeout_settings = Settings(
-        IMAGE_MAX_DIMENSION=500, VISION_ENGINE="easyocr", VISUAL_TIMEOUT=1
+        AI_CONSENT_GRANTED=True,
+        IMAGE_MAX_DIMENSION=500,
+        VISION_ENGINE="easyocr",
+        VISUAL_TIMEOUT=1,
     )
     timeout_chunks = list(
         build_corpus_generator(

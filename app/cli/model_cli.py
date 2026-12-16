@@ -536,6 +536,12 @@ def handle_model_command(args: argparse.Namespace, settings: AppSettings) -> boo
                 json_mode=is_json,
                 exit_code=1,
             )
+        try:
+            from app.core.db import Database
+
+            Database.scrub_all_vectors()
+        except (RuntimeError, OSError, AttributeError):
+            pass
         payload = {
             "status": "removed",
             **removed,

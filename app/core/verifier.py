@@ -74,12 +74,21 @@ def check_ai_status(settings) -> tuple[bool, str | None]:
     """
     import sys
 
+    from app.core.consent import is_ai_consent_granted
     from app.core.path_utils import get_base_path, get_meipass_dir, is_packaged
 
-    if settings is not None and getattr(settings, "AI_CONSENT_GRANTED", None) is False:
+    if not is_ai_consent_granted(settings):
+        if (
+            settings is not None
+            and getattr(settings, "AI_CONSENT_GRANTED", None) is False
+        ):
+            return (
+                False,
+                "AI processing is disabled because AI consent has been revoked.",
+            )
         return (
             False,
-            "AI processing is disabled because AI consent has been revoked.",
+            "AI processing is disabled because AI consent has not been granted yet.",
         )
 
     is_sandboxed = is_packaged()

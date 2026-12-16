@@ -2061,7 +2061,11 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                 if shared_jev_classifier is not None
                 else self._load_jev_classifier()
             )
-            jev_res = await asyncio.to_thread(jev_engine.classify, abs_path)
+            jev_res = (
+                await asyncio.to_thread(jev_engine.classify, abs_path)
+                if jev_engine is not None
+                else None
+            )
             if (
                 jev_res
                 and getattr(jev_res, "is_classified", False)
