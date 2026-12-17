@@ -10,6 +10,7 @@ on:
   # broken release pipeline is caught before a release is published. The
   # publish job only runs for releases and is skipped for these runs.
   pull_request:
+    types: [opened, synchronize, reopened, closed]
     branches: [ main ]
     paths:
       - '.github/actions/setup-python-uv/**'
@@ -51,7 +52,7 @@ permissions: {}
 jobs:
   check-packaging-changes:
     name: Check Packaging Changes
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && github.event.action != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

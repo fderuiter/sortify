@@ -154,13 +154,16 @@ def test_ci_workflow_triggers_and_changes_path_filter_job():
     assert "push" not in triggers, (
         "ci.yml must not trigger on push to main (PR + merge_group + workflow_dispatch only)"
     )
-    assert (triggers.get("pull_request") or {}).get("branches") == ["main"]
+    pr_trigger = triggers.get("pull_request") or {}
+    assert pr_trigger.get("types") == ["opened", "synchronize", "reopened", "closed"]
+    assert pr_trigger.get("branches") == ["main"]
     assert (triggers.get("merge_group") or {}).get("branches") == ["main"]
     assert "workflow_dispatch" in triggers
 
     jobs = workflow.get("jobs", {})
     assert "changes" in jobs, "Missing 'changes' path-filter job in ci.yml"
     changes_job = jobs["changes"]
+    assert changes_job.get("if") == "github.event.action != 'closed'"
     assert changes_job.get("runs-on") == "ubuntu-latest"
     assert changes_job.get("permissions") == {"contents": "read"}
     assert changes_job.get("timeout-minutes") == 5
@@ -653,7 +656,7 @@ def test_required_ci_gate_depends_on_all_upstream_jobs_and_fails_closed():
     job = jobs["required-ci"]
     assert job.get("name") == "Required CI"
     assert job.get("runs-on") == "ubuntu-latest"
-    assert job.get("if") == "${{ always() }}"
+    assert job.get("if") == "${{ always() && github.event.action != 'closed' }}"
 
     expected_upstream = set(PARALLEL_CI_JOBS) | {
         "changes",
@@ -4538,72 +4541,80 @@ def test_ci_lychee_runs_offline_for_deterministic_pr_link_and_anchor_checks():
 
 
 @pytest.mark.parametrize(
-    ("cancel_workflow_name", "target_workflow_name"),
+    ("removed_workflow_name", "target_workflow_name", "guarded_jobs"),
     [
-        ("cancel-closed-pr-ci.yml", "ci.yml"),
-        ("cancel-closed-pr-release.yml", "release.yml"),
-        ("cancel-closed-pr-pypi.yml", "pypi.yml"),
+        (
+            "cancel-closed-pr-ci.yml",
+            "ci.yml",
+            {
+                "changes": "github.event.action != 'closed'",
+                "coverage-gate": (
+                    "success() && needs.changes.outputs.run_tests == 'true' "
+                    "&& needs.build-and-test.result == 'success'"
+                ),
+                "required-ci": "${{ always() && github.event.action != 'closed' }}",
+            },
+        ),
+        (
+            "cancel-closed-pr-release.yml",
+            "release.yml",
+            {
+                "check-packaging-changes": (
+                    "github.event_name == 'pull_request' "
+                    "&& github.event.action != 'closed'"
+                ),
+            },
+        ),
+        (
+            "cancel-closed-pr-pypi.yml",
+            "pypi.yml",
+            {
+                "build-pypi": "github.event.action != 'closed'",
+            },
+        ),
     ],
 )
-def test_closed_pr_cancel_workflows_match_target_concurrency_and_use_zero_runners(
-    cancel_workflow_name: str,
+def test_closed_pr_cancellation_is_handled_inline_in_target_workflows(
+    removed_workflow_name: str,
     target_workflow_name: str,
+    guarded_jobs: dict[str, str],
 ):
-    """Dedicated closed-PR cancel workflows must share exact PR concurrency groups with their targets at zero runner cost."""
+    """Target workflows must cancel closed PRs inline rather than via isolated standalone cancel workflows."""
     workflows_dir = Path(".github/workflows")
-    cancel_path = workflows_dir / cancel_workflow_name
-    target_path = workflows_dir / target_workflow_name
-    assert cancel_path.is_file(), f"Missing {cancel_path.as_posix()}"
+    removed_path = workflows_dir / removed_workflow_name
+    assert not removed_path.exists(), (
+        f"Standalone {removed_path.as_posix()} must be removed because concurrency groups are workflow-scoped"
+    )
 
-    cancel_wf = yaml.safe_load(cancel_path.read_text(encoding="utf-8"))
+    actionlint_cfg = yaml.safe_load(
+        Path(".github/actionlint.yaml").read_text(encoding="utf-8")
+    )
+    paths_cfg = actionlint_cfg.get("paths") or {}
+    assert ".github/workflows/cancel-closed-pr-*.yml" not in paths_cfg
+
+    target_path = workflows_dir / target_workflow_name
     target_wf = yaml.safe_load(target_path.read_text(encoding="utf-8"))
 
-    # Listen only to pull_request closed events targeting main, with no paths filter.
-    triggers = cancel_wf.get("on") or cancel_wf.get(True) or {}
-    assert list(triggers.keys()) == ["pull_request"], (
-        f"{cancel_workflow_name} must trigger only on pull_request, got {list(triggers.keys())!r}"
-    )
-    pr_trigger = triggers["pull_request"]
-    assert pr_trigger.get("types") == ["closed"]
+    # Trigger must explicitly include closed alongside the default PR event types.
+    triggers = target_wf.get("on") or target_wf.get(True) or {}
+    pr_trigger = triggers.get("pull_request") or {}
+    assert pr_trigger.get("types") == ["opened", "synchronize", "reopened", "closed"]
     assert pr_trigger.get("branches") == ["main"]
-    assert "paths" not in pr_trigger, (
-        f"{cancel_workflow_name} must omit paths filters so reverted PRs still cancel earlier runs"
-    )
-    assert "paths-ignore" not in pr_trigger
 
-    # Top-level concurrency must cancel in-progress runs using the exact target group expression.
-    cancel_concurrency = cancel_wf.get("concurrency")
+    # Top-level permissions and concurrency must remain intact.
+    assert target_wf.get("permissions") == {}
     target_concurrency = target_wf.get("concurrency")
-    assert isinstance(cancel_concurrency, dict), (
-        f"{cancel_workflow_name} must declare top-level concurrency"
-    )
     assert isinstance(target_concurrency, dict), (
         f"{target_workflow_name} must declare top-level concurrency"
     )
-    assert cancel_concurrency.get("cancel-in-progress") is True
-    assert cancel_concurrency.get("group") == target_concurrency.get("group"), (
-        f"{cancel_workflow_name} concurrency.group drifted from {target_workflow_name}"
-    )
+    assert target_concurrency.get("group")
+    assert target_concurrency.get("cancel-in-progress")
 
-    # Top-level permissions must be empty.
-    assert cancel_wf.get("permissions") == {}
-
-    # Exactly one skipped no-op job with zero runner allocation and no third-party actions.
-    jobs = cancel_wf.get("jobs") or {}
-    assert len(jobs) == 1, (
-        f"{cancel_workflow_name} must define exactly one no-op job, found {list(jobs)!r}"
-    )
-    job_name, job = next(iter(jobs.items()))
-    assert job.get("if") is False, (
-        f"{cancel_workflow_name}:{job_name} must set 'if: false' to allocate zero runners"
-    )
-    assert job.get("runs-on") == "ubuntu-latest"
-    assert job.get("timeout-minutes") == 1
-    assert job.get("permissions") == {}
-
-    steps = job.get("steps") or []
-    assert len(steps) == 1
-    assert "uses" not in steps[0], (
-        f"{cancel_workflow_name}:{job_name} must not invoke third-party actions"
-    )
-    assert steps[0].get("run") == ":"
+    # Guarded entry/gate jobs must skip on closed PR events without allocating runners.
+    jobs = target_wf.get("jobs") or {}
+    for job_name, expected_if in guarded_jobs.items():
+        assert job_name in jobs, f"{target_workflow_name} missing job {job_name!r}"
+        assert jobs[job_name].get("if") == expected_if, (
+            f"{target_workflow_name}:{job_name} expected if={expected_if!r}, "
+            f"got {jobs[job_name].get('if')!r}"
+        )
