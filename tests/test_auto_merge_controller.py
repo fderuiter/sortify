@@ -2210,7 +2210,9 @@ def test_auto_merge_controller_workflow_gates_before_checkout_and_skips_dev_sync
     check_setup_py = next(
         s for s in check_steps if "actions/setup-python@" in s.get("uses", "")
     )
-    assert (check_setup_py.get("with") or {}).get("python-version") == "3.12"
+    check_setup_py_with = check_setup_py.get("with") or {}
+    assert check_setup_py_with.get("python-version-file") == ".python-version"
+    assert "python-version" not in check_setup_py_with
     for step in check_steps:
         assert "uv " not in step.get("run", "")
     check_step = next(s for s in check_steps if s.get("id") == "check-queue")
@@ -2226,7 +2228,9 @@ def test_auto_merge_controller_workflow_gates_before_checkout_and_skips_dev_sync
     assert any("actions/checkout@" in s.get("uses", "") for s in steps)
     assert not any("astral-sh/setup-uv@" in s.get("uses", "") for s in steps)
     setup_py = next(s for s in steps if "actions/setup-python@" in s.get("uses", ""))
-    assert (setup_py.get("with") or {}).get("python-version") == "3.12"
+    setup_py_with = setup_py.get("with") or {}
+    assert setup_py_with.get("python-version-file") == ".python-version"
+    assert "python-version" not in setup_py_with
 
     for step in steps:
         assert "uv " not in step.get("run", "")
