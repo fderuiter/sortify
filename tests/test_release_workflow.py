@@ -851,6 +851,7 @@ def _simulate_workflow_graph(
     job_outcomes: dict[str, str] | None = None,
     job_outputs: dict[str, dict[str, str]] | None = None,
     cancelled: bool = False,
+    cancelled_before: set[str] | None = None,
 ) -> dict[str, str]:
     """Simulate GitHub Actions job scheduling including transitive-skip rules.
 
@@ -871,6 +872,7 @@ def _simulate_workflow_graph(
     resolved_inputs = dict(inputs or {})
     outcomes = dict(job_outcomes or {})
     outputs = dict(job_outputs or {})
+    cancel_points = set(cancelled_before or ())
 
     # Topological order of jobs based on `needs`.
     deps_map = {
@@ -902,7 +904,10 @@ def _simulate_workflow_graph(
         return ancestors
 
     results: dict[str, str] = {}
+    is_cancelled = cancelled
     for job_id in ordered:
+        if job_id in cancel_points:
+            is_cancelled = True
         job_cfg = jobs[job_id]
         raw_if = job_cfg.get("if")
         ancestors = _transitive_ancestors(job_id)
@@ -934,7 +939,7 @@ def _simulate_workflow_graph(
             needs_results=direct_results,
             needs_outputs=direct_outputs,
             ancestor_results=ancestor_results,
-            cancelled=cancelled,
+            cancelled=is_cancelled,
         )
         if not should_run:
             results[job_id] = "skipped"
@@ -968,6 +973,17 @@ def test_release_workflow_publish_transitive_skip_graph():
         "publish": "skipped",
     }
 
+    # 2b. Published release where build-binaries is skipped -> publish MUST be skipped.
+    assert _simulate_workflow_graph(
+        workflow,
+        event_name="release",
+        job_outcomes={"build-binaries": "skipped"},
+    ) == {
+        "check-packaging-changes": "skipped",
+        "build-binaries": "skipped",
+        "publish": "skipped",
+    }
+
     # 3. Cancelled release run -> publish MUST be skipped.
     assert _simulate_workflow_graph(
         workflow,
@@ -976,6 +992,17 @@ def test_release_workflow_publish_transitive_skip_graph():
     ) == {
         "check-packaging-changes": "skipped",
         "build-binaries": "skipped",
+        "publish": "skipped",
+    }
+
+    # 3b. Release cancelled mid-run after build-binaries succeeded -> !cancelled() alone MUST skip publish.
+    assert _simulate_workflow_graph(
+        workflow,
+        event_name="release",
+        cancelled_before={"publish"},
+    ) == {
+        "check-packaging-changes": "skipped",
+        "build-binaries": "success",
         "publish": "skipped",
     }
 
@@ -999,6 +1026,18 @@ def test_release_workflow_publish_transitive_skip_graph():
     ) == {
         "check-packaging-changes": "skipped",
         "build-binaries": "failure",
+        "publish": "skipped",
+    }
+
+    # 5b. Manual backfill dispatch cancelled mid-run after build-binaries succeeded -> publish MUST be skipped.
+    assert _simulate_workflow_graph(
+        workflow,
+        event_name="workflow_dispatch",
+        inputs={"release_tag": "v0.1.0"},
+        cancelled_before={"publish"},
+    ) == {
+        "check-packaging-changes": "skipped",
+        "build-binaries": "success",
         "publish": "skipped",
     }
 
