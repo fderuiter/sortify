@@ -83,7 +83,7 @@ jobs:
           rm -rf dist
           uv build
 
-      - name: Smoke-test wheel in clean virtual environment
+      - name: Smoke-test wheel and sdist in clean virtual environments
         env:
           PYTHON_KEYRING_BACKEND: keyring.backends.fail.Keyring
         run: |
@@ -97,15 +97,28 @@ jobs:
             exit 1
           fi
           wheel_path="$(realpath "${wheels[0]}")"
-          smoke_venv="${RUNNER_TEMP}/pypi-smoke-venv"
-          rm -rf "$smoke_venv"
-          uv venv "$smoke_venv"
-          uv pip install --python "${smoke_venv}/bin/python" "$wheel_path"
+          sdist_path="$(realpath "${sdists[0]}")"
+
+          wheel_venv="${RUNNER_TEMP}/pypi-wheel-smoke-venv"
+          rm -rf "$wheel_venv"
+          uv venv "$wheel_venv"
+          uv pip install --python "${wheel_venv}/bin/python" "$wheel_path"
           (
             cd "$RUNNER_TEMP"
-            "${smoke_venv}/bin/smart-autosorter" --help >/dev/null
-            "${smoke_venv}/bin/sortify" --help >/dev/null
-            "${smoke_venv}/bin/python" -c "import app, pathlib, sys; assert pathlib.Path(app.__file__).resolve().is_relative_to(pathlib.Path(sys.prefix).resolve())"
+            "${wheel_venv}/bin/smart-autosorter" --help >/dev/null
+            "${wheel_venv}/bin/sortify" --help >/dev/null
+            "${wheel_venv}/bin/python" -c "import app, pathlib, sys; assert pathlib.Path(app.__file__).resolve().is_relative_to(pathlib.Path(sys.prefix).resolve())"
+          )
+
+          sdist_venv="${RUNNER_TEMP}/pypi-sdist-smoke-venv"
+          rm -rf "$sdist_venv"
+          uv venv "$sdist_venv"
+          uv pip install --python "${sdist_venv}/bin/python" "$sdist_path"
+          (
+            cd "$RUNNER_TEMP"
+            "${sdist_venv}/bin/smart-autosorter" --help >/dev/null
+            "${sdist_venv}/bin/sortify" --help >/dev/null
+            "${sdist_venv}/bin/python" -c "import app, pathlib, sys; assert pathlib.Path(app.__file__).resolve().is_relative_to(pathlib.Path(sys.prefix).resolve())"
           )
 
       - name: Upload distribution artifacts
