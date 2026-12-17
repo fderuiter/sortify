@@ -2434,3 +2434,398 @@ async def test_drop_plan_confirm_modal_inline_error_banner_and_clearing(tmp_path
         modal.toggle_selected_exclusion()
         await pilot.pause()
         assert banner.has_class("hidden")
+
+
+@pytest.mark.anyio
+async def test_drop_plan_confirm_modal_in_place_selection_and_override_updates(
+    tmp_path,
+):
+    """Selection toggles and item overrides update DataTable cells in place with zero clear/add_row/scandir calls."""
+    from unittest import mock
+
+    from textual.coordinate import Coordinate
+    from textual.widgets import DataTable, Select
+
+    from app.core.pipeline import DropBatchPlan, DropBatchPlanItem
+
+    dest_dir = tmp_path / "dest"
+    (dest_dir / "Finance" / "Invoices").mkdir(parents=True)
+    (dest_dir / "Receipts").mkdir(parents=True)
+
+    items = [
+        DropBatchPlanItem(
+            item_id="item_1",
+            queue_priority=0,
+            source_root=str(tmp_path),
+            source_path=str(tmp_path / "alpha.pdf"),
+            dest_base_dir=str(dest_dir),
+            target_folder="Finance",
+            target_filename="alpha.pdf",
+            dest_path=str(dest_dir / "Finance" / "alpha.pdf"),
+            conflict_policy="rename",
+        ),
+        DropBatchPlanItem(
+            item_id="item_2",
+            queue_priority=1,
+            source_root=str(tmp_path),
+            source_path=str(tmp_path / "beta.pdf"),
+            dest_base_dir=str(dest_dir),
+            target_folder="Receipts",
+            target_filename="beta.pdf",
+            dest_path=str(dest_dir / "Receipts" / "beta.pdf"),
+            conflict_policy="rename",
+        ),
+        DropBatchPlanItem(
+            item_id="item_3",
+            queue_priority=2,
+            source_root=str(tmp_path),
+            source_path=str(tmp_path / "gamma.pdf"),
+            dest_base_dir=str(dest_dir),
+            target_folder="Receipts",
+            target_filename="gamma.pdf",
+            dest_path=str(dest_dir / "Receipts" / "gamma.pdf"),
+            conflict_policy="rename",
+        ),
+    ]
+    batch_plan = DropBatchPlan(
+        validated_paths=[it.source_path for it in items],
+        issues=[],
+        resolved_dest=str(dest_dir),
+        conflict_policy="rename",
+        groups=[],
+        items=items,
+        warnings=[],
+        plan_lines=[f"{it.target_filename} -> {it.target_folder}" for it in items],
+    )
+
+    class _StubCoord:
+        def apply_user_overrides(
+            self,
+            plan: DropBatchPlan,
+            *,
+            conflict_policy: str | None = None,
+            item_overrides: dict | None = None,
+        ) -> DropBatchPlan:
+            if conflict_policy is not None:
+                plan.conflict_policy = conflict_policy
+                for it in plan.items:
+                    it.conflict_policy = conflict_policy
+            if item_overrides:
+                for it in plan.items:
+                    ov = item_overrides.get(it.item_id)
+                    if not ov:
+                        continue
+                    if "is_excluded" in ov:
+                        it.is_excluded = bool(ov["is_excluded"])
+                    if "conflict_policy" in ov:
+                        it.conflict_policy = str(ov["conflict_policy"])
+                    if "target_folder" in ov:
+                        it.target_folder = str(ov["target_folder"])
+                    if "target_filename" in ov:
+                        it.target_filename = str(ov["target_filename"])
+            return plan
+
+    modal = DropPlanConfirmModal(
+        summary="Move 3 file(s)?",
+        plan_lines=list(batch_plan.plan_lines),
+        batch_plan=batch_plan,
+        coordinator=_StubCoord(),
+    )
+
+    class _InPlaceApp(App):
+        def on_mount(self) -> None:
+            self.push_screen(modal)
+
+    app = _InPlaceApp()
+    async with app.run_test(size=(120, 44)) as pilot:
+        await app.workers.wait_for_complete()
+        await pilot.pause(0.05)
+
+        table = modal.query_one("#drop-plan-items-table", DataTable)
+        folder_select = modal.query_one("#select-plan-folder-override", Select)
+        assert modal._disk_folders_loaded is True
+        assert "Finance/Invoices" in modal._cached_disk_folders
+
+        table.focus()
+        table.move_cursor(row=1)
+        await pilot.pause()
+        assert table.cursor_row == 1
+
+        with (
+            mock.patch.object(
+                DataTable, "clear", autospec=True, wraps=DataTable.clear
+            ) as spy_clear,
+            mock.patch.object(
+                DataTable, "add_row", autospec=True, wraps=DataTable.add_row
+            ) as spy_add_row,
+            mock.patch.object(
+                DataTable, "update_cell", autospec=True, wraps=DataTable.update_cell
+            ) as spy_update_cell,
+            mock.patch.object(
+                Select, "set_options", autospec=True, wraps=Select.set_options
+            ) as spy_set_options,
+            mock.patch(
+                "app.ui.modals.drop_zone.os.scandir",
+                side_effect=AssertionError("os.scandir must not run during toggles"),
+            ),
+        ):
+            # Selection toggle updates only the highlighted row's 'sel' cell
+            modal.toggle_row_selection()
+            await pilot.pause()
+            assert spy_clear.call_count == 0
+            assert spy_add_row.call_count == 0
+            assert spy_set_options.call_count == 0
+            assert table.cursor_row == 1
+            assert str(table.get_cell_at(Coordinate(0, 0))) == "[ ]"
+            assert str(table.get_cell_at(Coordinate(1, 0))) == "[x]"
+            assert str(table.get_cell_at(Coordinate(2, 0))) == "[ ]"
+            assert (
+                str(modal.query_one("#btn-policy-scope-selected", Button).label)
+                == "Scope: Selected (1)"
+            )
+            assert spy_update_cell.call_count == 1
+            _, args, kwargs = spy_update_cell.mock_calls[0]
+            assert args[1] == "item_2"
+            assert args[2] == "sel"
+            assert kwargs.get("update_width") is False
+
+            # Select all updates only previously unselected rows
+            spy_update_cell.reset_mock()
+            modal.select_all_rows()
+            await pilot.pause()
+            assert spy_clear.call_count == 0
+            assert spy_add_row.call_count == 0
+            assert spy_set_options.call_count == 0
+            assert table.cursor_row == 1
+            assert spy_update_cell.call_count == 2
+            assert str(table.get_cell_at(Coordinate(0, 0))) == "[x]"
+            assert str(table.get_cell_at(Coordinate(1, 0))) == "[x]"
+            assert str(table.get_cell_at(Coordinate(2, 0))) == "[x]"
+            assert (
+                str(modal.query_one("#btn-policy-scope-selected", Button).label)
+                == "Scope: Selected (3)"
+            )
+
+            # Clear selection updates only previously selected rows
+            spy_update_cell.reset_mock()
+            modal.clear_row_selection()
+            await pilot.pause()
+            assert spy_clear.call_count == 0
+            assert spy_add_row.call_count == 0
+            assert spy_set_options.call_count == 0
+            assert table.cursor_row == 1
+            assert spy_update_cell.call_count == 3
+            assert str(table.get_cell_at(Coordinate(0, 0))) == "[ ]"
+            assert str(table.get_cell_at(Coordinate(1, 0))) == "[ ]"
+            assert str(table.get_cell_at(Coordinate(2, 0))) == "[ ]"
+
+            # Non-folder overrides update changed cells in place and skip set_options
+            spy_update_cell.reset_mock()
+            modal.set_conflict_policy("skip", selected_only=True)
+            await pilot.pause()
+            assert spy_clear.call_count == 0
+            assert spy_add_row.call_count == 0
+            assert spy_set_options.call_count == 0
+            assert table.cursor_row == 1
+            assert str(table.get_cell_at(Coordinate(1, 4))) == "skip"
+            assert spy_update_cell.call_count == 1
+            _, args, kwargs = spy_update_cell.mock_calls[0]
+            assert args[1] == "item_2"
+            assert args[2] == "policy"
+            assert kwargs.get("update_width") is True
+
+            modal.toggle_selected_exclusion()
+            await pilot.pause()
+            assert spy_clear.call_count == 0
+            assert spy_add_row.call_count == 0
+            assert spy_set_options.call_count == 0
+            assert str(table.get_cell_at(Coordinate(1, 1))) == "Excluded"
+
+            modal.apply_filename_override("beta_renamed.pdf")
+            await pilot.pause()
+            assert spy_clear.call_count == 0
+            assert spy_add_row.call_count == 0
+            assert spy_set_options.call_count == 0
+            assert "beta_renamed.pdf" in str(table.get_cell_at(Coordinate(1, 2)))
+
+            # Custom folder override updates target_folder cell in place and adds option without rescanning disk
+            modal.apply_folder_override("CustomNew/Sub")
+            await pilot.pause()
+            assert spy_clear.call_count == 0
+            assert spy_add_row.call_count == 0
+            assert spy_set_options.call_count == 1
+            assert str(table.get_cell_at(Coordinate(1, 3))) == "CustomNew/Sub"
+            folder_select.value = "CustomNew/Sub"
+            assert folder_select.value == "CustomNew/Sub"
+
+            # Re-applying the same folder leaves options unchanged and skips set_options
+            modal.apply_folder_override("CustomNew/Sub")
+            await pilot.pause()
+            assert spy_set_options.call_count == 1
+
+
+@pytest.mark.anyio
+async def test_drop_plan_confirm_modal_table_rebuild_fallback_on_length_reorder_and_duplicates(
+    tmp_path,
+):
+    """_refresh_plan_view falls back safely to full rebuild when item IDs reorder, resize, or duplicate."""
+    from textual.coordinate import Coordinate
+    from textual.widgets import DataTable
+
+    from app.core.pipeline import DropBatchPlan, DropBatchPlanItem
+
+    dest_dir = tmp_path / "dest"
+    dest_dir.mkdir()
+
+    def _make_item(item_id: str, name: str) -> DropBatchPlanItem:
+        return DropBatchPlanItem(
+            item_id=item_id,
+            queue_priority=0,
+            source_root=str(tmp_path),
+            source_path=str(tmp_path / name),
+            dest_base_dir=str(dest_dir),
+            target_folder="Docs",
+            target_filename=name,
+            dest_path=str(dest_dir / "Docs" / name),
+            conflict_policy="rename",
+        )
+
+    item_1 = _make_item("item_1", "one.pdf")
+    item_2 = _make_item("item_2", "two.pdf")
+    item_3 = _make_item("item_3", "three.pdf")
+
+    batch_plan = DropBatchPlan(
+        validated_paths=[item_1.source_path, item_2.source_path],
+        issues=[],
+        resolved_dest=str(dest_dir),
+        conflict_policy="rename",
+        groups=[],
+        items=[item_1, item_2],
+        warnings=[],
+        plan_lines=["one.pdf -> Docs", "two.pdf -> Docs"],
+    )
+    modal = DropPlanConfirmModal(
+        summary="Move 2 file(s)?",
+        plan_lines=list(batch_plan.plan_lines),
+        batch_plan=batch_plan,
+    )
+
+    class _FallbackApp(App):
+        def on_mount(self) -> None:
+            self.push_screen(modal)
+
+    app = _FallbackApp()
+    async with app.run_test(size=(120, 44)) as pilot:
+        await app.workers.wait_for_complete()
+        await pilot.pause(0.05)
+
+        table = modal.query_one("#drop-plan-items-table", DataTable)
+        assert modal._table_keyed is True
+        assert modal._table_item_ids == ["item_1", "item_2"]
+
+        # 1. Reorder triggers full rebuild and preserves keyed mode
+        batch_plan.items = [item_2, item_1]
+        modal._refresh_plan_view()
+        await pilot.pause()
+        assert modal._table_keyed is True
+        assert modal._table_item_ids == ["item_2", "item_1"]
+        assert str(table.get_cell_at(Coordinate(0, 2))) == "two.pdf"
+
+        # 2. Length change triggers full rebuild
+        batch_plan.items = [item_2, item_1, item_3]
+        modal._refresh_plan_view()
+        await pilot.pause()
+        assert modal._table_keyed is True
+        assert table.row_count == 3
+        assert str(table.get_cell_at(Coordinate(2, 2))) == "three.pdf"
+
+        # 3. Duplicate item_ids fall back to unkeyed rows without DuplicateKey errors
+        dup_a = _make_item("dup_id", "dup_a.pdf")
+        dup_b = _make_item("dup_id", "dup_b.pdf")
+        batch_plan.items = [dup_a, dup_b]
+        modal._refresh_plan_view()
+        await pilot.pause()
+        assert modal._table_keyed is False
+        assert table.row_count == 2
+
+        # Selection operations still succeed via fallback rebuild when unkeyed
+        modal.toggle_row_selection()
+        await pilot.pause()
+        assert str(table.get_cell_at(Coordinate(0, 0))) == "[x]"
+        modal.select_all_rows()
+        await pilot.pause()
+        assert str(table.get_cell_at(Coordinate(1, 0))) == "[x]"
+        modal.clear_row_selection()
+        await pilot.pause()
+        assert str(table.get_cell_at(Coordinate(0, 0))) == "[ ]"
+
+
+@pytest.mark.anyio
+async def test_drop_plan_confirm_modal_invalidates_disk_folder_cache_when_base_dirs_change(
+    tmp_path,
+):
+    """Changing batch_plan destination base_dirs invalidates cached disk folders and rescans."""
+    from textual.widgets import Select
+
+    from app.core.pipeline import DropBatchPlan, DropBatchPlanItem
+
+    dest_a = tmp_path / "dest_a"
+    dest_b = tmp_path / "dest_b"
+    (dest_a / "AlphaFolder").mkdir(parents=True)
+    (dest_b / "BetaFolder").mkdir(parents=True)
+
+    item = DropBatchPlanItem(
+        item_id="item_1",
+        queue_priority=0,
+        source_root=str(tmp_path),
+        source_path=str(tmp_path / "doc.pdf"),
+        dest_base_dir=str(dest_a),
+        target_folder="Docs",
+        target_filename="doc.pdf",
+        dest_path=str(dest_a / "Docs" / "doc.pdf"),
+        conflict_policy="rename",
+    )
+    batch_plan = DropBatchPlan(
+        validated_paths=[item.source_path],
+        issues=[],
+        resolved_dest=str(dest_a),
+        conflict_policy="rename",
+        groups=[],
+        items=[item],
+        warnings=[],
+        plan_lines=["doc.pdf -> Docs"],
+    )
+    modal = DropPlanConfirmModal(
+        summary="Move 1 file(s)?",
+        plan_lines=list(batch_plan.plan_lines),
+        batch_plan=batch_plan,
+    )
+
+    class _BaseDirApp(App):
+        def on_mount(self) -> None:
+            self.push_screen(modal)
+
+    app = _BaseDirApp()
+    async with app.run_test(size=(120, 44)) as pilot:
+        await app.workers.wait_for_complete()
+        await pilot.pause(0.05)
+
+        assert "AlphaFolder" in modal._cached_disk_folders
+        assert "BetaFolder" not in modal._cached_disk_folders
+
+        # Switch base_dirs to dest_b and refresh
+        batch_plan.resolved_dest = str(dest_b)
+        item.dest_base_dir = str(dest_b)
+        stale_opts = {val for _lbl, val in modal._discover_destination_folder_options()}
+        assert "AlphaFolder" not in stale_opts
+        assert "Docs" in stale_opts
+
+        modal._refresh_plan_view()
+        await app.workers.wait_for_complete()
+        await pilot.pause(0.05)
+
+        assert "BetaFolder" in modal._cached_disk_folders
+        assert "AlphaFolder" not in modal._cached_disk_folders
+        folder_select = modal.query_one("#select-plan-folder-override", Select)
+        folder_select.value = "BetaFolder"
+        assert folder_select.value == "BetaFolder"

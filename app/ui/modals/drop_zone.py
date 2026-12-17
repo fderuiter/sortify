@@ -5,6 +5,7 @@ import os
 import re
 import shlex
 import threading
+from collections.abc import Iterable
 from contextlib import suppress
 from datetime import datetime
 from typing import Any, ClassVar
@@ -35,6 +36,13 @@ logger = logging.getLogger(__name__)
 
 _WIN_DRIVE_RE = re.compile(r"^[a-zA-Z]:[/\\]")
 _CONFLICT_POLICY_CYCLE: tuple[str, ...] = ("rename", "overwrite", "skip")
+_PLAN_TABLE_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("sel", "Sel"),
+    ("state", "State"),
+    ("file", "File"),
+    ("target_folder", "Target Folder"),
+    ("policy", "Policy"),
+)
 
 
 class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
@@ -283,8 +291,13 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
         self._policy_scope: str = "selected"
         self._validation_error: str = ""
         self._cached_disk_folders: list[str] = []
+        self._cached_disk_folders_key: tuple[str, ...] | None = None
         self._disk_folders_loaded: bool = False
         self._folder_scan_epoch: int = 0
+        self._last_folder_picker_options: list[tuple[str, str]] | None = None
+        self._table_item_ids: list[str] = []
+        self._table_row_cache: dict[str, tuple[bool, str, str, str, str]] = {}
+        self._table_keyed: bool = False
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         """Gate keyboard triage actions when batch_plan is absent or an input/select has focus."""
@@ -364,7 +377,14 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
 
     def _discover_destination_folder_options(self) -> list[tuple[str, str]]:
         """Merge cached disk destination folders with in-memory planned target folders."""
-        folders: set[str] = {".", *self._cached_disk_folders}
+        base_dirs_key = tuple(self._collect_destination_base_dirs())
+        cached_disk = (
+            self._cached_disk_folders
+            if self._cached_disk_folders_key is None
+            or self._cached_disk_folders_key == base_dirs_key
+            else []
+        )
+        folders: set[str] = {".", *cached_disk}
         if self.batch_plan is not None:
             for it in getattr(self.batch_plan, "items", None) or []:
                 tf = str(getattr(it, "target_folder", "") or "").strip()
@@ -376,6 +396,25 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
             options.append((folder, folder))
         return options
 
+    def _ensure_disk_folders_loaded(self) -> None:
+        """Start or invalidate the background disk folder scan when base_dirs changes."""
+        base_dirs = self._collect_destination_base_dirs()
+        base_dirs_key = tuple(base_dirs)
+        if self._cached_disk_folders_key == base_dirs_key and (
+            self._disk_folders_loaded or not base_dirs
+        ):
+            return
+        if self._cached_disk_folders_key != base_dirs_key:
+            self._cached_disk_folders = []
+            self._disk_folders_loaded = False
+            self._cached_disk_folders_key = base_dirs_key
+        if base_dirs:
+            self._folder_scan_epoch += 1
+            settings = getattr(self.coordinator, "settings", None)
+            self._load_disk_folders_worker(self._folder_scan_epoch, base_dirs, settings)
+        else:
+            self._disk_folders_loaded = True
+
     @work(exclusive=True, thread=True, group="drop-plan-folders")
     def _load_disk_folders_worker(
         self, epoch: int, base_dirs: list[str], settings: Any
@@ -384,6 +423,7 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
         worker = get_current_worker()
         if worker.is_cancelled or epoch != self._folder_scan_epoch:
             return
+        base_dirs_key = tuple(base_dirs)
         disk_folders = self._scan_disk_destination_folders(base_dirs, settings)
         if (
             worker.is_cancelled
@@ -395,14 +435,30 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
         if app_ref is not None:
             with suppress(RuntimeError):
                 app_ref.call_from_thread(
-                    self._apply_disk_folder_options, epoch, disk_folders
+                    self._apply_disk_folder_options,
+                    epoch,
+                    disk_folders,
+                    base_dirs_key,
                 )
 
-    def _apply_disk_folder_options(self, epoch: int, disk_folders: list[str]) -> None:
+    def _apply_disk_folder_options(
+        self,
+        epoch: int,
+        disk_folders: list[str],
+        base_dirs_key: tuple[str, ...] | None = None,
+    ) -> None:
         """Cache disk destination folder options and refresh picker if modal is still active."""
         if not self.is_attached or epoch != self._folder_scan_epoch:
             return
+        if (
+            base_dirs_key is not None
+            and self._cached_disk_folders_key is not None
+            and base_dirs_key != self._cached_disk_folders_key
+        ):
+            return
         self._cached_disk_folders = list(disk_folders)
+        if base_dirs_key is not None:
+            self._cached_disk_folders_key = base_dirs_key
         self._disk_folders_loaded = True
         self._sync_folder_picker_options()
 
@@ -555,6 +611,7 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
 
                     with Horizontal(classes="plan-override-row"):
                         folder_options = self._discover_destination_folder_options()
+                        self._last_folder_picker_options = list(folder_options)
                         folder_select: Select[str] = Select(
                             folder_options,
                             allow_blank=True,
@@ -636,13 +693,7 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
         super().on_mount()
         if self.batch_plan is not None:
             self._refresh_plan_view()
-            base_dirs = self._collect_destination_base_dirs()
-            if base_dirs and not self._disk_folders_loaded:
-                self._folder_scan_epoch += 1
-                settings = getattr(self.coordinator, "settings", None)
-                self._load_disk_folders_worker(
-                    self._folder_scan_epoch, base_dirs, settings
-                )
+            self._ensure_disk_folders_loaded()
         elif self.flush_trash and "trash" in self.summary.lower():
             self._sync_confirm_button(trashed_count=1)
         self.query_one("#btn-cancel-drop-plan", Button).focus()
@@ -734,14 +785,160 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
 
     def _sync_folder_picker_options(self) -> None:
         """Refresh the destination folder picker options while keeping current choice if valid."""
+        if (
+            self.is_attached
+            and self._cached_disk_folders_key is not None
+            and tuple(self._collect_destination_base_dirs())
+            != self._cached_disk_folders_key
+        ):
+            self._ensure_disk_folders_loaded()
         with suppress(NoMatches):
             folder_select = self.query_one("#select-plan-folder-override", Select)
-            prev_val = None if folder_select.is_blank() else folder_select.value
             options = self._discover_destination_folder_options()
+            if self._last_folder_picker_options == options:
+                return
+            prev_val = None if folder_select.is_blank() else folder_select.value
             valid_values = {val for _lbl, val in options}
             folder_select.set_options(options)
+            self._last_folder_picker_options = list(options)
             if prev_val is not None and prev_val in valid_values:
                 folder_select.value = prev_val
+
+    @staticmethod
+    def _format_sel_cell(is_marked: bool) -> Text:
+        """Format the fixed-width selection indicator cell."""
+        return Text("[x]", style="bold cyan") if is_marked else Text("[ ]", style="dim")
+
+    def _build_plan_row_cells(
+        self, it: Any
+    ) -> tuple[
+        tuple[Text, str | Text, str, str, str],
+        tuple[bool, str, str, str, str],
+    ]:
+        """Build rendered cells and a lightweight comparison signature for a plan item."""
+        is_marked = it.item_id in self._selected_item_ids
+        sel_cell = self._format_sel_cell(is_marked)
+        kind = self._item_action_kind(it)
+        if kind == "excluded":
+            state: str | Text = Text("Excluded", style="dim")
+            state_sig = "excluded"
+            target_col = it.target_folder
+        elif kind == "trash":
+            state = Text("Trash", style="bold red")
+            state_sig = "trash"
+            target_col = "Trash"
+        elif kind == "stage":
+            state = Text("Stage", style="bold cyan")
+            state_sig = "stage"
+            target_col = "Staged"
+        elif it.has_collision:
+            state = Text("Collision", style="bold yellow")
+            state_sig = "collision"
+            target_col = it.target_folder
+        else:
+            state = Text("Include", style="green")
+            state_sig = "include"
+            target_col = it.target_folder
+        src_name = os.path.basename(it.source_path)
+        tgt_name = str(getattr(it, "target_filename", "") or src_name)
+        file_col = f"{src_name} -> {tgt_name}" if tgt_name != src_name else src_name
+        file_cell = escape_textual_markup(file_col)
+        target_cell = escape_textual_markup(target_col)
+        policy_cell = it.conflict_policy
+        return (
+            (sel_cell, state, file_cell, target_cell, policy_cell),
+            (is_marked, state_sig, file_cell, target_cell, policy_cell),
+        )
+
+    def _sync_plan_table(self, table: DataTable) -> None:
+        """Update #drop-plan-items-table cells in place when item IDs are unchanged."""
+        items = list(self.batch_plan.items)
+        item_ids = [it.item_id for it in items]
+        can_update_in_place = (
+            self._table_keyed
+            and item_ids == self._table_item_ids
+            and table.row_count == len(item_ids)
+            and len(table.columns) == len(_PLAN_TABLE_COLUMNS)
+        )
+        if can_update_in_place:
+            for it in items:
+                cells, sig = self._build_plan_row_cells(it)
+                prev = self._table_row_cache.get(it.item_id)
+                if prev is None or prev[0] != sig[0]:
+                    table.update_cell(it.item_id, "sel", cells[0], update_width=False)
+                if prev is None or prev[1] != sig[1]:
+                    table.update_cell(it.item_id, "state", cells[1], update_width=True)
+                if prev is None or prev[2] != sig[2]:
+                    table.update_cell(it.item_id, "file", cells[2], update_width=True)
+                if prev is None or prev[3] != sig[3]:
+                    table.update_cell(
+                        it.item_id, "target_folder", cells[3], update_width=True
+                    )
+                if prev is None or prev[4] != sig[4]:
+                    table.update_cell(it.item_id, "policy", cells[4], update_width=True)
+                self._table_row_cache[it.item_id] = sig
+            return
+
+        prev_cursor = table.cursor_row or 0
+        table.clear(columns=True)
+        for col_key, col_label in _PLAN_TABLE_COLUMNS:
+            table.add_column(col_label, key=col_key)
+
+        has_unique_ids = len(item_ids) == len(set(item_ids))
+        new_cache: dict[str, tuple[bool, str, str, str, str]] = {}
+        for it in items:
+            cells, sig = self._build_plan_row_cells(it)
+            if has_unique_ids:
+                table.add_row(*cells, key=it.item_id)
+                new_cache[it.item_id] = sig
+            else:
+                table.add_row(*cells)
+
+        if has_unique_ids:
+            self._table_item_ids = item_ids
+            self._table_row_cache = new_cache
+            self._table_keyed = True
+        else:
+            self._table_item_ids = []
+            self._table_row_cache = {}
+            self._table_keyed = False
+
+        if items:
+            table.move_cursor(row=min(prev_cursor, len(items) - 1))
+
+    def _update_selection_cells(self, item_ids: Iterable[str]) -> bool:
+        """Fast-path update of only the 'sel' column for toggled item IDs."""
+        if self.batch_plan is None or not self._table_keyed:
+            return False
+        current_ids = [it.item_id for it in self.batch_plan.items]
+        if current_ids != self._table_item_ids:
+            return False
+        try:
+            table = self.query_one("#drop-plan-items-table", DataTable)
+        except NoMatches:
+            return True
+        if table.row_count != len(self._table_item_ids) or len(table.columns) != len(
+            _PLAN_TABLE_COLUMNS
+        ):
+            return False
+        for item_id in item_ids:
+            prev = self._table_row_cache.get(item_id)
+            if prev is None:
+                continue
+            is_marked = item_id in self._selected_item_ids
+            if prev[0] == is_marked:
+                continue
+            table.update_cell(
+                item_id, "sel", self._format_sel_cell(is_marked), update_width=False
+            )
+            self._table_row_cache[item_id] = (
+                is_marked,
+                prev[1],
+                prev[2],
+                prev[3],
+                prev[4],
+            )
+        return True
 
     def _refresh_plan_view(self) -> None:
         """Synchronize summary, warnings, plan lines, and interactive item table from batch_plan."""
@@ -820,50 +1017,7 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
             self._sync_confirm_button(trashed_count=trashed_count)
             try:
                 table = self.query_one("#drop-plan-items-table", DataTable)
-                prev_cursor = table.cursor_row or 0
-                table.clear(columns=True)
-                table.add_columns("Sel", "State", "File", "Target Folder", "Policy")
-                for it in self.batch_plan.items:
-                    is_marked = it.item_id in self._selected_item_ids
-                    sel_cell = (
-                        Text("[x]", style="bold cyan")
-                        if is_marked
-                        else Text("[ ]", style="dim")
-                    )
-                    kind = self._item_action_kind(it)
-                    if kind == "excluded":
-                        state: str | Text = Text("Excluded", style="dim")
-                        target_col = it.target_folder
-                    elif kind == "trash":
-                        state = Text("Trash", style="bold red")
-                        target_col = "Trash"
-                    elif kind == "stage":
-                        state = Text("Stage", style="bold cyan")
-                        target_col = "Staged"
-                    elif it.has_collision:
-                        state = Text("Collision", style="bold yellow")
-                        target_col = it.target_folder
-                    else:
-                        state = Text("Include", style="green")
-                        target_col = it.target_folder
-                    src_name = os.path.basename(it.source_path)
-                    tgt_name = str(getattr(it, "target_filename", "") or src_name)
-                    file_col = (
-                        f"{src_name} -> {tgt_name}"
-                        if tgt_name != src_name
-                        else src_name
-                    )
-                    table.add_row(
-                        sel_cell,
-                        state,
-                        escape_textual_markup(file_col),
-                        escape_textual_markup(target_col),
-                        it.conflict_policy,
-                    )
-                if self.batch_plan.items:
-                    table.move_cursor(
-                        row=min(prev_cursor, len(self.batch_plan.items) - 1)
-                    )
+                self._sync_plan_table(table)
             except Exception:
                 pass
             self._sync_scope_buttons()
@@ -902,7 +1056,10 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
             self._selected_item_ids.add(sel.item_id)
             verb = "Selected"
         self._clear_validation_error()
-        self._refresh_plan_view()
+        if self._update_selection_cells((sel.item_id,)):
+            self._sync_scope_buttons()
+        else:
+            self._refresh_plan_view()
         self.announce(
             f"{verb} '{os.path.basename(sel.source_path)}' "
             f"({len(self._selected_item_ids)} selected)."
@@ -912,18 +1069,29 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
         """Mark all planned items in the table as selected."""
         if self.batch_plan is None or not getattr(self.batch_plan, "items", None):
             return
-        self._selected_item_ids = {it.item_id for it in self.batch_plan.items}
+        all_ids = [it.item_id for it in self.batch_plan.items]
+        changed_ids = [
+            item_id for item_id in all_ids if item_id not in self._selected_item_ids
+        ]
+        self._selected_item_ids = set(all_ids)
         self._clear_validation_error()
-        self._refresh_plan_view()
+        if self._update_selection_cells(changed_ids):
+            self._sync_scope_buttons()
+        else:
+            self._refresh_plan_view()
         self.announce(f"Selected all {len(self._selected_item_ids)} item(s).")
 
     def clear_row_selection(self) -> None:
         """Clear all multi-row selection marks."""
         if self.batch_plan is None:
             return
+        changed_ids = list(self._selected_item_ids)
         self._selected_item_ids.clear()
         self._clear_validation_error()
-        self._refresh_plan_view()
+        if self._update_selection_cells(changed_ids):
+            self._sync_scope_buttons()
+        else:
+            self._refresh_plan_view()
         self.announce("Cleared row selection.")
 
     def set_policy_scope(self, scope: str) -> None:
