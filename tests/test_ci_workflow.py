@@ -39,44 +39,36 @@ def test_dependabot_config_excludes_offline_bundle_and_isolates_zero_major_group
     """Verify .github/dependabot.yml schema, offline_bundle/** exclusion, and 0.x group isolation."""
     import re
 
+    from scripts.validate_lockfile_contracts import (
+        ALLOWED_DEPENDABOT_COOLDOWN_KEYS,
+        ALLOWED_DEPENDABOT_GROUP_KEYS,
+        ALLOWED_DEPENDABOT_TOP_KEYS,
+        ALLOWED_DEPENDABOT_UPDATE_KEYS,
+    )
+
     cfg = _load_dependabot_config()
     assert isinstance(cfg, dict)
     assert cfg.get("version") == 2
-    assert set(cfg.keys()) <= {
-        "version",
-        "updates",
-        "registries",
-        "enable-beta-ecosystems",
-    }
+    assert set(cfg.keys()) <= ALLOWED_DEPENDABOT_TOP_KEYS
 
     updates = cfg.get("updates")
     assert isinstance(updates, list) and len(updates) >= 2
 
-    allowed_update_keys = {
-        "package-ecosystem",
-        "directory",
-        "directories",
-        "exclude-paths",
-        "schedule",
-        "open-pull-requests-limit",
-        "labels",
-        "groups",
-        "ignore",
-        "allow",
-    }
-    allowed_group_keys = {
-        "patterns",
-        "exclude-patterns",
-        "update-types",
-        "dependency-type",
-        "applies-to",
-    }
     for entry in updates:
         assert isinstance(entry, dict)
-        assert set(entry.keys()) <= allowed_update_keys
+        assert set(entry.keys()) <= ALLOWED_DEPENDABOT_UPDATE_KEYS
+        schedule = entry.get("schedule")
+        assert isinstance(schedule, dict)
+        assert schedule.get("interval") == "weekly"
+        assert isinstance(schedule.get("day"), str) and schedule["day"].strip()
+        cooldown = entry.get("cooldown")
+        assert isinstance(cooldown, dict)
+        assert set(cooldown.keys()) <= ALLOWED_DEPENDABOT_COOLDOWN_KEYS
+        assert cooldown.get("default-days") == 7
+        assert entry.get("open-pull-requests-limit") == 5
         for grp in (entry.get("groups") or {}).values():
             assert isinstance(grp, dict)
-            assert set(grp.keys()) <= allowed_group_keys
+            assert set(grp.keys()) <= ALLOWED_DEPENDABOT_GROUP_KEYS
 
     uv_entry = next(
         (u for u in updates if u.get("package-ecosystem") == "uv"),
