@@ -45,6 +45,8 @@ uv run python scripts/prompt_manifest.py verify --strict         # verify Ed2551
 uv run python -m app.ui.catalog --audit-only                     # headless accessibility scan of registered TUI screens/modals
 uv run --no-project python scripts/prepare_offline.py --cpu --verify-lockfile  # verify uv.lock exports a valid hash-pinned offline manifest
 uv run python scripts/generate_docs.py --check --no-build --local-only  # verify generated docs/diagrams offline and read-only
+uv run python scripts/lint_readme_editorial.py                          # verify editorial rules, retired brand names, and top-level SVGs offline
+npx --yes markdownlint-cli2@0.17.2 README.md CONTRIBUTING.md SECURITY.md ACCESSIBILITY.md CODE_OF_CONDUCT.md docs/index.md  # optional local Markdown structure parity (requires Node)
 uv run mkdocs serve                     # preview the docs site at http://127.0.0.1:8000
 ```
 
@@ -61,6 +63,7 @@ Headless runs probe an unavailable OS keyring at most once (within a 2-second ti
 | `ruff-exception-ceilings` | `uv run --no-sync python scripts/check_ruff_exception_ceilings.py` | suppressed `BLE001`, `S110`, or `SIM105` counts in `app/`, `scripts/`, `.agents/`, or `sandbox_cli.py` drift above or below their per-`(file, rule)` ceilings in `[tool.sortify.ruff-exception-ceilings]` in `pyproject.toml` |
 | `ty-check` / `ty-check-deletions` | `uv run --no-sync python scripts/check_ty_warnings.py --from-pre-commit` (and `--deleted-only` for staged deletions) | type errors appear outside `tests/`, per-file ceilings in `[tool.sortify.ty-warning-ceilings]` drift, or test `(file, rule)` counts exceed `tests/ty_baseline.json` across `linux`, `darwin`, and `win32` |
 | `validate-docs` | `uv run --no-sync python scripts/generate_docs.py --check --no-build --local-only` | generated docs (`docs/api_reference.md`, `docs/ui.md`, `docs/admin_guide.md`, `docs/keyboard_shortcuts.md`, `SECURITY.md`, `app/config_schema.json`) are stale, or a handwritten doc links to a missing path |
+| `lint-readme-editorial` | `uv run --no-sync python scripts/lint_readme_editorial.py` | `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `ACCESSIBILITY.md`, `CODE_OF_CONDUCT.md`, `docs/index.md`, or `docs/assets/*.svg` contain forbidden em/en dashes, banned buzzwords, retired brand names, broken local anchors/assets, or excess GitHub Alerts |
 | `validate-diagram-artifacts` | `uv run --no-sync python scripts/diagram_toolchain.py --verify` | a Mermaid diagram spec or `.mmd`/`.svg` artifact in `docs/assets/diagrams/` is stale or invalid |
 | `validate-links` | `uv run --no-sync python scripts/validate_links.py --local-only` | a URL in a changed `.py` or `.md` file is malformed (`.github/workflows/maintenance.yml` runs `scripts/validate_links.py` to check that live external links resolve) |
 | `validate-config-schema` | `uv run --no-sync python scripts/validate_config.py --check` | `app/config.py` and `app/config_schema.json` disagree, or `pyproject.toml` `hatchling` bounds drift |

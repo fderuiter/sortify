@@ -134,9 +134,12 @@ CLI_GLOBS: tuple[str, ...] = ("app/cli/**",)
 README_EXACT_PATHS = frozenset(
     {
         ".markdownlint-cli2.jsonc",
+        "ACCESSIBILITY.md",
+        "CODE_OF_CONDUCT.md",
         "CONTRIBUTING.md",
         "README.md",
         "SECURITY.md",
+        "docs/index.md",
         "scripts/capture_readme_assets.py",
         "scripts/lint_readme_editorial.py",
     }

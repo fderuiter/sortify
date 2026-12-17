@@ -6,7 +6,12 @@ from pathlib import Path
 
 import pytest
 
-from scripts.lint_readme_editorial import RETIRED_BRAND_NAMES, lint_text_file, main
+from scripts.lint_readme_editorial import (
+    DEFAULT_MARKDOWN_TARGETS,
+    RETIRED_BRAND_NAMES,
+    lint_text_file,
+    main,
+)
 
 
 @pytest.mark.parametrize("retired_name", RETIRED_BRAND_NAMES)
@@ -81,7 +86,18 @@ def test_lint_accepts_unified_sortify_branding(tmp_path: Path) -> None:
 
 def test_editorial_linter_cli_passes_on_repository(
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Running the editorial linter CLI with default targets succeeds on the repo."""
+    """Running the editorial linter CLI with default targets checks all six Markdown docs and succeeds."""
+    assert DEFAULT_MARKDOWN_TARGETS == [
+        "README.md",
+        "CONTRIBUTING.md",
+        "SECURITY.md",
+        "ACCESSIBILITY.md",
+        "CODE_OF_CONDUCT.md",
+        "docs/index.md",
+    ]
     monkeypatch.setattr("sys.argv", ["lint_readme_editorial.py"])
     assert main() == 0
+    captured = capsys.readouterr()
+    assert "Editorial lint passed" in captured.out

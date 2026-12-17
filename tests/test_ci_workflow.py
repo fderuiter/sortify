@@ -1546,6 +1546,15 @@ _OFFLINE_CI_GATE_SPECS = (
         "contributing_needle": "scripts/generate_docs.py --check --no-build --local-only",
     },
     {
+        "job": "static-checks",
+        "step_name": "Run Editorial Anti-Slop and Asset Lint",
+        "ci_needle": "scripts/lint_readme_editorial.py",
+        "hook_ids": ("lint-readme-editorial",),
+        "hook_needle": "scripts/lint_readme_editorial.py",
+        "agents_needle": "scripts/lint_readme_editorial.py",
+        "contributing_needle": "scripts/lint_readme_editorial.py",
+    },
+    {
         "job": "verify-offline-bundle",
         "step_name": "Verify Offline Manifest Matches Lockfile",
         "ci_needle": "scripts/prepare_offline.py --cpu --verify-lockfile",
@@ -1564,7 +1573,6 @@ _NON_OFFLINE_OR_SETUP_STEPS = frozenset(
         ("static-checks", "Scope Secret Scan Commits"),
         ("static-checks", "Verify Branch Freshness Against origin/main"),
         ("static-checks", "Lint Markdown Structure"),
-        ("static-checks", "Run Editorial Anti-Slop and Asset Lint"),
         ("static-checks", "Validate README Links and Anchors (Lychee)"),
         ("static-checks", "Validate Executable Quick Start"),
     }
@@ -1578,7 +1586,7 @@ def _validate_offline_ci_gate_parity(
     contributing_md: str,
 ) -> None:
     """Assert every offline CI static gate has a local pre-commit hook and AGENTS.md + CONTRIBUTING.md entries."""
-    assert len(_OFFLINE_CI_GATE_SPECS) == 21
+    assert len(_OFFLINE_CI_GATE_SPECS) == 22
     local_repo = next(
         (r for r in precommit_cfg.get("repos", []) if r.get("repo") == "local"),
         None,
@@ -1637,7 +1645,7 @@ def _validate_offline_ci_gate_parity(
 
 
 def test_offline_ci_gates_precommit_and_docs_parity():
-    """Verify all 19 offline CI gates stay synchronized across ci.yml, .pre-commit-config.yaml, AGENTS.md, and CONTRIBUTING.md."""
+    """Verify all 22 offline CI gates stay synchronized across ci.yml, .pre-commit-config.yaml, AGENTS.md, and CONTRIBUTING.md."""
     import copy
 
     repo_root = Path(__file__).resolve().parent.parent
@@ -1657,6 +1665,7 @@ def test_offline_ci_gates_precommit_and_docs_parity():
         "validate-ruleset",
         "verify-offline-lockfile",
         "audit-tui-catalog",
+        "lint-readme-editorial",
     ):
         mutated_pc = copy.deepcopy(precommit_cfg)
         mutated_pc["repos"][0]["hooks"] = [
@@ -1684,6 +1693,7 @@ def test_offline_ci_gates_precommit_and_docs_parity():
         "python -m app.ui.catalog --audit-only",
         "scripts/check_ruff_exception_ceilings.py",
         "scripts/prompt_manifest.py verify --strict",
+        "scripts/lint_readme_editorial.py",
     ):
         with pytest.raises(AssertionError, match="AGENTS.md omits"):
             _validate_offline_ci_gate_parity(
@@ -3735,14 +3745,30 @@ def test_detect_ci_changes_path_classification_and_fail_closed() -> None:
     assert safe_docs_only["run_lite"] is False
     assert safe_docs_only["run_readme_lint"] is False
 
-    # README-only PR runs readme_lint only
-    readme_only = classify_changed_paths(["README.md", "docs/assets/hero-banner.svg"])
-    assert readme_only["readme"] is True
-    assert readme_only["run_readme_lint"] is True
-    assert readme_only["run_tests"] is False
-    assert readme_only["run_heavy"] is False
-    assert readme_only["run_offline"] is False
-    assert readme_only["run_lite"] is False
+    # README-only and root governance Markdown PRs run readme_lint only
+    for readme_paths in (
+        ["README.md", "docs/assets/hero-banner.svg"],
+        ["CONTRIBUTING.md"],
+        ["SECURITY.md"],
+        ["ACCESSIBILITY.md"],
+        ["CODE_OF_CONDUCT.md"],
+    ):
+        readme_only = classify_changed_paths(readme_paths)
+        assert readme_only["readme"] is True, readme_paths
+        assert readme_only["run_readme_lint"] is True, readme_paths
+        assert readme_only["run_tests"] is False, readme_paths
+        assert readme_only["run_heavy"] is False, readme_paths
+        assert readme_only["run_offline"] is False, readme_paths
+        assert readme_only["run_lite"] is False, readme_paths
+
+    # docs/index.md is both a unified Markdown lint target and a bundled docs asset
+    docs_index_pr = classify_changed_paths(["docs/index.md"])
+    assert docs_index_pr["readme"] is True
+    assert docs_index_pr["run_readme_lint"] is True
+    assert docs_index_pr["run_lite"] is True
+    assert docs_index_pr["run_tests"] is False
+    assert docs_index_pr["run_heavy"] is False
+    assert docs_index_pr["run_offline"] is False
 
     # Checked-in assets bundled into the executable must trigger executable build verification
     bundled_doc_pr = classify_changed_paths(["docs/user_guide.md"])
@@ -4530,11 +4556,34 @@ def test_ci_lychee_runs_offline_for_deterministic_pr_link_and_anchor_checks():
         "PR Lychee step must pass --offline so transient external HTTP/429 blips do not flake PRs"
     )
     assert "--include-fragments" in args
-    assert "README.md" in args and "CONTRIBUTING.md" in args and "SECURITY.md" in args
+    expected_targets = (
+        "README.md",
+        "CONTRIBUTING.md",
+        "SECURITY.md",
+        "ACCESSIBILITY.md",
+        "CODE_OF_CONDUCT.md",
+        "docs/index.md",
+    )
+    for target in expected_targets:
+        assert target in args, f"Lychee args missing unified Markdown target {target!r}"
     assert with_cfg.get("fail") is True
     assert with_cfg.get("token") == "", (
         "Offline PR Lychee step should pass token: '' to avoid exposing GITHUB_TOKEN unnecessarily"
     )
+
+    markdownlint_step = next(
+        (s for s in steps if s.get("name") == "Lint Markdown Structure"),
+        None,
+    )
+    assert markdownlint_step is not None, "Missing Lint Markdown Structure step"
+    assert (
+        markdownlint_step.get("if") == "needs.changes.outputs.run_readme_lint == 'true'"
+    )
+    markdownlint_run = str(markdownlint_step.get("run") or "")
+    for target in expected_targets:
+        assert target in markdownlint_run, (
+            f"Lint Markdown Structure step missing unified Markdown target {target!r}"
+        )
 
 
 @pytest.mark.parametrize(

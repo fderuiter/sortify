@@ -340,7 +340,7 @@ jobs:
     - name: Lint Markdown Structure
       if: needs.changes.outputs.run_readme_lint == 'true'
       run: |
-        npx --yes markdownlint-cli2@0.17.2 README.md CONTRIBUTING.md SECURITY.md
+        npx --yes markdownlint-cli2@0.17.2 README.md CONTRIBUTING.md SECURITY.md ACCESSIBILITY.md CODE_OF_CONDUCT.md docs/index.md
 
     - name: Run Editorial Anti-Slop and Asset Lint
       if: needs.changes.outputs.run_readme_lint == 'true'
@@ -354,7 +354,7 @@ jobs:
         # Validate local file paths, relative assets, and #fragment anchors
         # deterministically offline on PRs; live external URL probing runs
         # nightly in .github/workflows/maintenance.yml (link-audit).
-        args: --offline --verbose --no-progress --include-fragments --exclude-path '^docs/assets/diagrams/' README.md CONTRIBUTING.md SECURITY.md
+        args: --offline --verbose --no-progress --include-fragments --exclude-path '^docs/assets/diagrams/' README.md CONTRIBUTING.md SECURITY.md ACCESSIBILITY.md CODE_OF_CONDUCT.md docs/index.md
         fail: true
         token: ""
 
