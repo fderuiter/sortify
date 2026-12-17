@@ -71,6 +71,7 @@ def test_daemon_active_badge_when_daemon_running(temp_workspace):
             ),
         ):
             async with app.run_test() as pilot:
+                await app.workers.wait_for_complete()
                 await app._poll_daemon_status()
                 await pilot.pause()
                 sb = app.query_one("#status-bar", Static)
@@ -219,16 +220,19 @@ def test_screen_reader_assertive_announcements_on_transitions(temp_workspace):
                 return {"status": "ok", "queue_full": False, "last_error": None}
             return {}
 
-        with (
-            patch("app.core.ipc.read_pid_file", return_value=fake_pid_info),
-            patch("app.core.ipc.is_process_alive", return_value=True),
-            patch(
-                "app.core.ipc.DaemonIPCClient.send_command",
-                new_callable=AsyncMock,
-                side_effect=fake_send,
-            ),
-        ):
-            async with app.run_test() as pilot:
+        async with app.run_test() as pilot:
+            await app.workers.wait_for_complete()
+            await pilot.pause(0.05)
+
+            with (
+                patch("app.core.ipc.read_pid_file", return_value=fake_pid_info),
+                patch("app.core.ipc.is_process_alive", return_value=True),
+                patch(
+                    "app.core.ipc.DaemonIPCClient.send_command",
+                    new_callable=AsyncMock,
+                    side_effect=fake_send,
+                ),
+            ):
                 app._daemon_initialized = True
                 app._daemon_state = "idle"
 

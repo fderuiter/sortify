@@ -1903,6 +1903,27 @@ class AutoSorterTUI(
                 _add(wdir)
         return candidates
 
+    @staticmethod
+    def _probe_daemon_folder_local(
+        folder: str,
+        ack_ts: str | None,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+        """Read unread journal alerts and check daemon PID liveness synchronously."""
+        from app.core.ipc import (
+            DaemonActivityJournal,
+            is_process_alive,
+            read_pid_file,
+        )
+
+        alerts = DaemonActivityJournal(folder).read_alerts(since_timestamp=ack_ts)
+        pid_info = read_pid_file(folder)
+        if not pid_info:
+            return alerts, None
+        pid = pid_info.get("pid", 0)
+        if not pid or not is_process_alive(pid):
+            return alerts, None
+        return alerts, pid_info
+
     async def _poll_daemon_status(self) -> None:
         """Asynchronously poll centralized daemon lockfiles, health telemetry, and journal alerts."""
         if getattr(self, "_daemon_poll_in_flight", False):
@@ -1924,29 +1945,13 @@ class AutoSorterTUI(
                 try:
                     import asyncio
 
-                    from app.core.ipc import (
-                        DaemonActivityJournal,
-                        DaemonIPCClient,
-                        is_process_alive,
-                        read_pid_file,
-                    )
+                    from app.core.ipc import DaemonIPCClient
 
                     async def _poll_folder(folder: str) -> dict[str, Any]:
-                        alerts = await asyncio.to_thread(
-                            DaemonActivityJournal(folder).read_alerts,
-                            since_timestamp=ack_ts,
+                        alerts, pid_info = await asyncio.to_thread(
+                            self._probe_daemon_folder_local, folder, ack_ts
                         )
-                        pid_info = await asyncio.to_thread(read_pid_file, folder)
                         if not pid_info:
-                            return {
-                                "status": None,
-                                "health": None,
-                                "alerts": alerts,
-                            }
-                        pid = pid_info.get("pid", 0)
-                        if not pid or not await asyncio.to_thread(
-                            is_process_alive, pid
-                        ):
                             return {
                                 "status": None,
                                 "health": None,
