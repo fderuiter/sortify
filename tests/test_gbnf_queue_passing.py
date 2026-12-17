@@ -1,7 +1,19 @@
 import queue
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from app.core.analyzer_strategies import GenerativeNamingStrategy, gguf_worker_main
+from app.core.model_registry import SharedModelRegistry
+
+
+@pytest.fixture(autouse=True)
+def _bind_consented_settings():
+    registry = SharedModelRegistry.get_instance()
+    registry.bind_settings(SimpleNamespace(AI_CONSENT_GRANTED=True, MODEL_THREADS=2))
+    yield
+    registry.clear_cached_settings()
 
 
 def test_gguf_worker_main_grammar_compilation():

@@ -2129,6 +2129,34 @@ class AppSettings:
                 data_keys.remove("MAX_DEBOUNCE_DELAY")
                 data_keys.insert(0, "MAX_DEBOUNCE_DELAY")
 
+            observed_keys: set[str] = set()
+            has_wildcard_observer = False
+            if hasattr(self, "_observer_lock") and hasattr(self, "_observers"):
+                with self._observer_lock:
+                    for obs_key, cbs in self._observers.items():
+                        if cbs:
+                            if obs_key == "*":
+                                has_wildcard_observer = True
+                            else:
+                                observed_keys.add(obs_key)
+            with AppSettings._class_observer_lock:
+                for obs_key, cbs in AppSettings._class_observers.items():
+                    if cbs:
+                        if obs_key == "*":
+                            has_wildcard_observer = True
+                        else:
+                            observed_keys.add(obs_key)
+
+            if has_wildcard_observer:
+                keys_to_track = list(Settings.model_fields.keys())
+            else:
+                keys_to_track = [
+                    k for k in sorted(observed_keys) if hasattr(self._settings_model, k)
+                ]
+            prior_observed_values = {
+                k: getattr(self._settings_model, k) for k in keys_to_track
+            }
+
             for key in data_keys:
                 value = data[key]
                 target_key = _resolve_setting_alias(key)
@@ -2154,6 +2182,13 @@ class AppSettings:
 
             if needs_migration and not has_validation_errors:
                 self._trigger_save()
+
+            for obs_key, prior_val in prior_observed_values.items():
+                if obs_key == "PROXY":
+                    continue
+                new_val = getattr(self._settings_model, obs_key)
+                if type(new_val) is not type(prior_val) or new_val != prior_val:
+                    self._notify_observers(obs_key, new_val)
 
             if hasattr(self._settings_model, "PROXY"):
                 self._notify_observers("PROXY", getattr(self._settings_model, "PROXY"))

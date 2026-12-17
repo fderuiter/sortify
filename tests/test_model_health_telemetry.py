@@ -154,7 +154,10 @@ def test_semantic_embedding_manager_degradation_telemetry(db):
 
 def test_generative_naming_strategy_degradation_telemetry():
     """Verify GenerativeNamingStrategy sets degradation state on model loading failure."""
+    from types import SimpleNamespace
+
     registry = SharedModelRegistry.get_instance()
+    registry.bind_settings(SimpleNamespace(AI_CONSENT_GRANTED=True, MODEL_THREADS=2))
     strategy = GenerativeNamingStrategy(model_path="/non_existent/generative/model")
 
     # Attempt accessing generator property

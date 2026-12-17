@@ -501,6 +501,10 @@ def test_clustering_registry_generative_singleton_recovers_from_degraded_to_heal
     """Cached GenerativeNamingStrategy singleton refreshes implicit model_path and resets degradation state."""
     monkeypatch.delenv("GENERATIVE_NAMING_PATH", raising=False)
     monkeypatch.delitem(sys.modules, "llama_cpp", raising=False)
+    registry = SharedModelRegistry.get_instance()
+    registry.bind_settings(
+        types.SimpleNamespace(AI_CONSENT_GRANTED=True, MODEL_THREADS=2)
+    )
 
     strat = clustering_registry.get_strategy("generative")
     assert isinstance(strat, GenerativeNamingStrategy)

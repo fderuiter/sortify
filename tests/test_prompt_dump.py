@@ -3,6 +3,7 @@
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -18,8 +19,17 @@ from app.core.analyzer_strategies import (
     scrub_prompt_text,
     validate_prompt_dump_path,
 )
+from app.core.model_registry import SharedModelRegistry
 
 pytestmark = pytest.mark.xdist_group(name="prompt_dump")
+
+
+@pytest.fixture(autouse=True)
+def _bind_consented_settings():
+    registry = SharedModelRegistry.get_instance()
+    registry.bind_settings(SimpleNamespace(AI_CONSENT_GRANTED=True, MODEL_THREADS=2))
+    yield
+    registry.clear_cached_settings()
 
 
 def test_is_debug_active(monkeypatch):

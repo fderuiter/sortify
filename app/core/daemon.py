@@ -1727,6 +1727,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                 for k in transient_keys
                 if hasattr(self.settings, k)
             }
+            prior_ai_consent = getattr(self.settings, "AI_CONSENT_GRANTED", None)
             save_timer = getattr(self.settings, "_save_timer", None)
             if save_timer is not None:
                 try:
@@ -1738,7 +1739,22 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             for k, val in transient_snapshot.items():
                 if hasattr(self.settings, "override"):
                     self.settings.override(k, val)
+            new_ai_consent = getattr(self.settings, "AI_CONSENT_GRANTED", None)
+            ai_consent_changed = (
+                type(new_ai_consent) is not type(prior_ai_consent)
+                or new_ai_consent != prior_ai_consent
+            )
+            try:
+                from app.core.shared_registry import SharedModelRegistry
+
+                SharedModelRegistry.get_instance().rebind_settings(self.settings)
+            except (ImportError, OSError, RuntimeError, ValueError, AttributeError):
+                logger.debug(
+                    "Failed to rebind SharedModelRegistry after settings reload",
+                    exc_info=True,
+                )
             warnings_to_log: list[tuple[str, Any, Any]] = []
+            session_to_close: AppSession | None = None
             with self._lock:
                 self.dedup_window = getattr(
                     self.settings, "DEDUP_WINDOW", self.dedup_window
@@ -1759,6 +1775,17 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                             warnings_to_log.append((key, reloaded_val, active_val))
                     else:
                         self._last_warned_startup_overrides.pop(key, None)
+                if ai_consent_changed:
+                    session_to_close = getattr(self, "_app_session", None)
+                    self._app_session = None
+            if session_to_close is not None:
+                try:
+                    session_to_close.close()
+                except (OSError, RuntimeError, ValueError, AttributeError):
+                    logger.debug(
+                        "Failed to close daemon app session after AI consent change",
+                        exc_info=True,
+                    )
             for key, reloaded_val, active_val in warnings_to_log:
                 logger.warning(
                     "Setting %s changed to %r, but active daemon uses startup value %r; "
