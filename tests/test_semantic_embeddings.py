@@ -1693,3 +1693,285 @@ def test_get_documents_missing_vectors_explain_query_plan_uses_primary_key_seek(
     assert "sqlite_autoindex_documents_1" in no_cursor_plan_text
     assert "idx_documents_file_hash" not in no_cursor_plan_text
     assert "TEMP B-TREE" not in no_cursor_plan_text
+
+
+def test_generate_embeddings_batch_matches_single_embedding_and_caches_specs(
+    db, temp_dir
+):
+    """Verify generate_embeddings_batch matches generate_embedding within 1e-5 cosine similarity across mixed inputs."""
+    from unittest.mock import MagicMock, patch
+
+    import numpy as np
+
+    model_dir = temp_dir / "batch_model_dir"
+    model_dir.mkdir()
+    onnx_file = model_dir / "model.onnx"
+    onnx_file.write_text("dummy onnx content")
+
+    # Deterministic token-level embedding table keyed by token id
+    token_table = {
+        1: np.array([1.0, 0.2, -0.3, 0.4], dtype=np.float32),
+        2: np.array([0.3, 1.0, 0.5, -0.2], dtype=np.float32),
+        3: np.array([-0.4, 0.6, 1.0, 0.1], dtype=np.float32),
+        4: np.array([0.2, -0.5, 0.3, 1.0], dtype=np.float32),
+    }
+
+    def _tokenize(text_or_texts, padding=True, truncation=True, return_tensors="np"):
+        assert padding is True
+        assert truncation is True
+        assert return_tensors == "np"
+        items = (
+            [text_or_texts] if isinstance(text_or_texts, str) else list(text_or_texts)
+        )
+        encoded = []
+        for item in items:
+            words = item.split()
+            ids = [((sum(ord(c) for c in w) % 4) + 1) for w in words] or [1]
+            encoded.append(ids)
+        max_len = max(len(seq) for seq in encoded)
+        input_ids = np.zeros((len(encoded), max_len), dtype=np.int64)
+        attention_mask = np.zeros((len(encoded), max_len), dtype=np.int64)
+        for row_i, seq in enumerate(encoded):
+            input_ids[row_i, : len(seq)] = seq
+            attention_mask[row_i, : len(seq)] = 1
+        return {"input_ids": input_ids, "attention_mask": attention_mask}
+
+    def _session_run(_outputs, feed_dict):
+        input_ids = feed_dict["input_ids"]
+        batch_sz, seq_len = input_ids.shape
+        out = np.zeros((batch_sz, seq_len, 4), dtype=np.float32)
+        for b in range(batch_sz):
+            for s in range(seq_len):
+                tid = int(input_ids[b, s])
+                # Non-zero garbage on padded positions (tid==0) to verify attention_mask zeros them out
+                out[b, s] = token_table.get(
+                    tid, np.array([99.0, -99.0, 50.0, -50.0], dtype=np.float32)
+                )
+        return [out]
+
+    mock_tokenizer = MagicMock(side_effect=_tokenize)
+    mock_transformers = MagicMock()
+    mock_transformers.AutoTokenizer.from_pretrained.return_value = mock_tokenizer
+
+    input_node_ids = MagicMock()
+    input_node_ids.name = "input_ids"
+    input_node_ids.type = "tensor(int64)"
+    input_node_mask = MagicMock()
+    input_node_mask.name = "attention_mask"
+    input_node_mask.type = "tensor(int64)"
+
+    mock_session = MagicMock()
+    mock_session.get_inputs.return_value = [input_node_ids, input_node_mask]
+    mock_session.run.side_effect = _session_run
+
+    mixed_texts: list[str | None] = [
+        "",
+        "tax",
+        "   \t\n ",
+        "quarterly tax assessment summary",
+        None,
+        "comprehensive annual corporate financial statement audit report " * 6,
+    ]
+
+    with (
+        patch.dict(sys.modules, {"transformers": mock_transformers}),
+        patch(
+            "app.core.shared_registry.SharedModelRegistry.get_onnx_session",
+            return_value=mock_session,
+        ),
+        patch("app.core.semantic_embeddings.get_active_model_properties") as mock_props,
+    ):
+        mock_props.return_value = ("batch_sig_hash", 4, "1.0.0")
+        manager = SemanticEmbeddingManager(db, model_path=str(model_dir))
+
+        # 3 non-empty strings with batch_size=2 => 2 ONNX session.run() calls
+        batch_vectors = manager.generate_embeddings_batch(mixed_texts, batch_size=2)
+        assert len(batch_vectors) == len(mixed_texts)
+        assert mock_session.run.call_count == 2
+        # Input node specs cached once per session
+        assert mock_session.get_inputs.call_count == 1
+
+        # Compare every entry against single-string generate_embedding()
+        single_vectors = [manager.generate_embedding(t) for t in mixed_texts]
+        for idx, (b_vec, s_vec) in enumerate(
+            zip(batch_vectors, single_vectors, strict=True)
+        ):
+            cos_sim = float(np.dot(b_vec, s_vec))
+            assert abs(1.0 - cos_sim) < 1e-5, (
+                f"Vector mismatch at index {idx}: cosine similarity={cos_sim}"
+            )
+            np.testing.assert_allclose(b_vec, s_vec, atol=1e-5)
+
+        # All-blank input triggers 0 additional ONNX calls
+        calls_before = mock_session.run.call_count
+        blank_vecs = manager.generate_embeddings_batch(["", "   ", None])
+        assert len(blank_vecs) == 3
+        assert mock_session.run.call_count == calls_before
+        assert manager.generate_embeddings_batch([]) == []
+
+
+def test_generate_embeddings_batch_dynamic_batch_fallback_without_degradation(
+    db, temp_dir
+):
+    """If ONNX rejects batch_size > 1 at runtime, fall back to generate_embedding() without marking degraded."""
+    from unittest.mock import MagicMock, patch
+
+    import numpy as np
+
+    model_dir = temp_dir / "static_batch_model_dir"
+    model_dir.mkdir()
+    onnx_file = model_dir / "model.onnx"
+    onnx_file.write_text("dummy onnx content")
+
+    def _tokenize(text_or_texts, padding=True, truncation=True, return_tensors="np"):
+        items = (
+            [text_or_texts] if isinstance(text_or_texts, str) else list(text_or_texts)
+        )
+        ids = np.ones((len(items), 2), dtype=np.int64)
+        mask = np.ones((len(items), 2), dtype=np.int64)
+        return {"input_ids": ids, "attention_mask": mask}
+
+    def _static_batch_run(_outputs, feed_dict):
+        batch_sz = feed_dict["input_ids"].shape[0]
+        if batch_sz > 1:
+            raise RuntimeError("Got invalid dimensions for input: expected 1")
+        return [np.array([[[1.0, 2.0], [3.0, 4.0]]], dtype=np.float32)]
+
+    mock_tokenizer = MagicMock(side_effect=_tokenize)
+    mock_transformers = MagicMock()
+    mock_transformers.AutoTokenizer.from_pretrained.return_value = mock_tokenizer
+
+    input_node_ids = MagicMock()
+    input_node_ids.name = "input_ids"
+    input_node_ids.type = "tensor(int64)"
+    input_node_mask = MagicMock()
+    input_node_mask.name = "attention_mask"
+    input_node_mask.type = "tensor(int64)"
+
+    mock_session = MagicMock()
+    mock_session.get_inputs.return_value = [input_node_ids, input_node_mask]
+    mock_session.run.side_effect = _static_batch_run
+
+    with (
+        patch.dict(sys.modules, {"transformers": mock_transformers}),
+        patch(
+            "app.core.shared_registry.SharedModelRegistry.get_onnx_session",
+            return_value=mock_session,
+        ),
+        patch("app.core.semantic_embeddings.get_active_model_properties") as mock_props,
+    ):
+        mock_props.return_value = ("static_sig_hash", 2, "1.0.0")
+        manager = SemanticEmbeddingManager(
+            db, model_path=str(model_dir), force_validation=False
+        )
+
+        vecs = manager.generate_embeddings_batch(["alpha", "beta", "gamma"])
+        assert len(vecs) == 3
+        assert manager.is_degraded is False
+        assert manager.is_model_valid is True
+        expected = manager.generate_embedding("alpha")
+        for vec in vecs:
+            np.testing.assert_allclose(vec, expected, atol=1e-5)
+
+
+def test_generate_embeddings_batch_force_validation_raises_on_fatal_error(db, temp_dir):
+    """Verify generate_embeddings_batch records degraded fallback and raises ModelValidationError under force_validation."""
+    from unittest.mock import MagicMock, patch
+
+    from app.core.semantic_embeddings import ModelValidationError
+
+    model_dir = temp_dir / "fatal_batch_model_dir"
+    model_dir.mkdir()
+    onnx_file = model_dir / "model.onnx"
+    onnx_file.write_text("dummy onnx content")
+
+    mock_tokenizer = MagicMock(side_effect=RuntimeError("corrupt tokenizer"))
+    mock_transformers = MagicMock()
+    mock_transformers.AutoTokenizer.from_pretrained.return_value = mock_tokenizer
+    mock_session = MagicMock()
+
+    with (
+        patch.dict(sys.modules, {"transformers": mock_transformers}),
+        patch(
+            "app.core.shared_registry.SharedModelRegistry.get_onnx_session",
+            return_value=mock_session,
+        ),
+        patch("app.core.semantic_embeddings.get_active_model_properties") as mock_props,
+    ):
+        mock_props.return_value = ("fatal_sig_hash", 4, "1.0.0")
+        manager = SemanticEmbeddingManager(
+            db,
+            model_path=str(model_dir),
+            bypass_validation=True,
+            force_validation=True,
+        )
+
+        with pytest.raises(ModelValidationError):
+            manager.generate_embeddings_batch(["alpha", "beta"])
+        assert manager.is_degraded is True
+        assert manager.is_model_valid is False
+
+
+@pytest.mark.parametrize("consent_value", [False, None])
+def test_generate_embeddings_batch_enforces_fail_closed_ai_consent_before_tokenizer_load(
+    db, temp_dir, consent_value
+):
+    """Fail-closed AI consent blocks generate_embeddings_batch before loading or caching AutoTokenizer."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock, patch
+
+    from app.core.semantic_embeddings import ModelValidationError
+    from app.core.shared_registry import SharedModelRegistry
+
+    model_dir = temp_dir / f"consent_blocked_model_{consent_value}"
+    model_dir.mkdir()
+    onnx_file = model_dir / "model.onnx"
+    onnx_file.write_text("dummy onnx content")
+
+    registry = SharedModelRegistry.get_instance()
+    registry.unload_all_models()
+    registry.bind_settings(
+        SimpleNamespace(AI_CONSENT_GRANTED=consent_value, MODEL_THREADS=2)
+    )
+
+    mock_transformers = MagicMock()
+    tokenizer_key = f"tokenizer_{model_dir}"
+
+    try:
+        with (
+            patch.dict(sys.modules, {"transformers": mock_transformers}),
+            patch(
+                "app.core.semantic_embeddings.get_active_model_properties",
+                return_value=("consent_sig_hash", 4, "1.0.0"),
+            ),
+        ):
+            # 1. Default mode: degrades cleanly to deterministic fallback without loading tokenizer
+            manager = SemanticEmbeddingManager(
+                db,
+                model_path=str(model_dir),
+                bypass_validation=True,
+                force_validation=False,
+            )
+            vectors = manager.generate_embeddings_batch(["alpha", "beta"])
+            assert len(vectors) == 2
+            assert all(len(v) == 4 for v in vectors)
+            assert manager.is_degraded is True
+            assert manager.is_model_valid is False
+            mock_transformers.AutoTokenizer.from_pretrained.assert_not_called()
+            assert tokenizer_key not in registry._models
+
+            # 2. Strict force_validation mode: raises ModelValidationError chained from PermissionError
+            strict_manager = SemanticEmbeddingManager(
+                db,
+                model_path=str(model_dir),
+                bypass_validation=True,
+                force_validation=True,
+            )
+            with pytest.raises(ModelValidationError) as exc_info:
+                strict_manager.generate_embeddings_batch(["alpha", "beta"])
+            assert isinstance(exc_info.value.__cause__, PermissionError)
+            mock_transformers.AutoTokenizer.from_pretrained.assert_not_called()
+            assert tokenizer_key not in registry._models
+    finally:
+        registry.unload_all_models()
+        registry.clear_cached_settings()

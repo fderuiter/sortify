@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 import weakref
+from collections.abc import Sequence
 from typing import Any, cast
 
 import numpy as np
@@ -234,6 +235,9 @@ class SemanticEmbeddingManager:
         self.is_model_valid = getattr(properties, "is_valid", True)
         self._resolved_onnx_model_path: str | None = model_path
         self._resolved_onnx_file: str | None = getattr(properties, "_onnx_file", None)
+        self._session_input_specs_cache: tuple[Any, list[tuple[str, type]]] | None = (
+            None
+        )
 
         self.validation_error_message = None
 
@@ -619,6 +623,113 @@ class SemanticEmbeddingManager:
         """Generate vector embedding of active model dimensions (alias for generate_embedding)."""
         return self.generate_embedding(text)
 
+    def _get_session_input_specs(self, session: Any) -> list[tuple[str, type]]:
+        """Resolve and cache ONNX session input names and numpy dtypes per session."""
+        cached = getattr(self, "_session_input_specs_cache", None)
+        if cached is not None and cached[0] is session:
+            return cached[1]
+        specs: list[tuple[str, type]] = []
+        for node in session.get_inputs():
+            node_name = node.name
+            node_type_str = getattr(node, "type", "tensor(int64)")
+            specs.append((node_name, _parse_onnx_type(node_type_str)))
+        self._session_input_specs_cache = (session, specs)
+        return specs
+
+    def _build_session_inputs(
+        self, session: Any, inputs: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Build typed numpy input feed dictionary for an ONNX session run."""
+        session_inputs: dict[str, Any] = {}
+        ref_shape = None
+        if "input_ids" in inputs and hasattr(inputs["input_ids"], "shape"):
+            ref_shape = inputs["input_ids"].shape
+        else:
+            for v in inputs.values():
+                if hasattr(v, "shape"):
+                    ref_shape = v.shape
+                    break
+
+        for node_name, target_dtype in self._get_session_input_specs(session):
+            if node_name in inputs:
+                val = inputs[node_name]
+                if hasattr(val, "astype"):
+                    session_inputs[node_name] = val.astype(target_dtype)
+                else:
+                    session_inputs[node_name] = np.array(val).astype(target_dtype)
+            elif ref_shape is not None:
+                if node_name == "attention_mask":
+                    arr = np.ones(ref_shape, dtype=target_dtype)
+                else:
+                    arr = np.zeros(ref_shape, dtype=target_dtype)
+                session_inputs[node_name] = arr
+        return session_inputs
+
+    def _load_onnx_tokenizer_and_session(self) -> tuple[Any, Any]:
+        """Load or retrieve cached tokenizer and ONNX session for the active model."""
+        onnx_file = self._resolve_onnx_file()
+        if not onnx_file or not os.path.exists(onnx_file):
+            raise ModelValidationError("Model ONNX file not found.")
+
+        model_path = self.model_path
+        tokenizer_path = (
+            model_path
+            if (model_path is not None and os.path.isdir(model_path))
+            else os.path.dirname(model_path or onnx_file)
+        )
+
+        # Ensure offline boundaries using block_external_network
+        from app.core.shared_registry import (
+            SharedModelRegistry,
+            block_external_network,
+        )
+
+        registry = SharedModelRegistry.get_instance()
+
+        # Load/get ONNX session from registry first so fail-closed AI consent
+        # blocks before importing transformers or loading/caching tokenizer files.
+        session = registry.get_onnx_session(onnx_file)
+        if session is None:
+            raise PermissionError("AI consent is required before loading ONNX models.")
+
+        # Cache tokenizer in the shared registry to avoid heavy disk loads per text
+        tokenizer_key = f"tokenizer_{tokenizer_path}"
+        tokenizer: Any = registry._models.get(tokenizer_key)
+
+        if tokenizer is None:
+            with block_external_network(reason="tokenizer initialization"):
+                from transformers import AutoTokenizer
+
+                tokenizer = cast(
+                    Any,
+                    AutoTokenizer.from_pretrained(
+                        tokenizer_path, local_files_only=True
+                    ),
+                )
+            registry._models[tokenizer_key] = tokenizer
+
+        return tokenizer, session
+
+    @staticmethod
+    def _mean_pool_embeddings(
+        token_embeddings: np.ndarray,
+        inputs: dict[str, Any],
+        session_inputs: dict[str, Any],
+    ) -> np.ndarray:
+        """Apply attention-masked mean pooling over axis=1 on token embeddings."""
+        if "attention_mask" in inputs:
+            attention_mask = inputs["attention_mask"]
+        elif "attention_mask" in session_inputs:
+            attention_mask = session_inputs["attention_mask"]
+        else:
+            attention_mask = np.ones(token_embeddings.shape[:2], dtype=np.int64)
+
+        input_mask_expanded = np.expand_dims(attention_mask, axis=-1)
+        sum_embeddings = np.sum(token_embeddings * input_mask_expanded, axis=1)
+        sum_mask = np.sum(input_mask_expanded, axis=1)
+        sum_mask = np.clip(sum_mask, a_min=1, a_max=None)
+        return sum_embeddings / sum_mask
+
     def generate_embedding(self, text: str | None) -> list[float]:
         """Generate vector embedding of active model dimensions."""
         from app.core.text_utils import sanitize_text
@@ -640,114 +751,23 @@ class SemanticEmbeddingManager:
                 return self._generate_fallback_embedding(text)
 
             try:
-                onnx_file = self._resolve_onnx_file()
+                tokenizer, session = self._load_onnx_tokenizer_and_session()
 
-                if onnx_file and os.path.exists(onnx_file):
-                    tokenizer_path = (
-                        self.model_path
-                        if os.path.isdir(self.model_path)
-                        else os.path.dirname(self.model_path)
-                    )
+                # Tokenize input text
+                inputs = tokenizer(
+                    text, padding=True, truncation=True, return_tensors="np"
+                )
+                session_inputs = self._build_session_inputs(session, inputs)
 
-                    # Ensure offline boundaries using block_external_network
-                    from app.core.shared_registry import (
-                        SharedModelRegistry,
-                        block_external_network,
-                    )
+                # Run model session inference
+                outputs = session.run(None, session_inputs)
+                token_embeddings = outputs[0]
 
-                    registry = SharedModelRegistry.get_instance()
-
-                    # Cache tokenizer in the shared registry to avoid heavy disk loads per text
-                    tokenizer_key = f"tokenizer_{tokenizer_path}"
-                    tokenizer: Any = registry._models.get(tokenizer_key)
-
-                    if tokenizer is None:
-                        with block_external_network(reason="tokenizer initialization"):
-                            from transformers import AutoTokenizer
-
-                            tokenizer = cast(
-                                Any,
-                                AutoTokenizer.from_pretrained(
-                                    tokenizer_path, local_files_only=True
-                                ),
-                            )
-                        registry._models[tokenizer_key] = tokenizer
-
-                    # Load/get ONNX session from registry (which applies thread limits)
-                    session = registry.get_onnx_session(onnx_file)
-                    if session is None:
-                        raise PermissionError(
-                            "AI consent is required before loading ONNX models."
-                        )
-
-                    # Tokenize input text
-                    inputs = tokenizer(
-                        text, padding=True, truncation=True, return_tensors="np"
-                    )
-
-                    # Prepare inputs for ONNX session run
-                    import numpy as np
-
-                    session_inputs = {}
-                    ref_shape = None
-                    if "input_ids" in inputs and hasattr(inputs["input_ids"], "shape"):
-                        ref_shape = inputs["input_ids"].shape
-                    else:
-                        for k, v in inputs.items():
-                            if hasattr(v, "shape"):
-                                ref_shape = v.shape
-                                break
-
-                    for node in session.get_inputs():
-                        node_name = node.name
-                        node_type_str = getattr(node, "type", "tensor(int64)")
-                        target_dtype = _parse_onnx_type(node_type_str)
-
-                        if node_name in inputs:
-                            val = inputs[node_name]
-                            if hasattr(val, "astype"):
-                                session_inputs[node_name] = val.astype(target_dtype)
-                            else:
-                                session_inputs[node_name] = np.array(val).astype(
-                                    target_dtype
-                                )
-                        else:
-                            if ref_shape is not None:
-                                if node_name == "attention_mask":
-                                    arr = np.ones(ref_shape, dtype=target_dtype)
-                                else:
-                                    arr = np.zeros(ref_shape, dtype=target_dtype)
-                                session_inputs[node_name] = arr
-
-                    # Run model session inference
-                    outputs = session.run(None, session_inputs)
-                    token_embeddings = outputs[0]
-
-                    # Retrieve attention mask
-                    if "attention_mask" in inputs:
-                        attention_mask = inputs["attention_mask"]
-                    elif "attention_mask" in session_inputs:
-                        attention_mask = session_inputs["attention_mask"]
-                    else:
-                        attention_mask = np.ones(
-                            token_embeddings.shape[:2], dtype=np.int64
-                        )
-
-                    # Standard Mean Pooling:
-                    # embedding = sum(token_embeddings * attention_mask) / sum(attention_mask)
-                    input_mask_expanded = np.expand_dims(attention_mask, axis=-1)
-                    sum_embeddings = np.sum(
-                        token_embeddings * input_mask_expanded, axis=1
-                    )
-                    sum_mask = np.sum(input_mask_expanded, axis=1)
-                    sum_mask = np.clip(sum_mask, a_min=1, a_max=None)
-                    embedding = sum_embeddings / sum_mask
-                    embedding_vector = embedding[0]
-
-                    # L2 Normalization
-                    return _l2_normalize_vector(embedding_vector)
-                else:
-                    raise ModelValidationError("Model ONNX file not found.")
+                # Standard Mean Pooling & L2 Normalization
+                embedding = self._mean_pool_embeddings(
+                    token_embeddings, inputs, session_inputs
+                )
+                return _l2_normalize_vector(embedding[0])
 
             except Exception as e:
                 self._record_degraded_fallback(error=e)
@@ -763,6 +783,114 @@ class SemanticEmbeddingManager:
 
         # If model_path is None, we run standard deterministic dummy generator (mock/test mode)
         return self._generate_fallback_embedding(text)
+
+    def generate_embeddings_batch(
+        self, texts: Sequence[str | None], batch_size: int = 32
+    ) -> list[list[float]]:
+        """Generate L2-normalized vector embeddings for a sequence of texts in batches."""
+        if not texts:
+            return []
+
+        from app.core.text_utils import sanitize_text
+
+        results: list[list[float]] = [[] for _ in range(len(texts))]
+        non_empty_indices: list[int] = []
+        non_empty_texts: list[str] = []
+
+        for idx, raw_text in enumerate(texts):
+            cleaned = sanitize_text(raw_text or "")
+            if not cleaned or not cleaned.strip():
+                results[idx] = self._generate_fallback_embedding(cleaned)
+            else:
+                non_empty_indices.append(idx)
+                non_empty_texts.append(cleaned)
+
+        if not non_empty_texts:
+            return results
+
+        if self.model_path is None:
+            for idx, cleaned in zip(non_empty_indices, non_empty_texts, strict=True):
+                results[idx] = self._generate_fallback_embedding(cleaned)
+            return results
+
+        if not getattr(self, "is_model_valid", True):
+            if getattr(self, "is_degraded", False) and not getattr(
+                self, "force_validation", False
+            ):
+                for idx, cleaned in zip(
+                    non_empty_indices, non_empty_texts, strict=True
+                ):
+                    results[idx] = self._generate_fallback_embedding(cleaned)
+                return results
+            msg, _ = self._record_degraded_fallback()
+            if getattr(self, "force_validation", False):
+                raise ModelValidationError(msg)
+            for idx, cleaned in zip(non_empty_indices, non_empty_texts, strict=True):
+                results[idx] = self._generate_fallback_embedding(cleaned)
+            return results
+
+        chunk_size = max(1, int(batch_size))
+        try:
+            tokenizer, session = self._load_onnx_tokenizer_and_session()
+
+            for start in range(0, len(non_empty_texts), chunk_size):
+                chunk_texts = non_empty_texts[start : start + chunk_size]
+                chunk_indices = non_empty_indices[start : start + chunk_size]
+
+                inputs = tokenizer(
+                    chunk_texts, padding=True, truncation=True, return_tensors="np"
+                )
+                session_inputs = self._build_session_inputs(session, inputs)
+
+                try:
+                    outputs = session.run(None, session_inputs)
+                    token_embeddings = outputs[0]
+                    if len(chunk_texts) > 1 and token_embeddings.shape[0] != len(
+                        chunk_texts
+                    ):
+                        raise RuntimeError(
+                            f"ONNX batch output size mismatch: expected {len(chunk_texts)}, "
+                            f"got {token_embeddings.shape[0]}"
+                        )
+                except Exception as batch_err:
+                    if len(chunk_texts) > 1:
+                        logging.warning(
+                            "ONNX batched inference (batch_size=%d) failed (%s); "
+                            "falling back to single-string generate_embedding().",
+                            len(chunk_texts),
+                            batch_err,
+                        )
+                        for rem_idx, rem_text in zip(
+                            non_empty_indices[start:],
+                            non_empty_texts[start:],
+                            strict=True,
+                        ):
+                            results[rem_idx] = self.generate_embedding(rem_text)
+                        return results
+                    raise
+
+                embeddings = self._mean_pool_embeddings(
+                    token_embeddings, inputs, session_inputs
+                )
+                for row_i, out_idx in enumerate(chunk_indices):
+                    results[out_idx] = _l2_normalize_vector(embeddings[row_i])
+
+            return results
+
+        except Exception as e:
+            self._record_degraded_fallback(error=e)
+            if isinstance(e, ModelValidationError) and getattr(
+                self, "force_validation", False
+            ):
+                raise e
+            msg = f"Local ONNX batch embedding generation failed: {e}"
+            logging.error(msg)
+            if getattr(self, "force_validation", False):
+                raise ModelValidationError(msg) from e
+            for idx, cleaned in zip(non_empty_indices, non_empty_texts, strict=True):
+                if not results[idx]:
+                    results[idx] = self._generate_fallback_embedding(cleaned)
+            return results
 
     def get_vectors_batch(
         self, base_dir: str, filepaths: list[str], regenerate: bool = True
