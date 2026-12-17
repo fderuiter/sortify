@@ -16,6 +16,7 @@ from textual.widgets import Button, Checkbox, DataTable, Input, Label, Select, S
 
 from app.ui.heading import Heading
 from app.ui.layout import ModalActionBar, ModalBox, ResponsiveModalScreen
+from app.ui.modals.unsaved import UnsavedChangesModal, _UnsavedChangesGuardMixin
 
 logger = logging.getLogger(__name__)
 
@@ -34,10 +35,13 @@ def _format_uptime(seconds: Any) -> str:
     return f"{secs}s"
 
 
-class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
+class DaemonWatchManagerModal(
+    _UnsavedChangesGuardMixin, ResponsiveModalScreen[dict[str, Any] | None]
+):
     """Modal dialog for managing background watched folders and daemon timing."""
 
     BINDINGS = [
+        Binding("ctrl+s", "save_timing", "Save timing", show=True),
         Binding("escape", "cancel", "Close dialog", show=True),
         Binding("question_mark", "open_help_overlay(True)", "Help", show=False),
         Binding("f1", "open_help_overlay(False)", "Help", show=False),
@@ -320,6 +324,7 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         self._row_states: dict[str, dict[str, Any]] = {}
         self._applied_autostart: bool = False
         self._applied_schedule: str = "off"
+        self._baseline_timing: tuple[str, str] | None = None
 
     def _load_initial_watch_dirs(self) -> list[str]:
         """Collect deduplicated watched directories from settings and active daemons."""
@@ -632,11 +637,27 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
     def on_mount(self) -> None:
         """Populate initial watched folders table and query live watcher status."""
         super().on_mount()
+        self._baseline_timing = self._capture_timing_snapshot()
         self._watch_dirs = self._load_initial_watch_dirs()
         self.run_worker(
             self._refresh_watchers(busy_message="Loading watched folders..."),
             exclusive=False,
         )
+
+    def _capture_timing_snapshot(self) -> tuple[str, str]:
+        """Capture current stripped debounce delay and max debounce delay input values."""
+        try:
+            deb = self.query_one("#input-debounce-delay", Input).value.strip()
+            max_deb = self.query_one("#input-max-debounce-delay", Input).value.strip()
+            return (deb, max_deb)
+        except (NoMatches, LookupError, AttributeError):
+            return self._baseline_timing or ("", "")
+
+    def _has_unsaved_timing_changes(self) -> bool:
+        """Return True when deferred debounce timing inputs differ from the saved baseline."""
+        if self._baseline_timing is None:
+            return False
+        return self._capture_timing_snapshot() != self._baseline_timing
 
     def _get_selected_dir(self) -> str | None:
         """Return the currently highlighted directory path from the table, if any."""
@@ -1153,8 +1174,19 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         elif persisted:
             self.announce(f"Added watched folder: {validated}", priority="assertive")
 
+    @on(Input.Submitted, "#input-watch-dir")
+    async def _on_watch_dir_submitted(self) -> None:
+        """Add the entered watch directory when pressing Enter in #input-watch-dir."""
+        await self.action_add_folder()
+
+    @on(Input.Submitted, "#input-debounce-delay")
+    @on(Input.Submitted, "#input-max-debounce-delay")
+    def _on_timing_input_submitted(self) -> None:
+        """Save debounce timing settings when pressing Enter in timing inputs."""
+        self.action_save_timing()
+
     @on(Button.Pressed, "#btn-save-timing")
-    def action_save_timing(self) -> None:
+    def action_save_timing(self) -> bool:
         """Validate and persist DEBOUNCE_DELAY and MAX_DEBOUNCE_DELAY."""
         self._set_error("")
         self._set_status("")
@@ -1171,7 +1203,7 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 raise ValueError("Debounce delay cannot exceed Max Debounce delay.")
         except ValueError as err:
             self._set_error(f"Invalid debounce timing: {err}")
-            return
+            return False
 
         if self.settings is not None:
             try:
@@ -1189,12 +1221,14 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     self.settings.save()
             except (OSError, ValueError, RuntimeError, AttributeError) as err:
                 self._set_error(f"Failed to save timing settings: {err}")
-                return
+                return False
 
+        self._baseline_timing = self._capture_timing_snapshot()
         msg = f"Saved daemon debounce timing ({debounce:g}s / max {max_debounce:g}s)."
         self._set_status(msg)
         self.announce(msg, priority="assertive")
         self.notify(msg, severity="information")
+        return True
 
     @on(Button.Pressed, "#btn-daemon-start")
     async def action_start_selected(self) -> None:
@@ -1684,7 +1718,35 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         self._set_status(msg)
         self.announce(msg, priority="assertive")
 
+    @staticmethod
+    def _build_unsaved_modal() -> UnsavedChangesModal:
+        """Build the unsaved-changes confirmation dialog for DaemonWatchManagerModal."""
+        return UnsavedChangesModal(
+            title="Unsaved Daemon Timing Changes",
+            info_message="You have unsaved debounce timing edits in Daemon Watch Manager.",
+            warning_message=(
+                "Choose Save & Close to apply them, Discard Changes to close without saving, "
+                "or Keep Editing to stay in Daemon Watch Manager."
+            ),
+            info_widget_id="lbl-unsaved-daemon-info",
+            warning_widget_id="lbl-unsaved-daemon-warning",
+            announcement_text=(
+                "Unsaved daemon timing changes. Choose Save & Close, Discard Changes, or Keep Editing."
+            ),
+        )
+
+    def _dismiss_modal(self) -> None:
+        """Dismiss DaemonWatchManagerModal with the current watched directories payload."""
+        self.dismiss({"watch_directories": list(self._watch_dirs)})
+
     @on(Button.Pressed, "#btn-close")
     def action_cancel(self) -> None:
-        """Close the daemon watch manager modal."""
-        self.dismiss({"watch_directories": list(self._watch_dirs)})
+        """Close the daemon watch manager modal, prompting confirmation if timing edits are unsaved."""
+        self._confirm_or_dismiss_unsaved(
+            has_unsaved=self._has_unsaved_timing_changes,
+            modal_factory=self._build_unsaved_modal,
+            on_save=self.action_save_timing,
+            on_dismiss=self._dismiss_modal,
+            keep_editing_announcement="Returned to Daemon Watch Manager with edits intact.",
+            dismiss_after_save=True,
+        )

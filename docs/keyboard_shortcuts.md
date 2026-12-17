@@ -35,6 +35,12 @@ Press `?` or `F1` in the app to see these shortcuts.
 | `UP` | Move selection up |
 | `Down` | Move selection down |
 
+### Daemon Watch Manager
+
+| Keys | Action |
+|---|---|
+| `Ctrl+S` | Save timing |
+
 ### Drop Plan Confirm
 
 | Keys | Action |
@@ -80,6 +86,12 @@ Press `?` or `F1` in the app to see these shortcuts.
 | Keys | Action |
 |---|---|
 | `Space` | Toggle selection |
+
+### Rule Edit
+
+| Keys | Action |
+|---|---|
+| `Ctrl+S` | Save rule |
 
 ### Rule Import
 

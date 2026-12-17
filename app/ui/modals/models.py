@@ -17,13 +17,13 @@ from textual.widgets import (
     Label,
     ProgressBar,
     Select,
-    Static,
     Switch,
 )
 
 from app.core.network_guard import validate_proxy_url as _validate_proxy_url
 from app.ui.heading import Heading
 from app.ui.layout import ModalActionBar, ModalBox, ResponsiveModalScreen
+from app.ui.modals.unsaved import UnsavedChangesModal, _UnsavedChangesGuardMixin
 from app.ui.notifications import TROUBLESHOOTING_URL
 from app.ui.widgets.labeled_switch import LabeledSwitch
 
@@ -98,148 +98,18 @@ _BROWSE_PATH_CONFIGS: dict[str, dict[str, Any]] = {
 }
 
 
-class UnsavedModelManagerModal(ResponsiveModalScreen[str]):
+class UnsavedModelManagerModal(UnsavedChangesModal):
     """Confirmation dialog shown when closing ModelManagerModal with unsaved edits."""
 
-    BINDINGS = [
-        Binding("escape", "cancel", "Keep editing", show=True),
-        Binding("question_mark", "open_help_overlay(True)", "Help", show=False),
-        Binding("f1", "open_help_overlay(False)", "Help", show=False),
-    ]
-
-    MODAL_CSS = """
-    UnsavedModelManagerModal .modal-box {
-        border: thick $warning;
-        max-width: 74;
-        height: auto;
-    }
-    UnsavedModelManagerModal .modal-body {
-        height: auto;
-    }
-    UnsavedModelManagerModal .modal-title {
-        color: $warning;
-    }
-    .unsaved-info-label {
-        width: 100%;
-        height: auto;
-        margin-top: 1;
-        color: $text;
-    }
-    .unsaved-warning-label {
-        width: 100%;
-        height: auto;
-        margin-top: 1;
-        margin-bottom: 1;
-        color: $warning;
-        text-style: bold;
-    }
-    UnsavedModelManagerModal .button-row {
-        dock: none;
-        layout: grid;
-        grid-size: 3;
-        grid-columns: 1fr 1fr 1fr;
-        grid-gutter: 0 1;
-        min-height: 3;
-    }
-    UnsavedModelManagerModal .button-row Button {
-        width: 100%;
-        min-width: 0;
-        margin: 0;
-    }
-    Button:focus {
-        border: heavy $accent;
-        text-style: bold;
-    }
-    UnsavedModelManagerModal {
-        &.compact .unsaved-info-label {
-            margin-top: 0;
-        }
-        &.compact .unsaved-warning-label {
-            margin-top: 0;
-            margin-bottom: 0;
-        }
-        &.compact .button-row Button {
-            height: 1;
-            min-height: 1;
-            border: none;
-            padding: 0;
-        }
-        &.narrow .button-row {
-            layout: grid;
-            grid-size: 1;
-            grid-columns: 1fr;
-        }
-        &.narrow .button-row Button {
-            width: 100%;
-            min-width: 0;
-            margin: 0;
-        }
-    }
-    """
-
-    def compose(self) -> ComposeResult:
-        """Compose unsaved model manager changes confirmation modal."""
-        with ModalBox(classes="modal-box"):
-            with Vertical(classes="modal-body"):
-                yield Heading(
-                    "Unsaved Model Manager Changes",
-                    level=1,
-                    classes="modal-title",
-                )
-                yield Static(
-                    "You have unsaved model path, provisioning, or AI consent edits in Model Manager.",
-                    classes="unsaved-info-label",
-                    id="lbl-unsaved-model-info",
-                    markup=False,
-                )
-                yield Static(
-                    "Choose Save & Close to apply them, Discard Changes to close without saving, "
-                    "or Keep Editing to stay in Model Manager.",
-                    classes="unsaved-warning-label",
-                    id="lbl-unsaved-model-warning",
-                    markup=False,
-                )
-            with Horizontal(classes="button-row"):
-                yield Button(
-                    "Keep Editing",
-                    id="btn-keep-editing",
-                    variant="default",
-                )
-                yield Button(
-                    "Discard Changes",
-                    id="btn-discard-changes",
-                    variant="error",
-                )
-                yield Button(
-                    "Save & Close",
-                    id="btn-save-and-close",
-                    variant="primary",
-                )
-
-    def on_mount(self) -> None:
-        """Focus Keep Editing and announce unsaved model manager changes."""
-        super().on_mount()
-        with contextlib.suppress(NoMatches, LookupError, AttributeError):
-            self.query_one("#btn-keep-editing", Button).focus()
-        self.announce(
-            "Unsaved model manager changes. Choose Save & Close, Discard Changes, or Keep Editing.",
-            priority="assertive",
-        )
-
-    @on(Button.Pressed, "#btn-save-and-close")
-    def action_save_and_close(self) -> None:
-        """Confirm saving pending changes and closing ModelManagerModal."""
-        self.dismiss("save")
-
-    @on(Button.Pressed, "#btn-discard-changes")
-    def action_discard_changes(self) -> None:
-        """Confirm discarding pending changes and closing ModelManagerModal."""
-        self.dismiss("discard")
-
-    @on(Button.Pressed, "#btn-keep-editing")
-    def action_cancel(self) -> None:
-        """Return to ModelManagerModal with edits intact."""
-        self.dismiss("keep")
+    TITLE_TEXT = "Unsaved Model Manager Changes"
+    INFO_MESSAGE = "You have unsaved model path, provisioning, or AI consent edits in Model Manager."
+    WARNING_MESSAGE = (
+        "Choose Save & Close to apply them, Discard Changes to close without saving, "
+        "or Keep Editing to stay in Model Manager."
+    )
+    INFO_WIDGET_ID = "lbl-unsaved-model-info"
+    WARNING_WIDGET_ID = "lbl-unsaved-model-warning"
+    ANNOUNCEMENT_TEXT = "Unsaved model manager changes. Choose Save & Close, Discard Changes, or Keep Editing."
 
 
 def _parse_trusted_hosts_csv(raw_value: str) -> list[str]:
@@ -275,7 +145,9 @@ def _validate_trusted_host_token(token: str) -> str:
     return cleaned
 
 
-class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
+class ModelManagerModal(
+    _UnsavedChangesGuardMixin, ResponsiveModalScreen[dict[str, Any] | None]
+):
     """Modal screen for interactive local ONNX model, mirror, advisory, and offline zip management."""
 
     HELP_URL = f"{TROUBLESHOOTING_URL}#model-download-failures"
@@ -2342,29 +2214,13 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
     @on(Button.Pressed, "#btn-close")
     def action_close(self) -> None:
         """Close model management dialog, prompting confirmation if edits are unsaved."""
-        try:
-            active_app = self.app
-        except (RuntimeError, AttributeError, LookupError):
-            active_app = None
-
-        if not self._has_unsaved_changes() or active_app is None:
-            self._dismiss_modal()
-            return
-
-        def _on_unsaved_decision(decision: str | None) -> None:
-            if decision == "discard":
-                self._dismiss_modal()
-                return
-            if decision == "save":
-                if self._save_all_settings():
-                    self._dismiss_modal()
-                return
-            if hasattr(self, "announce"):
-                self.announce(
-                    "Returned to Model Management dialog with edits intact.",
-                    priority="polite",
-                )
-
-        active_app.push_screen(UnsavedModelManagerModal(), _on_unsaved_decision)
+        self._confirm_or_dismiss_unsaved(
+            has_unsaved=self._has_unsaved_changes,
+            modal_factory=UnsavedModelManagerModal,
+            on_save=self._save_all_settings,
+            on_dismiss=self._dismiss_modal,
+            keep_editing_announcement="Returned to Model Management dialog with edits intact.",
+            dismiss_after_save=True,
+        )
 
     action_cancel = action_close

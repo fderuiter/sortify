@@ -66,6 +66,7 @@ from app.ui.modals.settings import (
     SettingsModal,
     UnsavedSettingsModal,
 )
+from app.ui.modals.unsaved import UnsavedChangesModal
 from app.ui.modals.wizard import WizardModal
 from app.ui.tui import AutoSorterTUI
 
@@ -411,6 +412,13 @@ CATALOG_REGISTRY: list[dict[str, Any]] = [
         "factory": lambda settings=None: ConsentRevocationModal(
             vector_count=100, cache_size_mb=12.5
         ),
+    },
+    {
+        "id": "unsaved_changes_modal",
+        "name": "Unsaved Changes Modal",
+        "category": "modal",
+        "description": "Shared modal dialog asking confirmation before discarding unsaved editor changes.",
+        "factory": lambda settings=None: UnsavedChangesModal(),
     },
     {
         "id": "unsaved_settings_modal",
