@@ -5,6 +5,7 @@ import os
 import re
 import shlex
 import threading
+from collections.abc import Iterable
 from contextlib import suppress
 from datetime import datetime
 from typing import Any, ClassVar
@@ -35,6 +36,13 @@ logger = logging.getLogger(__name__)
 
 _WIN_DRIVE_RE = re.compile(r"^[a-zA-Z]:[/\\]")
 _CONFLICT_POLICY_CYCLE: tuple[str, ...] = ("rename", "overwrite", "skip")
+_PLAN_TABLE_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("sel", "Sel"),
+    ("state", "State"),
+    ("file", "File"),
+    ("target_folder", "Target Folder"),
+    ("policy", "Policy"),
+)
 
 
 class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
@@ -282,6 +290,14 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
         self._selected_item_ids: set[str] = set()
         self._policy_scope: str = "selected"
         self._validation_error: str = ""
+        self._cached_disk_folders: list[str] = []
+        self._cached_disk_folders_key: tuple[str, ...] | None = None
+        self._disk_folders_loaded: bool = False
+        self._folder_scan_epoch: int = 0
+        self._last_folder_picker_options: list[tuple[str, str]] | None = None
+        self._table_item_ids: list[str] = []
+        self._table_row_cache: dict[str, tuple[bool, str, str, str, str]] = {}
+        self._table_keyed: bool = False
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         """Gate keyboard triage actions when batch_plan is absent or an input/select has focus."""
@@ -298,24 +314,26 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
             return ""
         return "\n".join(f"! {w}" for w in self.warnings)
 
-    def _discover_destination_folder_options(self) -> list[tuple[str, str]]:
-        """Collect sorted destination folder options from disk and planned batch items."""
-        folders: set[str] = {"."}
+    def _collect_destination_base_dirs(self) -> list[str]:
+        """Collect unique normalized base directories referenced by the current batch plan."""
         base_dirs: set[str] = set()
         if self.batch_plan is not None:
             resolved_dest = getattr(self.batch_plan, "resolved_dest", None)
             if resolved_dest:
                 base_dirs.add(os.path.normpath(str(resolved_dest)))
             for it in getattr(self.batch_plan, "items", None) or []:
-                tf = str(getattr(it, "target_folder", "") or "").strip()
-                if tf:
-                    folders.add(tf.replace("\\", "/"))
                 dbase = getattr(it, "dest_base_dir", None)
                 if dbase:
                     base_dirs.add(os.path.normpath(str(dbase)))
+        return sorted(base_dirs)
 
+    @staticmethod
+    def _scan_disk_destination_folders(
+        base_dirs: list[str], settings: Any
+    ) -> list[str]:
+        """Scan up to two directory levels on disk for destination folder picker options."""
+        folders: set[str] = set()
         scan_filter: Any = None
-        settings = getattr(self.coordinator, "settings", None)
         with suppress(ImportError, AttributeError, TypeError):
             from app.core.scanner import ScanFilter
 
@@ -323,7 +341,7 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
 
         discovered_on_disk = 0
         max_disk_folders = 60
-        for bdir in sorted(base_dirs):
+        for bdir in base_dirs:
             if not bdir or not os.path.isdir(bdir):
                 continue
             with suppress(OSError):
@@ -355,11 +373,94 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
                                 continue
                             folders.add(f"{rel_l1}/{sub.name}")
                             discovered_on_disk += 1
+        return sorted(folders)
+
+    def _discover_destination_folder_options(self) -> list[tuple[str, str]]:
+        """Merge cached disk destination folders with in-memory planned target folders."""
+        base_dirs_key = tuple(self._collect_destination_base_dirs())
+        cached_disk = (
+            self._cached_disk_folders
+            if self._cached_disk_folders_key is None
+            or self._cached_disk_folders_key == base_dirs_key
+            else []
+        )
+        folders: set[str] = {".", *cached_disk}
+        if self.batch_plan is not None:
+            for it in getattr(self.batch_plan, "items", None) or []:
+                tf = str(getattr(it, "target_folder", "") or "").strip()
+                if tf:
+                    folders.add(tf.replace("\\", "/"))
 
         options: list[tuple[str, str]] = [("Root (.)", ".")]
         for folder in sorted(f for f in folders if f != "."):
             options.append((folder, folder))
         return options
+
+    def _ensure_disk_folders_loaded(self) -> None:
+        """Start or invalidate the background disk folder scan when base_dirs changes."""
+        base_dirs = self._collect_destination_base_dirs()
+        base_dirs_key = tuple(base_dirs)
+        if self._cached_disk_folders_key == base_dirs_key and (
+            self._disk_folders_loaded or not base_dirs
+        ):
+            return
+        if self._cached_disk_folders_key != base_dirs_key:
+            self._cached_disk_folders = []
+            self._disk_folders_loaded = False
+            self._cached_disk_folders_key = base_dirs_key
+        if base_dirs:
+            self._folder_scan_epoch += 1
+            settings = getattr(self.coordinator, "settings", None)
+            self._load_disk_folders_worker(self._folder_scan_epoch, base_dirs, settings)
+        else:
+            self._disk_folders_loaded = True
+
+    @work(exclusive=True, thread=True, group="drop-plan-folders")
+    def _load_disk_folders_worker(
+        self, epoch: int, base_dirs: list[str], settings: Any
+    ) -> None:
+        """Scan disk destination folders once off the UI thread and apply if modal is open."""
+        worker = get_current_worker()
+        if worker.is_cancelled or epoch != self._folder_scan_epoch:
+            return
+        base_dirs_key = tuple(base_dirs)
+        disk_folders = self._scan_disk_destination_folders(base_dirs, settings)
+        if (
+            worker.is_cancelled
+            or epoch != self._folder_scan_epoch
+            or not self.is_attached
+        ):
+            return
+        app_ref = getattr(self, "app", None)
+        if app_ref is not None:
+            with suppress(RuntimeError):
+                app_ref.call_from_thread(
+                    self._apply_disk_folder_options,
+                    epoch,
+                    disk_folders,
+                    base_dirs_key,
+                )
+
+    def _apply_disk_folder_options(
+        self,
+        epoch: int,
+        disk_folders: list[str],
+        base_dirs_key: tuple[str, ...] | None = None,
+    ) -> None:
+        """Cache disk destination folder options and refresh picker if modal is still active."""
+        if not self.is_attached or epoch != self._folder_scan_epoch:
+            return
+        if (
+            base_dirs_key is not None
+            and self._cached_disk_folders_key is not None
+            and base_dirs_key != self._cached_disk_folders_key
+        ):
+            return
+        self._cached_disk_folders = list(disk_folders)
+        if base_dirs_key is not None:
+            self._cached_disk_folders_key = base_dirs_key
+        self._disk_folders_loaded = True
+        self._sync_folder_picker_options()
 
     @staticmethod
     def _format_rationale_markup(item: Any) -> str:
@@ -510,6 +611,7 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
 
                     with Horizontal(classes="plan-override-row"):
                         folder_options = self._discover_destination_folder_options()
+                        self._last_folder_picker_options = list(folder_options)
                         folder_select: Select[str] = Select(
                             folder_options,
                             allow_blank=True,
@@ -591,6 +693,7 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
         super().on_mount()
         if self.batch_plan is not None:
             self._refresh_plan_view()
+            self._ensure_disk_folders_loaded()
         elif self.flush_trash and "trash" in self.summary.lower():
             self._sync_confirm_button(trashed_count=1)
         self.query_one("#btn-cancel-drop-plan", Button).focus()
@@ -682,14 +785,160 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
 
     def _sync_folder_picker_options(self) -> None:
         """Refresh the destination folder picker options while keeping current choice if valid."""
+        if (
+            self.is_attached
+            and self._cached_disk_folders_key is not None
+            and tuple(self._collect_destination_base_dirs())
+            != self._cached_disk_folders_key
+        ):
+            self._ensure_disk_folders_loaded()
         with suppress(NoMatches):
             folder_select = self.query_one("#select-plan-folder-override", Select)
-            prev_val = None if folder_select.is_blank() else folder_select.value
             options = self._discover_destination_folder_options()
+            if self._last_folder_picker_options == options:
+                return
+            prev_val = None if folder_select.is_blank() else folder_select.value
             valid_values = {val for _lbl, val in options}
             folder_select.set_options(options)
+            self._last_folder_picker_options = list(options)
             if prev_val is not None and prev_val in valid_values:
                 folder_select.value = prev_val
+
+    @staticmethod
+    def _format_sel_cell(is_marked: bool) -> Text:
+        """Format the fixed-width selection indicator cell."""
+        return Text("[x]", style="bold cyan") if is_marked else Text("[ ]", style="dim")
+
+    def _build_plan_row_cells(
+        self, it: Any
+    ) -> tuple[
+        tuple[Text, str | Text, str, str, str],
+        tuple[bool, str, str, str, str],
+    ]:
+        """Build rendered cells and a lightweight comparison signature for a plan item."""
+        is_marked = it.item_id in self._selected_item_ids
+        sel_cell = self._format_sel_cell(is_marked)
+        kind = self._item_action_kind(it)
+        if kind == "excluded":
+            state: str | Text = Text("Excluded", style="dim")
+            state_sig = "excluded"
+            target_col = it.target_folder
+        elif kind == "trash":
+            state = Text("Trash", style="bold red")
+            state_sig = "trash"
+            target_col = "Trash"
+        elif kind == "stage":
+            state = Text("Stage", style="bold cyan")
+            state_sig = "stage"
+            target_col = "Staged"
+        elif it.has_collision:
+            state = Text("Collision", style="bold yellow")
+            state_sig = "collision"
+            target_col = it.target_folder
+        else:
+            state = Text("Include", style="green")
+            state_sig = "include"
+            target_col = it.target_folder
+        src_name = os.path.basename(it.source_path)
+        tgt_name = str(getattr(it, "target_filename", "") or src_name)
+        file_col = f"{src_name} -> {tgt_name}" if tgt_name != src_name else src_name
+        file_cell = escape_textual_markup(file_col)
+        target_cell = escape_textual_markup(target_col)
+        policy_cell = it.conflict_policy
+        return (
+            (sel_cell, state, file_cell, target_cell, policy_cell),
+            (is_marked, state_sig, file_cell, target_cell, policy_cell),
+        )
+
+    def _sync_plan_table(self, table: DataTable) -> None:
+        """Update #drop-plan-items-table cells in place when item IDs are unchanged."""
+        items = list(self.batch_plan.items)
+        item_ids = [it.item_id for it in items]
+        can_update_in_place = (
+            self._table_keyed
+            and item_ids == self._table_item_ids
+            and table.row_count == len(item_ids)
+            and len(table.columns) == len(_PLAN_TABLE_COLUMNS)
+        )
+        if can_update_in_place:
+            for it in items:
+                cells, sig = self._build_plan_row_cells(it)
+                prev = self._table_row_cache.get(it.item_id)
+                if prev is None or prev[0] != sig[0]:
+                    table.update_cell(it.item_id, "sel", cells[0], update_width=False)
+                if prev is None or prev[1] != sig[1]:
+                    table.update_cell(it.item_id, "state", cells[1], update_width=True)
+                if prev is None or prev[2] != sig[2]:
+                    table.update_cell(it.item_id, "file", cells[2], update_width=True)
+                if prev is None or prev[3] != sig[3]:
+                    table.update_cell(
+                        it.item_id, "target_folder", cells[3], update_width=True
+                    )
+                if prev is None or prev[4] != sig[4]:
+                    table.update_cell(it.item_id, "policy", cells[4], update_width=True)
+                self._table_row_cache[it.item_id] = sig
+            return
+
+        prev_cursor = table.cursor_row or 0
+        table.clear(columns=True)
+        for col_key, col_label in _PLAN_TABLE_COLUMNS:
+            table.add_column(col_label, key=col_key)
+
+        has_unique_ids = len(item_ids) == len(set(item_ids))
+        new_cache: dict[str, tuple[bool, str, str, str, str]] = {}
+        for it in items:
+            cells, sig = self._build_plan_row_cells(it)
+            if has_unique_ids:
+                table.add_row(*cells, key=it.item_id)
+                new_cache[it.item_id] = sig
+            else:
+                table.add_row(*cells)
+
+        if has_unique_ids:
+            self._table_item_ids = item_ids
+            self._table_row_cache = new_cache
+            self._table_keyed = True
+        else:
+            self._table_item_ids = []
+            self._table_row_cache = {}
+            self._table_keyed = False
+
+        if items:
+            table.move_cursor(row=min(prev_cursor, len(items) - 1))
+
+    def _update_selection_cells(self, item_ids: Iterable[str]) -> bool:
+        """Fast-path update of only the 'sel' column for toggled item IDs."""
+        if self.batch_plan is None or not self._table_keyed:
+            return False
+        current_ids = [it.item_id for it in self.batch_plan.items]
+        if current_ids != self._table_item_ids:
+            return False
+        try:
+            table = self.query_one("#drop-plan-items-table", DataTable)
+        except NoMatches:
+            return True
+        if table.row_count != len(self._table_item_ids) or len(table.columns) != len(
+            _PLAN_TABLE_COLUMNS
+        ):
+            return False
+        for item_id in item_ids:
+            prev = self._table_row_cache.get(item_id)
+            if prev is None:
+                continue
+            is_marked = item_id in self._selected_item_ids
+            if prev[0] == is_marked:
+                continue
+            table.update_cell(
+                item_id, "sel", self._format_sel_cell(is_marked), update_width=False
+            )
+            self._table_row_cache[item_id] = (
+                is_marked,
+                prev[1],
+                prev[2],
+                prev[3],
+                prev[4],
+            )
+        return True
 
     def _refresh_plan_view(self) -> None:
         """Synchronize summary, warnings, plan lines, and interactive item table from batch_plan."""
@@ -768,50 +1017,7 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
             self._sync_confirm_button(trashed_count=trashed_count)
             try:
                 table = self.query_one("#drop-plan-items-table", DataTable)
-                prev_cursor = table.cursor_row or 0
-                table.clear(columns=True)
-                table.add_columns("Sel", "State", "File", "Target Folder", "Policy")
-                for it in self.batch_plan.items:
-                    is_marked = it.item_id in self._selected_item_ids
-                    sel_cell = (
-                        Text("[x]", style="bold cyan")
-                        if is_marked
-                        else Text("[ ]", style="dim")
-                    )
-                    kind = self._item_action_kind(it)
-                    if kind == "excluded":
-                        state: str | Text = Text("Excluded", style="dim")
-                        target_col = it.target_folder
-                    elif kind == "trash":
-                        state = Text("Trash", style="bold red")
-                        target_col = "Trash"
-                    elif kind == "stage":
-                        state = Text("Stage", style="bold cyan")
-                        target_col = "Staged"
-                    elif it.has_collision:
-                        state = Text("Collision", style="bold yellow")
-                        target_col = it.target_folder
-                    else:
-                        state = Text("Include", style="green")
-                        target_col = it.target_folder
-                    src_name = os.path.basename(it.source_path)
-                    tgt_name = str(getattr(it, "target_filename", "") or src_name)
-                    file_col = (
-                        f"{src_name} -> {tgt_name}"
-                        if tgt_name != src_name
-                        else src_name
-                    )
-                    table.add_row(
-                        sel_cell,
-                        state,
-                        escape_textual_markup(file_col),
-                        escape_textual_markup(target_col),
-                        it.conflict_policy,
-                    )
-                if self.batch_plan.items:
-                    table.move_cursor(
-                        row=min(prev_cursor, len(self.batch_plan.items) - 1)
-                    )
+                self._sync_plan_table(table)
             except Exception:
                 pass
             self._sync_scope_buttons()
@@ -850,7 +1056,10 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
             self._selected_item_ids.add(sel.item_id)
             verb = "Selected"
         self._clear_validation_error()
-        self._refresh_plan_view()
+        if self._update_selection_cells((sel.item_id,)):
+            self._sync_scope_buttons()
+        else:
+            self._refresh_plan_view()
         self.announce(
             f"{verb} '{os.path.basename(sel.source_path)}' "
             f"({len(self._selected_item_ids)} selected)."
@@ -860,18 +1069,29 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
         """Mark all planned items in the table as selected."""
         if self.batch_plan is None or not getattr(self.batch_plan, "items", None):
             return
-        self._selected_item_ids = {it.item_id for it in self.batch_plan.items}
+        all_ids = [it.item_id for it in self.batch_plan.items]
+        changed_ids = [
+            item_id for item_id in all_ids if item_id not in self._selected_item_ids
+        ]
+        self._selected_item_ids = set(all_ids)
         self._clear_validation_error()
-        self._refresh_plan_view()
+        if self._update_selection_cells(changed_ids):
+            self._sync_scope_buttons()
+        else:
+            self._refresh_plan_view()
         self.announce(f"Selected all {len(self._selected_item_ids)} item(s).")
 
     def clear_row_selection(self) -> None:
         """Clear all multi-row selection marks."""
         if self.batch_plan is None:
             return
+        changed_ids = list(self._selected_item_ids)
         self._selected_item_ids.clear()
         self._clear_validation_error()
-        self._refresh_plan_view()
+        if self._update_selection_cells(changed_ids):
+            self._sync_scope_buttons()
+        else:
+            self._refresh_plan_view()
         self.announce("Cleared row selection.")
 
     def set_policy_scope(self, scope: str) -> None:
@@ -1369,6 +1589,9 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
         self._pending_stage_raw_items: list[str] = []
         self._staging_cancel_event = threading.Event()
         self._staging_active: bool = False
+        self._pending_triage_after_staging: bool = False
+        self._pending_triage_dest_dir: str | None = None
+        self._drop_plan_epoch: int = 0
 
     def compose(self) -> ComposeResult:
         """Compose floating dropzone modal overlay controls."""
@@ -1959,6 +2182,20 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
         """Commit final staged batch and update status with queue totals and depth-limit warning."""
         if entries:
             self._merge_staged_entries(entries)
+
+        has_more_pending = False
+        with self._staging_lock:
+            has_more_pending = bool(self._pending_stage_raw_items)
+        if (
+            has_more_pending
+            and not self._staging_cancel_event.is_set()
+            and getattr(self, "_app_ref", None) is not None
+            and self.is_attached
+        ):
+            self._refresh_table()
+            self._stage_paths_worker()
+            return
+
         self._staging_active = False
         self._refresh_table()
         ready_cnt = sum(1 for item in self.staged_items if item["status"] == "Ready")
@@ -1977,6 +2214,13 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 f"due to {depth_label}."
             )
         self.update_status_msg(msg)
+
+        if self._pending_triage_after_staging:
+            pending_dest = self._pending_triage_dest_dir
+            self._pending_triage_after_staging = False
+            self._pending_triage_dest_dir = None
+            if not self._staging_cancel_event.is_set() and self.is_attached:
+                self._start_drop_triage_from_staged(resolved_dest=pending_dest)
 
     def _stage_items_sync(self, raw_items: list[str]) -> None:
         """Expand and stage raw paths synchronously (used when unmounted or draining before triage)."""
@@ -2434,9 +2678,14 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
         """Cancel any active staging/planning and dismiss dropzone modal."""
         self._staging_cancel_event.set()
         self._staging_active = False
+        self._pending_triage_after_staging = False
+        self._pending_triage_dest_dir = None
+        self._drop_plan_epoch += 1
         with self._staging_lock:
             self._pending_stage_raw_items.clear()
         self.workers.cancel_group(self, "dropzone-staging")
+        self.workers.cancel_group(self, "dropzone-dup-check")
+        self.workers.cancel_group(self, "dropzone-refresh")
         self._close_pending_drop()
         if self._last_completed_result is not None:
             self.announce("Closed dropzone modal dialog.")
@@ -2446,28 +2695,18 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
             self.dismiss(None)
 
     def trigger_drop_triage(self) -> None:
-        """Parse input paths if any, validate active queue, and trigger worker."""
+        """Parse input paths if any, chain async staging when needed, and trigger triage worker."""
         try:
             inp = self.query_one("#input-drop-paths", Input)
             raw_text = inp.value.strip()
         except Exception:
             raw_text = ""
 
+        parsed: list[str] = []
         if raw_text:
             parsed = self._parse_raw_drop_input(raw_text)
             with suppress(NoMatches):
                 self.query_one("#input-drop-paths", Input).value = ""
-            if parsed:
-                self._stage_items_sync(parsed)
-
-        with self._staging_lock:
-            pending_items = list(self._pending_stage_raw_items)
-            self._pending_stage_raw_items.clear()
-        if pending_items:
-            self._staging_cancel_event.set()
-            self.workers.cancel_group(self, "dropzone-staging")
-            self._staging_cancel_event.clear()
-            self._stage_items_sync(pending_items)
 
         help_url = f"{TROUBLESHOOTING_URL}#dropzone-errors"
 
@@ -2497,6 +2736,42 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 notify(f"DropZone error: {err_text}", type="error", help_url=help_url)
                 self.update_status_msg(err_text, help_url=help_url)
                 return
+
+        with self._staging_lock:
+            if parsed:
+                self._pending_stage_raw_items.extend(parsed)
+            has_pending_stage = bool(self._pending_stage_raw_items)
+
+        app_ref = getattr(self, "_app_ref", None)
+        if has_pending_stage or self._staging_active:
+            if app_ref is not None and self.is_attached:
+                self._pending_triage_after_staging = True
+                self._pending_triage_dest_dir = resolved_dest
+                if not self._staging_active:
+                    self._staging_cancel_event.clear()
+                    self._staging_active = True
+                    self.update_status_msg(
+                        f"Staging {len(parsed)} dropped path(s) before triage..."
+                        if parsed
+                        else "Finishing staging before triage..."
+                    )
+                    self._stage_paths_worker()
+                else:
+                    self.update_status_msg("Finishing staging before triage...")
+                return
+            with self._staging_lock:
+                drained = list(self._pending_stage_raw_items)
+                self._pending_stage_raw_items.clear()
+            if drained:
+                self._stage_items_sync(drained)
+
+        self._start_drop_triage_from_staged(resolved_dest=resolved_dest)
+
+    def _start_drop_triage_from_staged(
+        self, *, resolved_dest: str | None = None
+    ) -> None:
+        """Validate currently staged queue items and launch the DropZone planning worker."""
+        help_url = f"{TROUBLESHOOTING_URL}#dropzone-errors"
 
         filtered = self.get_filtered_items()
         ready_paths = [
@@ -2600,15 +2875,162 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 pass
         self._pending_drop = []
 
+    @staticmethod
+    def _collect_drop_duplicate_groups(
+        batch_plan: Any,
+        pending_drop: list[dict[str, Any]],
+        detect_original_by: str,
+        *,
+        cancel_check: Any = None,
+    ) -> dict[str, Any]:
+        """Compute duplicate groups across DropZone plan targets using a shared raw hash cache."""
+        from app.core.verifier import VerificationEngine
+
+        raw_hash_cache: dict[str, str] = {}
+        plan_targets: list[tuple[str, dict[str, Any]]] = []
+        if batch_plan is not None:
+            if batch_plan.resolved_dest and batch_plan.unified_plan is not None:
+                plan_targets.append((batch_plan.resolved_dest, batch_plan.unified_plan))
+            else:
+                for grp in batch_plan.groups:
+                    plan_targets.append((grp.source_root, grp.plan))
+        else:
+            for item in pending_drop:
+                if isinstance(item.get("plan"), dict):
+                    plan_targets.append((item["session"].base_dir, item["plan"]))
+
+        dup_groups: list[dict[str, Any]] = []
+        target_groups: list[tuple[str, dict[str, Any], list[dict[str, Any]]]] = []
+        seen_gids: set[str] = set()
+        for p_base, p_dict in plan_targets:
+            if cancel_check is not None and cancel_check():
+                return {"dup_groups": [], "target_groups": [], "sub_group_dups": []}
+            local_groups = VerificationEngine.get_duplicate_groups(
+                p_base,
+                p_dict,
+                detect_original_by=detect_original_by,
+                cancel_check=cancel_check,
+                precomputed_raw_hashes=raw_hash_cache,
+            )
+            if local_groups:
+                target_groups.append((p_base, p_dict, local_groups))
+                for dg in local_groups:
+                    gid = str(dg.get("group_id") or "")
+                    if gid and gid not in seen_gids:
+                        seen_gids.add(gid)
+                        dup_groups.append(dg)
+
+        sub_group_dups: list[tuple[str, dict[str, Any], list[dict[str, Any]]]] = []
+        if (
+            dup_groups
+            and batch_plan is not None
+            and batch_plan.unified_plan is not None
+        ):
+            for grp in batch_plan.groups:
+                if cancel_check is not None and cancel_check():
+                    return {"dup_groups": [], "target_groups": [], "sub_group_dups": []}
+                grp_base = batch_plan.resolved_dest or grp.source_root
+                grp_groups = VerificationEngine.get_duplicate_groups(
+                    grp_base,
+                    grp.plan,
+                    detect_original_by=detect_original_by,
+                    cancel_check=cancel_check,
+                    precomputed_raw_hashes=raw_hash_cache,
+                )
+                if grp_groups:
+                    sub_group_dups.append((grp_base, grp.plan, grp_groups))
+
+        return {
+            "dup_groups": dup_groups,
+            "target_groups": target_groups,
+            "sub_group_dups": sub_group_dups,
+        }
+
+    @work(exclusive=True, thread=True, group="dropzone-dup-check")
+    def _run_drop_duplicate_check_worker(
+        self, epoch: int, detect_original_by: str
+    ) -> None:
+        """Compute DropZone duplicate groups off the UI thread when invoked directly."""
+        app_ref = getattr(self, "_app_ref", None)
+        worker = get_current_worker()
+
+        def _is_cancelled() -> bool:
+            return bool(
+                worker.is_cancelled
+                or self._staging_cancel_event.is_set()
+                or epoch != self._drop_plan_epoch
+                or (app_ref is not None and not self.is_attached)
+            )
+
+        cached_dup_data = self._collect_drop_duplicate_groups(
+            getattr(self, "_pending_batch_plan", None),
+            list(getattr(self, "_pending_drop", [])),
+            detect_original_by,
+            cancel_check=_is_cancelled,
+        )
+        if _is_cancelled():
+            return
+        if app_ref is not None:
+            with suppress(RuntimeError):
+                app_ref.call_from_thread(
+                    self._confirm_pending_drop,
+                    cached_dup_data=cached_dup_data,
+                    plan_epoch=epoch,
+                )
+        else:
+            self._confirm_pending_drop(
+                cached_dup_data=cached_dup_data, plan_epoch=epoch
+            )
+
+    @work(exclusive=True, thread=True, group="dropzone-refresh")
+    def _run_post_review_refresh_worker(
+        self, batch_plan: Any, coordinator: Any, epoch: int
+    ) -> None:
+        """Run DropBatchCoordinator.refresh_verification off the UI thread after duplicate review."""
+        app_ref = getattr(self, "_app_ref", None)
+        worker = get_current_worker()
+        if (
+            worker.is_cancelled
+            or self._staging_cancel_event.is_set()
+            or epoch != self._drop_plan_epoch
+        ):
+            return
+        coordinator.refresh_verification(batch_plan)
+        if (
+            worker.is_cancelled
+            or self._staging_cancel_event.is_set()
+            or epoch != self._drop_plan_epoch
+            or (app_ref is not None and not self.is_attached)
+        ):
+            return
+        if app_ref is not None:
+            with suppress(RuntimeError):
+                app_ref.call_from_thread(self._confirm_pending_drop, plan_epoch=epoch)
+        else:
+            self._confirm_pending_drop(plan_epoch=epoch)
+
     @work(exclusive=True, thread=True)
     def run_drop_worker(
         self, target_paths: list[str], dest_dir: str | None = None
     ) -> None:
         """Plan the dropped items via DropBatchCoordinator in a worker thread, then ask before moving."""
         app_ref = getattr(self, "_app_ref", None)
+        worker = get_current_worker()
+        self._drop_plan_epoch += 1
+        epoch = self._drop_plan_epoch
         self._close_pending_drop()
+
+        def _is_cancelled() -> bool:
+            return bool(
+                worker.is_cancelled
+                or self._staging_cancel_event.is_set()
+                or epoch != self._drop_plan_epoch
+                or (app_ref is not None and not self.is_attached)
+            )
+
         try:
             from app.core.pipeline import DropBatchCoordinator
+            from app.core.plan_format import normalize_duplicate_mode
 
             staged_roots = {
                 item["path"]: item.get("group_root")
@@ -2618,7 +3040,7 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
             coordinator = DropBatchCoordinator(self.settings)
 
             def _on_plan_progress(info: Any) -> None:
-                if app_ref is None:
+                if app_ref is None or _is_cancelled():
                     return
                 stage = (
                     info.get("stage") if isinstance(info, dict) else None
@@ -2631,9 +3053,11 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 staged_roots=staged_roots,
                 progress_callback=_on_plan_progress if app_ref else None,
             )
-            self._coordinator = coordinator
-            self._pending_batch_plan = batch_plan
-            self._pending_drop = [
+            if _is_cancelled():
+                coordinator.close_batch(batch_plan)
+                return
+
+            pending_drop = [
                 {
                     "path": grp.source_root,
                     "session": grp.session,
@@ -2643,20 +3067,64 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 }
                 for grp in batch_plan.groups
             ]
+            self._coordinator = coordinator
+            self._pending_batch_plan = batch_plan
+            self._pending_drop = pending_drop
+
+            cached_dup_data: dict[str, Any] | None = None
+            dup_mode = normalize_duplicate_mode(
+                getattr(self.settings, "DUPLICATE_ACTION", "off")
+            )
+            if dup_mode == "review":
+                detect_original_by = str(
+                    getattr(self.settings, "DETECT_ORIGINAL_BY", "first_seen")
+                    or "first_seen"
+                )
+                if app_ref is not None and not _is_cancelled():
+                    app_ref.call_from_thread(
+                        self.update_status_msg,
+                        "Checking dropped files for duplicates...",
+                    )
+                cached_dup_data = self._collect_drop_duplicate_groups(
+                    batch_plan,
+                    pending_drop,
+                    detect_original_by,
+                    cancel_check=_is_cancelled,
+                )
+                if _is_cancelled():
+                    self._close_pending_drop()
+                    return
+
             if app_ref:
-                app_ref.call_from_thread(self._confirm_pending_drop)
+                app_ref.call_from_thread(
+                    self._confirm_pending_drop,
+                    cached_dup_data=cached_dup_data,
+                    plan_epoch=epoch,
+                )
             else:
-                self._confirm_pending_drop()
+                self._confirm_pending_drop(
+                    cached_dup_data=cached_dup_data, plan_epoch=epoch
+                )
         except Exception as e:
             logger.exception(f"Error during dropzone classification: {e}")
             self._close_pending_drop()
-            if app_ref:
+            if app_ref and self.is_attached:
                 app_ref.call_from_thread(
                     self.update_status_msg, f"Dropzone triage error: {e}"
                 )
 
-    def _confirm_pending_drop(self) -> None:
+    def _confirm_pending_drop(
+        self,
+        *,
+        cached_dup_data: dict[str, Any] | None = None,
+        plan_epoch: int | None = None,
+    ) -> None:
         """Show what the drop would do, including collision warnings and overrides, and wait for go-ahead."""
+        if plan_epoch is not None and plan_epoch != self._drop_plan_epoch:
+            return
+        if getattr(self, "_app_ref", None) is not None and not self.is_attached:
+            return
+
         from app.core.domain_contracts import _make_json_serializable
         from app.core.plan_format import (
             count_plan_actions,
@@ -2680,34 +3148,25 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
             self, "_drop_duplicates_reviewed", False
         ):
             self._pending_drop_flush_trash = False
-            dup_groups: list[dict[str, Any]] = []
-            plan_targets: list[tuple[str, dict[str, Any]]] = []
-            if batch_plan is not None:
-                if batch_plan.resolved_dest and batch_plan.unified_plan is not None:
-                    plan_targets.append(
-                        (batch_plan.resolved_dest, batch_plan.unified_plan)
-                    )
-                else:
-                    for grp in batch_plan.groups:
-                        plan_targets.append((grp.source_root, grp.plan))
-            else:
-                for item in self._pending_drop:
-                    if isinstance(item.get("plan"), dict):
-                        plan_targets.append((item["session"].base_dir, item["plan"]))
+            if cached_dup_data is None:
+                self.update_status_msg("Checking dropped files for duplicates...")
+                self._run_drop_duplicate_check_worker(
+                    self._drop_plan_epoch, detect_original_by
+                )
+                return
 
-            seen_gids: set[str] = set()
-            for p_base, p_dict in plan_targets:
-                for dg in VerificationEngine.get_duplicate_groups(
-                    p_base,
-                    p_dict,
-                    detect_original_by=detect_original_by,
-                ):
-                    gid = str(dg.get("group_id") or "")
-                    if gid and gid not in seen_gids:
-                        seen_gids.add(gid)
-                        dup_groups.append(dg)
+            dup_groups: list[dict[str, Any]] = list(
+                cached_dup_data.get("dup_groups") or []
+            )
+            target_groups: list[tuple[str, dict[str, Any], list[dict[str, Any]]]] = (
+                list(cached_dup_data.get("target_groups") or [])
+            )
+            sub_group_dups: list[tuple[str, dict[str, Any], list[dict[str, Any]]]] = (
+                list(cached_dup_data.get("sub_group_dups") or [])
+            )
 
             if dup_groups:
+                current_epoch = self._drop_plan_epoch
 
                 def _on_dup_review(selections: dict[str, Any] | None) -> None:
                     if selections is None:
@@ -2726,12 +3185,7 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     self._pending_drop_flush_trash = any(
                         val == "trash" for val in action_map.values()
                     )
-                    for p_base, p_dict in plan_targets:
-                        local_groups = VerificationEngine.get_duplicate_groups(
-                            p_base,
-                            p_dict,
-                            detect_original_by=detect_original_by,
-                        )
+                    for p_base, p_dict, local_groups in target_groups:
                         if local_groups:
                             VerificationEngine.apply_deduplication_selections(
                                 p_base,
@@ -2741,25 +3195,23 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                                 detect_original_by=detect_original_by,
                                 primary_overrides=primary_overrides or None,
                             )
-                    if batch_plan is not None and batch_plan.unified_plan is not None:
-                        for grp in batch_plan.groups:
-                            grp_groups = VerificationEngine.get_duplicate_groups(
-                                batch_plan.resolved_dest or grp.source_root,
-                                grp.plan,
+                    for grp_base, grp_plan, grp_groups in sub_group_dups:
+                        if grp_groups:
+                            VerificationEngine.apply_deduplication_selections(
+                                grp_base,
+                                grp_plan,
+                                action_map,
+                                groups=grp_groups,
                                 detect_original_by=detect_original_by,
+                                primary_overrides=primary_overrides or None,
                             )
-                            if grp_groups:
-                                VerificationEngine.apply_deduplication_selections(
-                                    batch_plan.resolved_dest or grp.source_root,
-                                    grp.plan,
-                                    action_map,
-                                    groups=grp_groups,
-                                    detect_original_by=detect_original_by,
-                                    primary_overrides=primary_overrides or None,
-                                )
                     if batch_plan is not None and coordinator is not None:
-                        coordinator.refresh_verification(batch_plan)
-                    self._confirm_pending_drop()
+                        self.update_status_msg("Refreshing plan verification...")
+                        self._run_post_review_refresh_worker(
+                            batch_plan, coordinator, current_epoch
+                        )
+                        return
+                    self._confirm_pending_drop(plan_epoch=current_epoch)
 
                 self.app.push_screen(
                     DuplicateReviewModal(duplicate_groups=dup_groups),

@@ -223,7 +223,9 @@ def test_txt_extractor_enforces_character_and_row_budgets(tmp_path, caplog):
 # ---------------------------------------------------------------------------
 
 
-def test_audio_extractor_missing_whisper_reports_missing_cli_not_127(tmp_path):
+def test_audio_extractor_missing_whisper_reports_missing_cli_not_127(
+    tmp_path, monkeypatch
+):
     """Missing whisper binary raises FileNotFoundError before unshare/sh exit 127."""
     with pytest.raises(FileNotFoundError):
         _ensure_sandbox_executable(["definitely_nonexistent_whisper_bin_xyz"])
@@ -231,7 +233,13 @@ def test_audio_extractor_missing_whisper_reports_missing_cli_not_127(tmp_path):
     wav_file = tmp_path / "note.wav"
     wav_file.write_bytes(b"")  # 0-byte dummy WAV passes is_compliant_wav
 
+    whisper_dir = tmp_path / "whisper_weights"
+    whisper_dir.mkdir()
+    (whisper_dir / "base.pt").write_bytes(b"weights")
+    monkeypatch.setenv("WHISPER_MODEL_DIR", str(whisper_dir))
+
     settings = SimpleNamespace(
+        AI_CONSENT_GRANTED=True,
         WHISPER_CMD="definitely_nonexistent_whisper_bin_xyz",
         AUDIO_GPU_ENABLED=False,
     )

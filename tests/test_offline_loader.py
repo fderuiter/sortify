@@ -369,18 +369,24 @@ def test_florence2_visual_processor_mock_load_and_run(mocker, trust_model_folder
 
 def test_shared_registry_get_florence_processor(mocker):
     """Assert that get_florence_processor on SharedModelRegistry returns a cached singleton instance of Florence2VisualProcessor."""
+    from types import SimpleNamespace
+
     SharedModelRegistry._instance = None
     registry = SharedModelRegistry.get_instance()
+    registry.bind_settings(SimpleNamespace(AI_CONSENT_GRANTED=True, MODEL_THREADS=2))
 
     # Mock the load of Florence-2
     mock_load = mocker.patch.object(Florence2VisualProcessor, "load", return_value=None)
 
-    proc1 = registry.get_florence_processor()
-    proc2 = registry.get_florence_processor()
+    try:
+        proc1 = registry.get_florence_processor()
+        proc2 = registry.get_florence_processor()
 
-    assert proc1 is proc2
-    assert isinstance(proc1, Florence2VisualProcessor)
-    mock_load.assert_called_once()
+        assert proc1 is proc2
+        assert isinstance(proc1, Florence2VisualProcessor)
+        mock_load.assert_called_once()
+    finally:
+        registry.clear_cached_settings()
 
 
 def test_florence2_hashes_registry_registration():

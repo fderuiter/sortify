@@ -4367,16 +4367,16 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, Any] | None]):
         self._visible_group_ids = {str(g["group_id"]) for g in self.duplicate_groups}
         try:
             self.query_one("#batch-action-select", Select).focus()
-        except (LookupError, AttributeError):
+        except (NoMatches, LookupError, AttributeError):
             if self.duplicate_groups:
                 first_gid = self.duplicate_groups[0]["group_id"]
                 try:
                     self.query_one(f"#select-action-{first_gid}", Select).focus()
-                except (LookupError, AttributeError):
-                    with contextlib.suppress(LookupError, AttributeError):
+                except (NoMatches, LookupError, AttributeError):
+                    with contextlib.suppress(NoMatches, LookupError, AttributeError):
                         self.query_one("#btn-cancel-duplicates", Button).focus()
             else:
-                with contextlib.suppress(LookupError, AttributeError):
+                with contextlib.suppress(NoMatches, LookupError, AttributeError):
                     self.query_one("#btn-cancel-duplicates", Button).focus()
         if self.OPEN_ANNOUNCEMENT:
             self.announce(self.OPEN_ANNOUNCEMENT)

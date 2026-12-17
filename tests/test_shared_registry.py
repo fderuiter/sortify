@@ -1,5 +1,6 @@
 import hashlib
 import socket
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -8,6 +9,8 @@ from app.core.shared_registry import (
     SharedModelRegistry,
     SharedWorkerPool,
 )
+
+_CONSENTED_SETTINGS = SimpleNamespace(AI_CONSENT_GRANTED=True, MODEL_THREADS=2)
 
 
 def test_shared_model_registry_singleton():
@@ -53,6 +56,7 @@ def test_shared_model_registry_integrity_check(tmp_path):
     ):
         SharedModelRegistry._instance = None
         registry = SharedModelRegistry.get_instance()
+        registry.bind_settings(_CONSENTED_SETTINGS)
 
         model_dir = tmp_path / "dummy_model"
         model_dir.mkdir()
@@ -76,6 +80,7 @@ def test_shared_model_registry_integrity_check(tmp_path):
         # Case 2: Register expected hash, mismatch -> should raise ValueError and prevent execution
         SharedModelRegistry._instance = None
         registry = SharedModelRegistry.get_instance()
+        registry.bind_settings(_CONSENTED_SETTINGS)
         registry.register_expected_hashes(
             "generative_naming", {"config.json": "wrong_hash"}
         )
@@ -385,6 +390,7 @@ def test_pytorch_thread_limits_selection(monkeypatch):
     registry._cached_settings = None  # read the patched settings afresh
     with patch("app.config.AppSettings") as mock_settings_cls:
         mock_settings = MagicMock()
+        mock_settings.AI_CONSENT_GRANTED = True
         mock_settings.MODEL_THREADS = 2
         mock_settings_cls.return_value = mock_settings
 
@@ -395,6 +401,7 @@ def test_pytorch_thread_limits_selection(monkeypatch):
     registry._cached_settings = None  # read the patched settings afresh
     with patch("app.config.AppSettings") as mock_settings_cls:
         mock_settings = MagicMock()
+        mock_settings.AI_CONSENT_GRANTED = True
         mock_settings.MODEL_THREADS = 4
         mock_settings_cls.return_value = mock_settings
 
@@ -598,6 +605,7 @@ def test_get_ocr_reader_dynamic_config(monkeypatch):
     # Dynamic settings test
     with patch("app.config.AppSettings") as mock_settings_cls:
         mock_settings = MagicMock()
+        mock_settings.AI_CONSENT_GRANTED = True
         mock_settings.OCR_LANGUAGES = "en,de"
         mock_settings.OCR_GPU_ENABLED = True
         mock_settings_cls.return_value = mock_settings
@@ -637,6 +645,7 @@ def test_get_ocr_reader_fallback(monkeypatch):
 
     with patch("app.config.AppSettings") as mock_settings_cls:
         mock_settings = MagicMock()
+        mock_settings.AI_CONSENT_GRANTED = True
         mock_settings.OCR_LANGUAGES = "unsupported_lang"
         mock_settings.OCR_GPU_ENABLED = True
         mock_settings_cls.return_value = mock_settings
@@ -714,7 +723,7 @@ def test_check_ai_status_local_offline_bundle(tmp_path, monkeypatch):
         registry = SharedModelRegistry.get_instance()
         mock_easyocr = MagicMock()
         monkeypatch.setitem(sys.modules, "easyocr", mock_easyocr)
-        registry.get_ocr_reader()
+        registry.get_ocr_reader(settings=settings)
         _, kwargs = mock_easyocr.Reader.call_args
         assert "offline_bundle" in kwargs.get("model_storage_directory", "")
         assert "easyocr" in kwargs.get("model_storage_directory", "")
@@ -727,6 +736,7 @@ def test_fast_path_read_does_not_block_on_global_lock():
 
     SharedModelRegistry._instance = None
     registry = SharedModelRegistry.get_instance()
+    registry.bind_settings(_CONSENTED_SETTINGS)
 
     # Pre-populate registry._models
     mock_onnx = MagicMock()
@@ -810,6 +820,7 @@ def test_parallel_model_initialization():
 
     SharedModelRegistry._instance = None
     registry = SharedModelRegistry.get_instance()
+    registry.bind_settings(_CONSENTED_SETTINGS)
 
     def init_jev():
         time.sleep(0.2)
@@ -844,6 +855,7 @@ def test_per_model_lock_cleanup_on_unload():
     """Verify unloading models cleans up per-model locks in _per_model_locks."""
     SharedModelRegistry._instance = None
     registry = SharedModelRegistry.get_instance()
+    registry.bind_settings(_CONSENTED_SETTINGS)
 
     with patch("app.core.jev_classifier.JevClassifierEngine", return_value=MagicMock()):
         registry.get_jev_classifier()
@@ -963,6 +975,7 @@ def test_probe_onnx_output_dimensions_validates_rank_and_unloads_invalid():
 
     SharedModelRegistry._instance = None
     registry = SharedModelRegistry.get_instance()
+    registry.bind_settings(_CONSENTED_SETTINGS)
 
     good_session = MagicMock()
     good_out = MagicMock()

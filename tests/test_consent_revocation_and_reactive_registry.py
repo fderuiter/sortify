@@ -418,12 +418,14 @@ def test_shared_registry_ocr_reader_cache_key_includes_easyocr_dir_and_no_stale_
     assert registry._cached_settings is None
 
     settings_a = SimpleNamespace(
+        AI_CONSENT_GRANTED=True,
         EASYOCR_MODEL_DIR=str(dir_a),
         OCR_LANGUAGES="en",
         OCR_GPU_ENABLED=False,
         MODEL_THREADS=2,
     )
     settings_b = SimpleNamespace(
+        AI_CONSENT_GRANTED=True,
         EASYOCR_MODEL_DIR=str(dir_b),
         OCR_LANGUAGES="en",
         OCR_GPU_ENABLED=False,
@@ -480,6 +482,7 @@ def test_shared_registry_generative_model_reloads_on_path_change(
     monkeypatch.setitem(sys.modules, "transformers", mock_transformers)
 
     registry = SharedModelRegistry.get_instance()
+    registry.bind_settings(SimpleNamespace(AI_CONSENT_GRANTED=True, MODEL_THREADS=2))
     registry._expected_hashes.pop("generative_naming", None)
 
     res_a = registry.get_generative_model(str(dir_a))
