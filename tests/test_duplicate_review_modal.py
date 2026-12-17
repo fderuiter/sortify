@@ -244,6 +244,7 @@ async def test_tui_action_execute_sort_intercepts_duplicates(tmp_path):
     async with app.run_test() as pilot:
         with mock.patch.object(app, "run_execute_worker") as mock_worker:
             app.action_execute_sort()
+            await app.workers.wait_for_complete()
             await pilot.pause()
 
             # Verify DuplicateReviewModal screen is top screen for byte-identical copies
@@ -253,6 +254,8 @@ async def test_tui_action_execute_sort_intercepts_duplicates(tmp_path):
 
             # Confirm modal (default action 'stage')
             modal.action_confirm()
+            await pilot.pause()
+            await app.workers.wait_for_complete()
             await pilot.pause()
 
             assert plan["doc1.pdf"]["target_filename"] == "report.pdf"
@@ -300,6 +303,7 @@ async def test_tui_action_execute_sort_opens_collision_resolver_for_distinct_fil
     async with app.run_test() as pilot:
         with mock.patch.object(app, "run_execute_worker") as mock_worker:
             app.action_execute_sort()
+            await app.workers.wait_for_complete()
             await pilot.pause()
 
             assert isinstance(app.screen, InteractiveCollisionResolverModal)
@@ -608,6 +612,7 @@ def test_action_execute_sort_normalizes_nested_exec_plan_before_duplicate_and_co
                 assert btn_exec.disabled is False
 
                 app.action_execute_sort()
+                await app.workers.wait_for_complete()
                 await pilot.pause(0.05)
                 assert isinstance(app.screen, InteractiveCollisionResolverModal)
         finally:
@@ -871,6 +876,7 @@ async def test_duplicate_modal_mtime_original_selector_and_pipeline_override(tmp
     async with app.run_test(size=(100, 32)) as pilot:
         with mock.patch.object(app, "run_execute_worker") as mock_worker:
             app.action_execute_sort()
+            await app.workers.wait_for_complete()
             await pilot.pause()
 
             assert isinstance(app.screen, DuplicateReviewModal)
@@ -895,6 +901,8 @@ async def test_duplicate_modal_mtime_original_selector_and_pipeline_override(tmp
             assert modal.primary_overrides == {gid: os.path.normpath(str(f2))}
 
             modal.action_confirm()
+            await pilot.pause()
+            await app.workers.wait_for_complete()
             await pilot.pause()
 
             assert plan["beta.txt"]["is_duplicate_primary"] is True
@@ -1260,6 +1268,7 @@ async def test_collision_modal_initializes_from_conflict_policy_and_warning(
     async with app.run_test(size=(100, 32)) as pilot:
         with mock.patch.object(app, "run_execute_worker") as mock_worker:
             app.action_execute_sort()
+            await app.workers.wait_for_complete()
             await pilot.pause()
 
             assert isinstance(app.screen, InteractiveCollisionResolverModal)
@@ -1350,6 +1359,7 @@ async def test_collision_modal_primary_picker_updates_badges_and_applies_overrid
     async with app.run_test(size=(100, 32)) as pilot:
         with mock.patch.object(app, "run_execute_worker") as mock_worker:
             app.action_execute_sort()
+            await app.workers.wait_for_complete()
             await pilot.pause()
 
             assert isinstance(app.screen, InteractiveCollisionResolverModal)
@@ -1431,6 +1441,7 @@ async def test_collision_modal_overwrite_preselected_action_switching_multi_sour
     async with app.run_test(size=(100, 32)) as pilot:
         with mock.patch.object(app, "run_execute_worker") as mock_worker:
             app.action_execute_sort()
+            await app.workers.wait_for_complete()
             await pilot.pause()
 
             assert isinstance(app.screen, InteractiveCollisionResolverModal)
@@ -1520,6 +1531,7 @@ async def test_collision_modal_overwrite_preselected_action_switching_multi_sour
     async with app_disk.run_test(size=(100, 32)) as pilot:
         with mock.patch.object(app_disk, "run_execute_worker") as mock_worker_disk:
             app_disk.action_execute_sort()
+            await app_disk.workers.wait_for_complete()
             await pilot.pause()
 
             assert isinstance(app_disk.screen, InteractiveCollisionResolverModal)
