@@ -557,4 +557,4 @@ def test_conditional_transitive_ancestor_guard_flags_unprotected_release_publish
     violations = _jobs_missing_status_check_for_conditional_transitive_ancestors(
         workflow
     )
-    assert violations == [("publish", ["check-packaging-changes"])]
+    assert violations == [("publish", ["check-packaging-changes", "validate-release"])]

@@ -26,10 +26,12 @@ def test_release_workflow_attestations_and_sbom():
     workflow = _load_release_workflow()
     jobs = workflow.get("jobs", {})
 
-    # 1. Least privilege: workflow defaults to empty permissions; build jobs get read-only.
+    # 1. Least privilege: workflow defaults to empty permissions; validation and build jobs get read-only.
     assert workflow.get("permissions") == {}
+    assert "validate-release" in jobs
     assert "build-binaries" in jobs
     assert "publish" in jobs
+    assert jobs["validate-release"].get("permissions") == {"contents": "read"}
     assert jobs["build-binaries"].get("permissions") == {"contents": "read"}
     publish = jobs["publish"]
     assert publish.get("permissions") == {
@@ -37,9 +39,10 @@ def test_release_workflow_attestations_and_sbom():
         "id-token": "write",
         "attestations": "write",
     }
-    assert publish.get("needs") == "build-binaries"
+    assert publish.get("needs") == ["validate-release", "build-binaries"]
     publish_if = str(publish.get("if", ""))
     assert "!cancelled()" in publish_if
+    assert "needs.validate-release.result == 'success'" in publish_if
     assert "needs.build-binaries.result == 'success'" in publish_if
     assert "github.event_name == 'release'" in publish_if
     assert "github.event_name == 'workflow_dispatch'" in publish_if
@@ -57,9 +60,10 @@ def test_release_workflow_attestations_and_sbom():
     assert checkouts and all(
         s.get("with", {}).get("persist-credentials") is False for s in checkouts
     )
-    assert (checkouts[0].get("with") or {}).get(
-        "ref"
-    ) == "${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || '' }}"
+    assert (
+        (checkouts[0].get("with") or {}).get("ref")
+        == "${{ needs.validate-release.outputs.release_tag != '' && format('refs/tags/{0}', needs.validate-release.outputs.release_tag) || '' }}"
+    )
 
     # 2. Anchore Syft SBOM steps check (scoped to shipped bundle and model archive)
     syft_steps = _steps_using(build_steps, "anchore/sbom-action")
@@ -151,13 +155,21 @@ def test_release_workflow_attestations_and_sbom():
     assert model_download_steps[0].get("if") == "matrix.os_name == 'Linux'"
     assert model_download_steps[0].get("with", {}).get("path") == "dist"
 
-    # 3. Build provenance attestation step check
+    # 3. Build provenance attestation step check (gated on matching tag ref OIDC context)
     provenance_steps = _steps_using(publish_steps, "actions/attest-build-provenance")
-    assert len(provenance_steps) > 0, (
-        "Missing actions/attest-build-provenance step in release.yml"
+    assert len(provenance_steps) == 2, (
+        "Expected actions/attest-build-provenance steps for both binary archives and model weights in release.yml"
     )
-    prov_with = provenance_steps[0].get("with", {})
-    assert "${{ matrix.artifact_name }}" in prov_with.get("subject-path", "")
+    binary_prov_steps = [
+        s
+        for s in provenance_steps
+        if s.get("with", {}).get("subject-path") == "dist/${{ matrix.artifact_name }}"
+    ]
+    assert len(binary_prov_steps) == 1
+    assert (
+        binary_prov_steps[0].get("if")
+        == "needs.validate-release.outputs.attest_enabled == 'true'"
+    )
 
     model_prov_steps = [
         s
@@ -167,9 +179,12 @@ def test_release_workflow_attestations_and_sbom():
     assert len(model_prov_steps) == 1, (
         "Missing actions/attest-build-provenance step for model weights in release.yml"
     )
-    assert model_prov_steps[0].get("if") == "matrix.os_name == 'Linux'"
+    assert (
+        model_prov_steps[0].get("if")
+        == "matrix.os_name == 'Linux' && needs.validate-release.outputs.attest_enabled == 'true'"
+    )
 
-    # 4. SBOM attestation step check
+    # 4. SBOM attestation step check (gated on matching tag ref OIDC context)
     attest_sbom_steps = _steps_using(publish_steps, "actions/attest-sbom")
     assert len(attest_sbom_steps) == 2, (
         "Expected actions/attest-sbom steps for both binary archives and model weights in release.yml"
@@ -180,7 +195,10 @@ def test_release_workflow_attestations_and_sbom():
         if s.get("with", {}).get("subject-path") == "dist/${{ matrix.artifact_name }}"
     ]
     assert len(binary_attest_steps) == 1
-    assert "if" not in binary_attest_steps[0]
+    assert (
+        binary_attest_steps[0].get("if")
+        == "needs.validate-release.outputs.attest_enabled == 'true'"
+    )
     sbom_attest_with = binary_attest_steps[0].get("with", {})
     assert (
         sbom_attest_with.get("sbom-path")
@@ -195,7 +213,10 @@ def test_release_workflow_attestations_and_sbom():
     assert len(model_attest_steps) == 1, (
         "Missing actions/attest-sbom step for model weights in release.yml"
     )
-    assert model_attest_steps[0].get("if") == "matrix.os_name == 'Linux'"
+    assert (
+        model_attest_steps[0].get("if")
+        == "matrix.os_name == 'Linux' && needs.validate-release.outputs.attest_enabled == 'true'"
+    )
     assert (
         model_attest_steps[0].get("with", {}).get("sbom-path")
         == "dist/smart-autosorter-models.zip.sbom.json"
@@ -215,7 +236,7 @@ def test_release_workflow_attestations_and_sbom():
     )
     for release_step in release_steps:
         assert (release_step.get("with") or {}).get("tag_name") == (
-            "${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.event.release.tag_name }}"
+            "${{ needs.validate-release.outputs.release_tag }}"
         )
     files = release_steps[0].get("with", {}).get("files", "")
     assert "dist/${{ matrix.artifact_name }}.sbom.json" in files
@@ -706,12 +727,13 @@ def test_release_workflow_gates_pr_builds_on_packaging_changes():
     assert "scripts/check_release_changes.py" in eval_step.get("run", "")
 
     build_job = jobs["build-binaries"]
-    assert build_job.get("needs") == "check-packaging-changes"
+    assert build_job.get("needs") == ["check-packaging-changes", "validate-release"]
     build_if = str(build_job.get("if", ""))
     assert "!cancelled()" in build_if
-    assert "github.event_name != 'pull_request'" in build_if
+    assert "github.event_name == 'pull_request'" in build_if
     assert "needs.check-packaging-changes.outputs.should_build == 'true'" in build_if
     assert "needs.check-packaging-changes.result == 'failure'" in build_if
+    assert "needs.validate-release.result == 'success'" in build_if
 
 
 def _normalize_needs(raw_needs: object) -> list[str]:
@@ -969,11 +991,24 @@ def test_release_workflow_publish_transitive_skip_graph():
 
     workflow = _load_release_workflow()
 
-    # 1. Published release: check-packaging-changes is skipped, build-binaries succeeds -> publish MUST run.
+    # 1. Published release: check-packaging-changes is skipped, validate-release & build-binaries succeed -> publish MUST run.
     assert _simulate_workflow_graph(workflow, event_name="release") == {
         "check-packaging-changes": "skipped",
+        "validate-release": "success",
         "build-binaries": "success",
         "publish": "success",
+    }
+
+    # 1b. Published release where validate-release fails -> build-binaries and publish MUST be skipped.
+    assert _simulate_workflow_graph(
+        workflow,
+        event_name="release",
+        job_outcomes={"validate-release": "failure"},
+    ) == {
+        "check-packaging-changes": "skipped",
+        "validate-release": "failure",
+        "build-binaries": "skipped",
+        "publish": "skipped",
     }
 
     # 2. Published release where build-binaries fails -> publish MUST be skipped.
@@ -983,6 +1018,7 @@ def test_release_workflow_publish_transitive_skip_graph():
         job_outcomes={"build-binaries": "failure"},
     ) == {
         "check-packaging-changes": "skipped",
+        "validate-release": "success",
         "build-binaries": "failure",
         "publish": "skipped",
     }
@@ -994,6 +1030,7 @@ def test_release_workflow_publish_transitive_skip_graph():
         job_outcomes={"build-binaries": "skipped"},
     ) == {
         "check-packaging-changes": "skipped",
+        "validate-release": "success",
         "build-binaries": "skipped",
         "publish": "skipped",
     }
@@ -1005,6 +1042,7 @@ def test_release_workflow_publish_transitive_skip_graph():
         cancelled=True,
     ) == {
         "check-packaging-changes": "skipped",
+        "validate-release": "skipped",
         "build-binaries": "skipped",
         "publish": "skipped",
     }
@@ -1016,19 +1054,34 @@ def test_release_workflow_publish_transitive_skip_graph():
         cancelled_before={"publish"},
     ) == {
         "check-packaging-changes": "skipped",
+        "validate-release": "success",
         "build-binaries": "success",
         "publish": "skipped",
     }
 
-    # 4. Manual backfill dispatch with release_tag -> publish MUST run after build-binaries succeeds.
+    # 4. Manual backfill dispatch with release_tag -> publish MUST run after validate-release and build-binaries succeed.
     assert _simulate_workflow_graph(
         workflow,
         event_name="workflow_dispatch",
         inputs={"release_tag": "v0.1.0"},
     ) == {
         "check-packaging-changes": "skipped",
+        "validate-release": "success",
         "build-binaries": "success",
         "publish": "success",
+    }
+
+    # 4b. Manual backfill dispatch where validate-release fails -> build-binaries and publish MUST be skipped.
+    assert _simulate_workflow_graph(
+        workflow,
+        event_name="workflow_dispatch",
+        inputs={"release_tag": "v0.1.99"},
+        job_outcomes={"validate-release": "failure"},
+    ) == {
+        "check-packaging-changes": "skipped",
+        "validate-release": "failure",
+        "build-binaries": "skipped",
+        "publish": "skipped",
     }
 
     # 5. Manual backfill dispatch where build-binaries fails -> publish MUST be skipped.
@@ -1039,6 +1092,7 @@ def test_release_workflow_publish_transitive_skip_graph():
         job_outcomes={"build-binaries": "failure"},
     ) == {
         "check-packaging-changes": "skipped",
+        "validate-release": "success",
         "build-binaries": "failure",
         "publish": "skipped",
     }
@@ -1051,39 +1105,43 @@ def test_release_workflow_publish_transitive_skip_graph():
         cancelled_before={"publish"},
     ) == {
         "check-packaging-changes": "skipped",
+        "validate-release": "success",
         "build-binaries": "success",
         "publish": "skipped",
     }
 
-    # 6. Manual dry-run dispatch with empty release_tag -> build runs, publish MUST be skipped.
+    # 6. Manual dry-run dispatch with empty release_tag -> validate-release skipped, build runs, publish MUST be skipped.
     assert _simulate_workflow_graph(
         workflow,
         event_name="workflow_dispatch",
         inputs={"release_tag": ""},
     ) == {
         "check-packaging-changes": "skipped",
+        "validate-release": "skipped",
         "build-binaries": "success",
         "publish": "skipped",
     }
 
-    # 7. Pull request with packaging changes -> build runs, publish MUST be skipped.
+    # 7. Pull request with packaging changes -> validate-release skipped, build runs, publish MUST be skipped.
     assert _simulate_workflow_graph(
         workflow,
         event_name="pull_request",
         job_outputs={"check-packaging-changes": {"should_build": "true"}},
     ) == {
         "check-packaging-changes": "success",
+        "validate-release": "skipped",
         "build-binaries": "success",
         "publish": "skipped",
     }
 
-    # 8. Pull request without packaging changes -> build and publish MUST be skipped.
+    # 8. Pull request without packaging changes -> validate-release, build, and publish MUST be skipped.
     assert _simulate_workflow_graph(
         workflow,
         event_name="pull_request",
         job_outputs={"check-packaging-changes": {"should_build": "false"}},
     ) == {
         "check-packaging-changes": "success",
+        "validate-release": "skipped",
         "build-binaries": "skipped",
         "publish": "skipped",
     }
@@ -1095,6 +1153,7 @@ def test_release_workflow_publish_transitive_skip_graph():
         job_outcomes={"check-packaging-changes": "failure"},
     ) == {
         "check-packaging-changes": "failure",
+        "validate-release": "skipped",
         "build-binaries": "success",
         "publish": "skipped",
     }
@@ -1104,9 +1163,331 @@ def test_release_workflow_publish_transitive_skip_graph():
     broken_workflow["jobs"]["publish"]["if"] = "github.event_name == 'release'"
     assert _simulate_workflow_graph(broken_workflow, event_name="release") == {
         "check-packaging-changes": "skipped",
+        "validate-release": "success",
         "build-binaries": "success",
         "publish": "skipped",
     }
+
+
+def test_release_workflow_validate_release_job_contract():
+    """Verify validate-release enforces read-only permissions, safe env passing, tag/release checks, and summary notice."""
+    import re
+
+    full_sha_re = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
+    workflow = _load_release_workflow()
+    validate_job = workflow["jobs"]["validate-release"]
+
+    assert validate_job.get("runs-on") == "ubuntu-latest"
+    assert validate_job.get("timeout-minutes") == 5
+    assert validate_job.get("permissions") == {"contents": "read"}
+    validate_if = str(validate_job.get("if", ""))
+    assert "github.event_name == 'release'" in validate_if
+    assert "github.event_name == 'workflow_dispatch'" in validate_if
+    assert "inputs.release_tag != ''" in validate_if
+    assert validate_job.get("outputs") == {
+        "release_tag": "${{ steps.resolve.outputs.release_tag }}",
+        "attest_enabled": "${{ steps.resolve.outputs.attest_enabled }}",
+    }
+
+    steps = validate_job.get("steps") or []
+    for step in steps:
+        if "uses" in step:
+            assert full_sha_re.match(step["uses"]), (
+                f"validate-release action must be pinned to 40-char SHA, got {step['uses']!r}"
+            )
+        if "run" in step:
+            assert "${{" not in step["run"], (
+                f"validate-release step {step.get('name')!r} must pass expressions via env:, not inline run:"
+            )
+
+    resolve_step = next((s for s in steps if s.get("id") == "resolve"), None)
+    assert resolve_step is not None
+    resolve_env = resolve_step.get("env") or {}
+    assert resolve_env.get("EVENT_NAME") == "${{ github.event_name }}"
+    assert (
+        resolve_env.get("RELEASE_EVENT_TAG") == "${{ github.event.release.tag_name }}"
+    )
+    assert resolve_env.get("INPUT_RELEASE_TAG") == "${{ inputs.release_tag }}"
+    assert resolve_env.get("GITHUB_REF_VALUE") == "${{ github.ref }}"
+    assert resolve_env.get("REPO") == "${{ github.repository }}"
+    assert resolve_env.get("GH_TOKEN") == "${{ secrets.GITHUB_TOKEN }}"
+    resolve_run = resolve_step.get("run", "")
+    assert "git/ref/tags/" in resolve_run
+    assert "gh release view" in resolve_run
+
+    checkout_steps = _steps_using(steps, "actions/checkout@")
+    assert len(checkout_steps) == 1
+    checkout_with = checkout_steps[0].get("with") or {}
+    assert checkout_with.get("persist-credentials") is False
+    assert (
+        checkout_with.get("ref") == "refs/tags/${{ steps.resolve.outputs.release_tag }}"
+    )
+
+    setup_py_steps = _steps_using(steps, "actions/setup-python@")
+    assert len(setup_py_steps) == 1
+    assert (setup_py_steps[0].get("with") or {}).get("python-version") == "3.12"
+
+    version_step = next(
+        (s for s in steps if "pyproject.toml" in s.get("run", "")),
+        None,
+    )
+    assert version_step is not None
+    assert version_step.get("shell") == "python"
+    assert (version_step.get("env") or {}).get(
+        "RELEASE_TAG"
+    ) == "${{ steps.resolve.outputs.release_tag }}"
+
+    notice_step = next(
+        (s for s in steps if "GITHUB_STEP_SUMMARY" in s.get("run", "")),
+        None,
+    )
+    assert notice_step is not None
+    assert notice_step.get("if") == "steps.resolve.outputs.attest_enabled != 'true'"
+    assert "SLSA" in notice_step.get("run", "")
+    assert "SBOM" in notice_step.get("run", "")
+
+    assert (
+        steps.index(resolve_step)
+        < steps.index(checkout_steps[0])
+        < steps.index(setup_py_steps[0])
+        < steps.index(version_step)
+        < steps.index(notice_step)
+    )
+
+
+def test_release_workflow_version_parity_script(tmp_path):
+    """Verify validate-release tag-to-version check accepts matching tags and rejects mismatches."""
+    import subprocess
+    import sys
+
+    workflow = _load_release_workflow()
+    validate_steps = workflow["jobs"]["validate-release"]["steps"]
+    version_step = next(
+        s for s in validate_steps if "pyproject.toml" in s.get("run", "")
+    )
+    script = version_step["run"]
+
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "smart-autosorter"\nversion = "0.1.0"\n',
+        encoding="utf-8",
+    )
+
+    for valid_tag in ("v0.1.0", "0.1.0"):
+        env = os.environ.copy()
+        env["RELEASE_TAG"] = valid_tag
+        res = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode == 0, res.stderr or res.stdout
+
+    for invalid_tag in ("", "v0.1.1", "v0.2.0", "vv0.1.0", "main", "release-0.1.0"):
+        env = os.environ.copy()
+        env["RELEASE_TAG"] = invalid_tag
+        res = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode != 0, f"Expected failure for invalid tag {invalid_tag!r}"
+
+    # Missing [project].version must also fail
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "smart-autosorter"\n',
+        encoding="utf-8",
+    )
+    env = os.environ.copy()
+    env["RELEASE_TAG"] = "v0.1.0"
+    res = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode != 0
+
+
+def test_release_workflow_resolve_script_and_attestation_gating(tmp_path):
+    """Verify validate-release resolves tags, validates backfill targets, gates attestations, and writes cross-ref notice."""
+    import shutil
+    import stat
+    import subprocess
+    import sys
+
+    bash_bin = shutil.which("bash")
+    if not bash_bin:
+        return
+
+    workflow = _load_release_workflow()
+    validate_steps = workflow["jobs"]["validate-release"]["steps"]
+    resolve_step = next(s for s in validate_steps if s.get("id") == "resolve")
+    notice_step = next(
+        s for s in validate_steps if "GITHUB_STEP_SUMMARY" in s.get("run", "")
+    )
+    resolve_script = resolve_step["run"]
+    notice_script = notice_step["run"]
+
+    # Create a fake `gh` executable in a temporary bin directory
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake_gh = bin_dir / "gh"
+    fake_gh.write_text(
+        f"#!{sys.executable}\n"
+        "import os, sys\n"
+        "args = sys.argv[1:]\n"
+        "existing_tags = set(filter(None, os.environ.get('FAKE_TAGS', '').split(',')))\n"
+        "existing_releases = set(filter(None, os.environ.get('FAKE_RELEASES', '').split(',')))\n"
+        "if args[:1] == ['api']:\n"
+        "    endpoint = args[1]\n"
+        "    prefix = 'repos/fderuiter/sortify/git/ref/tags/'\n"
+        "    if not endpoint.startswith(prefix):\n"
+        "        sys.exit(1)\n"
+        "    tag = endpoint[len(prefix):]\n"
+        "    if tag in existing_tags:\n"
+        "        print(f'refs/tags/{tag}')\n"
+        "        sys.exit(0)\n"
+        "    # Simulate GitHub prefix-match returning empty string under --jq object check\n"
+        "    if any(t.startswith(tag) for t in existing_tags):\n"
+        "        print('')\n"
+        "        sys.exit(0)\n"
+        "    sys.exit(1)\n"
+        "if args[:2] == ['release', 'view']:\n"
+        "    tag = args[2]\n"
+        "    if tag in existing_releases:\n"
+        "        print('{\"tagName\": \"' + tag + '\"}')\n"
+        "        sys.exit(0)\n"
+        "    sys.exit(1)\n"
+        "sys.exit(2)\n",
+        encoding="utf-8",
+    )
+    fake_gh.chmod(fake_gh.stat().st_mode | stat.S_IXUSR)
+
+    def _run_resolve(
+        *,
+        event_name: str,
+        release_event_tag: str = "",
+        input_release_tag: str = "",
+        github_ref: str = "refs/heads/main",
+        fake_tags: str = "v0.1.0",
+        fake_releases: str = "v0.1.0",
+    ):
+        gh_output = tmp_path / "github_output.txt"
+        gh_output.write_text("", encoding="utf-8")
+        env = os.environ.copy()
+        env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+        env["EVENT_NAME"] = event_name
+        env["RELEASE_EVENT_TAG"] = release_event_tag
+        env["INPUT_RELEASE_TAG"] = input_release_tag
+        env["GITHUB_REF_VALUE"] = github_ref
+        env["REPO"] = "fderuiter/sortify"
+        env["GH_TOKEN"] = "test-token"
+        env["GITHUB_OUTPUT"] = str(gh_output)
+        env["FAKE_TAGS"] = fake_tags
+        env["FAKE_RELEASES"] = fake_releases
+        res = subprocess.run(
+            [bash_bin, "-c", resolve_script],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        outputs = dict(
+            line.split("=", 1)
+            for line in gh_output.read_text(encoding="utf-8").splitlines()
+            if "=" in line
+        )
+        return res, outputs
+
+    # 1. Published release -> attest_enabled=true
+    res, outputs = _run_resolve(
+        event_name="release",
+        release_event_tag="v0.1.0",
+        github_ref="refs/tags/v0.1.0",
+        fake_tags="",
+        fake_releases="",
+    )
+    assert res.returncode == 0, res.stderr or res.stdout
+    assert outputs == {"release_tag": "v0.1.0", "attest_enabled": "true"}
+
+    # 2. Manual backfill dispatched from matching tag ref -> attest_enabled=true
+    res, outputs = _run_resolve(
+        event_name="workflow_dispatch",
+        input_release_tag="v0.1.0",
+        github_ref="refs/tags/v0.1.0",
+    )
+    assert res.returncode == 0, res.stderr or res.stdout
+    assert outputs == {"release_tag": "v0.1.0", "attest_enabled": "true"}
+
+    # 3. Manual backfill dispatched from main branch -> attest_enabled=false
+    res, outputs = _run_resolve(
+        event_name="workflow_dispatch",
+        input_release_tag="v0.1.0",
+        github_ref="refs/heads/main",
+    )
+    assert res.returncode == 0, res.stderr or res.stdout
+    assert outputs == {"release_tag": "v0.1.0", "attest_enabled": "false"}
+
+    # 4. Manual backfill with mistyped tag or branch name -> fails fast
+    for bad_tag in (
+        "v0.1.99",
+        "main",
+        "v0.1",
+        "../v0.1.0",
+        "-v0.1.0",
+        "v0.1.0;id",
+        "   ",
+    ):
+        res, _ = _run_resolve(
+            event_name="workflow_dispatch",
+            input_release_tag=bad_tag,
+            github_ref="refs/heads/main",
+        )
+        assert res.returncode != 0, (
+            f"Expected failure for invalid backfill tag {bad_tag!r}"
+        )
+
+    # 5. Manual backfill with existing Git tag but no GitHub Release -> fails fast
+    res, _ = _run_resolve(
+        event_name="workflow_dispatch",
+        input_release_tag="v0.1.0",
+        github_ref="refs/heads/main",
+        fake_tags="v0.1.0",
+        fake_releases="",
+    )
+    assert res.returncode != 0
+    assert "No existing GitHub Release" in res.stderr
+
+    # 6. Cross-ref backfill summary notice step writes clear instructions to GITHUB_STEP_SUMMARY
+    summary_file = tmp_path / "step_summary.md"
+    summary_file.write_text("", encoding="utf-8")
+    env = os.environ.copy()
+    env["RELEASE_TAG"] = "v0.1.0"
+    env["GITHUB_REF_VALUE"] = "refs/heads/main"
+    env["GITHUB_STEP_SUMMARY"] = str(summary_file)
+    notice_res = subprocess.run(
+        [bash_bin, "-c", notice_script],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert notice_res.returncode == 0, notice_res.stderr or notice_res.stdout
+    summary_text = summary_file.read_text(encoding="utf-8")
+    assert "refs/heads/main" in summary_text
+    assert "refs/tags/v0.1.0" in summary_text
+    assert "SLSA" in summary_text
+    assert "SBOM" in summary_text
 
 
 def test_release_workflow_model_weights_cache_excludes_pyproject_toml():
