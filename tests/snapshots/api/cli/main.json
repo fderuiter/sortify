@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "6bce4fdd3bab293197e02eca6cbc99a4d9b9dcd8374d4ffe27f2f57318774fda"
+    "checksum": "18d5c3af7cc89f2c8b1bacaebaf1bc6bf7c4aab1c1cc998170b64ea93c200098"
   },
   "cli": [
     {
@@ -210,7 +210,7 @@
       "caller": "subparsers",
       "keywords": {
         "help": "Run document sorting in headless batch processing mode",
-        "parents": "[build_global_subparser_parent(), build_sort_override_parent()]"
+        "parents": "[build_global_subparser_parent(), build_sort_override_parent(), build_tui_launch_parent()]"
       },
       "method": "add_parser"
     },
@@ -286,7 +286,7 @@
       "caller": "subparsers",
       "keywords": {
         "help": "Run directory scanning and analysis without moving files",
-        "parents": "[build_global_subparser_parent(), build_sort_override_parent()]"
+        "parents": "[build_global_subparser_parent(), build_sort_override_parent(), build_tui_launch_parent()]"
       },
       "method": "add_parser"
     },
@@ -557,7 +557,7 @@
       "caller": "subparsers",
       "keywords": {
         "help": "Quick file drop triage receiver for target files or directories",
-        "parents": "[build_global_subparser_parent(), build_sort_override_parent()]"
+        "parents": "[build_global_subparser_parent(), build_sort_override_parent(), build_tui_launch_parent()]"
       },
       "method": "add_parser"
     },
@@ -567,8 +567,9 @@
       ],
       "caller": "parser_drop",
       "keywords": {
+        "default": [],
         "help": "Target file or directory paths to process",
-        "nargs": "+",
+        "nargs": "*",
         "type": "str"
       },
       "method": "add_argument"

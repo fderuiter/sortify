@@ -11,6 +11,7 @@ _DEFAULT_SETTINGS_HELP = "Path to an explicit Sortify settings.json file"
 SORT_OVERRIDE_SUBCOMMANDS: frozenset[str] = frozenset(
     {"sort", "scan", "drop", "daemon"}
 )
+TUI_SUPPORTED_SUBCOMMANDS: frozenset[str] = frozenset({"sort", "scan", "drop"})
 
 
 @dataclass(frozen=True)
@@ -365,18 +366,6 @@ def build_global_subparser_parent(
         default=argparse.SUPPRESS,
         help="Output response in structured JSON format",
     )
-    parent.add_argument(
-        "--tui",
-        action="store_true",
-        default=argparse.SUPPRESS,
-        help="Launch full-screen Textual TUI interface",
-    )
-    parent.add_argument(
-        "--interactive",
-        action="store_true",
-        default=argparse.SUPPRESS,
-        help="Launch full-screen interactive TUI mode",
-    )
     ai_consent_group = parent.add_mutually_exclusive_group()
     ai_consent_group.add_argument(
         "--accept-ai-consent",
@@ -404,6 +393,35 @@ def build_global_subparser_parent(
         action="store_true",
         default=argparse.SUPPRESS,
         help="Run in non-interactive mode and bypass interactive modal dialogs",
+    )
+    return parent
+
+
+def build_tui_launch_parent() -> argparse.ArgumentParser:
+    """Build a fresh parent parser carrying suppressed TUI launch flags.
+
+    Intended strictly for interactive subcommands (``sort``, ``scan``, and
+    ``drop``) so headless-only subcommands (``config``, ``daemon``, ``undo``,
+    ``diagnostics``, ``ledger``, ``model``, ``quarantine``, and ``rules``)
+    omit and reject ``--tui`` and ``--interactive``.
+
+    Returns
+    -------
+    argparse.ArgumentParser
+        Parent parser with ``add_help=False`` ready for ``parents=[...]``.
+    """
+    parent = argparse.ArgumentParser(add_help=False)
+    parent.add_argument(
+        "--tui",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Launch full-screen Textual TUI interface",
+    )
+    parent.add_argument(
+        "--interactive",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Launch full-screen interactive TUI mode",
     )
     return parent
 
