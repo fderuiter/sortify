@@ -276,6 +276,7 @@ async def test_ctrl_e_chains_duplicate_modal_and_collision_modal_and_skips_exclu
     async with app.run_test() as pilot:
         with mock.patch.object(app, "run_execute_worker") as mock_worker:
             app.action_execute_sort()
+            await app.workers.wait_for_complete()
             await pilot.pause()
 
             # Step 1: DuplicateReviewModal opens for byte-identical invoice cluster
@@ -283,6 +284,8 @@ async def test_ctrl_e_chains_duplicate_modal_and_collision_modal_and_skips_exclu
             dup_modal = app.screen
             assert len(dup_modal.duplicate_groups) == 1
             dup_modal.action_confirm()
+            await pilot.pause()
+            await app.workers.wait_for_complete()
             await pilot.pause()
 
             # Step 2: InteractiveCollisionResolverModal opens next for distinct scan_001/scan_002 collision

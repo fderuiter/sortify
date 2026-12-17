@@ -521,6 +521,7 @@ async def test_tui_execute_sort_auto_applies_non_review_duplicate_modes(
     async with app.run_test() as pilot:
         with mock.patch.object(app, "run_execute_worker") as mock_worker:
             app.action_execute_sort()
+            await app.workers.wait_for_complete()
             await pilot.pause()
 
             assert not isinstance(app.screen, DuplicateReviewModal)
