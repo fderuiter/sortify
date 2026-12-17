@@ -84,6 +84,10 @@ This document is automatically generated. Do not edit manually.
 
 ::: app.core.concurrency
 
+## `app.core.consent`
+
+::: app.core.consent
+
 ## `app.core.crypto`
 
 ::: app.core.crypto

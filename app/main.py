@@ -501,8 +501,13 @@ def apply_global_cli_flags(settings: AppSettings, args: argparse.Namespace) -> N
         settings.AI_CONSENT_GRANTED = True
         _persist_settings_sync(settings)
     elif decline_consent:
-        settings.AI_CONSENT_GRANTED = False
-        _persist_settings_sync(settings)
+        from app.core.consent import revoke_ai_consent_core
+
+        revoke_ai_consent_core(
+            settings,
+            persist_settings=lambda: _persist_settings_sync(settings),
+            async_purge=False,
+        )
     elif env_consent is not None:
         env_consent_clean = env_consent.strip().lower()
         if env_consent_clean in ("1", "true", "yes", "on"):

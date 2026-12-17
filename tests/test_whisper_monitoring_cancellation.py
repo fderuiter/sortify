@@ -24,7 +24,7 @@ def test_get_audio_duration_fallbacks(tmp_path):
     assert get_audio_duration(str(m4a_file)) == 2.0
 
 
-def test_audio_extractor_real_time_progress_and_cancellation(tmp_path):
+def test_audio_extractor_real_time_progress_and_cancellation(tmp_path, monkeypatch):
     # Create a dummy audio file
     dummy_wav = tmp_path / "test.wav"
     dummy_wav.touch()
@@ -45,8 +45,14 @@ time.sleep(0.01)
 print("[00:15.000 --> 00:20.000] Hello segment 4", flush=True)
 """)
 
+    whisper_dir = tmp_path / "whisper_weights"
+    whisper_dir.mkdir()
+    (whisper_dir / "base.pt").write_bytes(b"weights")
+    monkeypatch.setenv("WHISPER_MODEL_DIR", str(whisper_dir))
+
     extractor = AudioExtractor()
     settings = MagicMock()
+    settings.AI_CONSENT_GRANTED = True
     # Configure the extractor to use our mock script with unbuffered output (-u)
     settings.WHISPER_CMD = [sys.executable, "-u", str(mock_script)]
 
@@ -98,7 +104,7 @@ print("[00:15.000 --> 00:20.000] Hello segment 4", flush=True)
     assert any(abs(p - 0.20) < 1e-4 for p in progress_vals)
 
 
-def test_audio_extractor_active_cancellation(tmp_path):
+def test_audio_extractor_active_cancellation(tmp_path, monkeypatch):
     dummy_wav = tmp_path / "test.wav"
     dummy_wav.touch()
 
@@ -112,8 +118,14 @@ time.sleep(10.0) # Long sleep that we will cancel during
 print("[00:05.000 --> 00:10.000] Hello segment 2", flush=True)
 """)
 
+    whisper_dir = tmp_path / "whisper_weights"
+    whisper_dir.mkdir()
+    (whisper_dir / "base.pt").write_bytes(b"weights")
+    monkeypatch.setenv("WHISPER_MODEL_DIR", str(whisper_dir))
+
     extractor = AudioExtractor()
     settings = MagicMock()
+    settings.AI_CONSENT_GRANTED = True
     # Configure the extractor to use our mock script with unbuffered output (-u)
     settings.WHISPER_CMD = [sys.executable, "-u", str(mock_script)]
 
@@ -174,15 +186,21 @@ print("[00:05.000 --> 00:10.000] Hello segment 2", flush=True)
     assert all(p < 0.08 for p in progress_vals)
 
 
-def test_audio_extractor_gpu_device_and_fallback(tmp_path):
+def test_audio_extractor_gpu_device_and_fallback(tmp_path, monkeypatch):
     """Test that the AudioExtractor targets cuda device when GPU is enabled, and falls back to CPU if spawning fails."""
     from unittest.mock import patch
 
     dummy_wav = tmp_path / "test.wav"
     dummy_wav.touch()
 
+    whisper_dir = tmp_path / "whisper_weights"
+    whisper_dir.mkdir()
+    (whisper_dir / "base.pt").write_bytes(b"weights")
+    monkeypatch.setenv("WHISPER_MODEL_DIR", str(whisper_dir))
+
     extractor = AudioExtractor()
     settings = MagicMock()
+    settings.AI_CONSENT_GRANTED = True
     settings.AUDIO_GPU_ENABLED = True
     settings.WHISPER_CMD = "whisper"
 

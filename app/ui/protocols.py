@@ -264,6 +264,16 @@ class TUIHostProtocol(Protocol):
         """Apply verification errors and warnings to UI banners and tree styles."""
         ...
 
+    def run_preflight_worker(
+        self,
+        *,
+        visible_only: bool = False,
+        stage: str = "initial",
+        precomputed_raw_hashes: dict[str, str] | None = None,
+    ) -> Any:
+        """Launch background pre-flight verification, duplicate, and collision check worker."""
+        ...
+
     def run_execute_worker(
         self,
         exec_plan_override: dict[str, Any] | None = None,

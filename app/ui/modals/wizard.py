@@ -1212,10 +1212,22 @@ class WizardModal(ResponsiveModalScreen[None]):
             self.query_one("#lbl-wizard-proxy-error", Label).update("")
 
         try:
-            consent = self.query_one("#switch-consent", Switch).value
+            consent = bool(self.query_one("#switch-consent", Switch).value)
         except Exception:
             consent = False
-        self.settings.AI_CONSENT_GRANTED = consent
+        if consent:
+            self.settings.AI_CONSENT_GRANTED = True
+        else:
+            from app.core.consent import revoke_ai_consent_core
+
+            app_db = None
+            with contextlib.suppress(Exception):
+                app_db = getattr(self.app, "db", None)
+            revoke_ai_consent_core(
+                self.settings,
+                db=app_db,
+                async_purge=True,
+            )
         self.settings.PROXY = proxy_val
 
         existing_ratings = [

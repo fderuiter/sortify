@@ -145,6 +145,7 @@ def test_audio_extraction_batch_concurrency_limit(tmp_path):
         return "Transcribed audio text payload"
 
     mock_settings = MagicMock()
+    mock_settings.AI_CONSENT_GRANTED = True
     mock_settings.AUDIO_MAX_WORKERS = 2
     mock_settings.AUDIO_GPU_ENABLED = False
 
@@ -207,8 +208,14 @@ def test_cancellation_while_waiting_for_guard(tmp_path):
         return cancelled
 
     def worker():
+        from types import SimpleNamespace
+
         extractor = AudioExtractor()
-        return extractor.extract(str(wav_file), cancel_check=cancel_check)
+        return extractor.extract(
+            str(wav_file),
+            settings=SimpleNamespace(AI_CONSENT_GRANTED=True),
+            cancel_check=cancel_check,
+        )
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
         fut = pool.submit(worker)
@@ -264,8 +271,12 @@ def test_exception_safety_in_audio_extractor():
         raise RuntimeError("Simulated transcription crash")
 
     with patch.object(extractor, "_do_extract", side_effect=mock_do_extract_with_error):
+        from types import SimpleNamespace
+
         with pytest.raises(RuntimeError, match="Simulated transcription crash"):
-            extractor.extract("test.wav")
+            extractor.extract(
+                "test.wav", settings=SimpleNamespace(AI_CONSENT_GRANTED=True)
+            )
 
     # Guard slot must have been released by context manager
     assert guard.active_count == 0

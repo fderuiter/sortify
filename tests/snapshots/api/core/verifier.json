@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "3ee23b0c1e1eaffba24b5c85b0e849c73448f571def6cf38f0dae48bd3f9143c"
+    "checksum": "d8e4f1964454c780b3f1c0248a0a7ecb625ca6e8f5988a83fa572e7ab2c7916b"
   },
   "classes": [
     {
@@ -128,6 +128,21 @@
               "annotation": "str",
               "default": "'rename'",
               "name": "conflict_policy"
+            },
+            {
+              "annotation": "Callable[[], bool] | None",
+              "default": "None",
+              "name": "cancel_check"
+            },
+            {
+              "annotation": "Callable[..., Any] | None",
+              "default": "None",
+              "name": "progress_callback"
+            },
+            {
+              "annotation": "dict[str, str] | None",
+              "default": "None",
+              "name": "precomputed_raw_hashes"
             }
           ],
           "returns": "list[dict]"
@@ -158,6 +173,21 @@
               "annotation": "bool",
               "default": "False",
               "name": "include_resolved"
+            },
+            {
+              "annotation": "Callable[[], bool] | None",
+              "default": "None",
+              "name": "cancel_check"
+            },
+            {
+              "annotation": "Callable[..., Any] | None",
+              "default": "None",
+              "name": "progress_callback"
+            },
+            {
+              "annotation": "dict[str, str] | None",
+              "default": "None",
+              "name": "precomputed_raw_hashes"
             }
           ],
           "returns": "list[dict]"

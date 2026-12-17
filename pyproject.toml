@@ -317,7 +317,7 @@ show_missing = true
 "app/core/resilient_file_ops.py" = { BLE001 = 9, S110 = 6, SIM105 = 6 }
 "app/main.py" = { BLE001 = 19, S110 = 6, SIM105 = 6 }
 "app/ui/a11y.py" = { BLE001 = 18, S110 = 9, SIM105 = 4 }
-"app/ui/mixins/pipeline.py" = { BLE001 = 8, S110 = 4, SIM105 = 2 }
+"app/ui/mixins/pipeline.py" = { BLE001 = 9, S110 = 4, SIM105 = 2 }
 "app/ui/mixins/selection.py" = { BLE001 = 1, S110 = 1 }
 "app/ui/mixins/tree_view.py" = { BLE001 = 11, S110 = 8, SIM105 = 3 }
 "app/ui/modals/drop_zone.py" = { BLE001 = 34, S110 = 22, SIM105 = 13 }

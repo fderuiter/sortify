@@ -57,7 +57,7 @@ def test_pdf_minimal_text_triggers_ocr(tmp_path, caplog):
     pdf_path.write_bytes(pdf_bytes)
 
     extractor = PdfExtractor()
-    settings = Settings(PDF_TEXT_DENSITY_THRESHOLD=50)
+    settings = Settings(PDF_TEXT_DENSITY_THRESHOLD=50, AI_CONSENT_GRANTED=True)
 
     # Mock pypdfium2 rasterization to return a rendered image and EasyOCR to return OCR text
     mock_rendered_pil = Image.new("RGB", (200, 200), color="white")
@@ -92,7 +92,7 @@ def test_pdf_vector_graphics_triggers_rasterization(tmp_path, caplog):
     pdf_path.write_bytes(pdf_bytes)
 
     extractor = PdfExtractor()
-    settings = Settings(PDF_TEXT_DENSITY_THRESHOLD=50)
+    settings = Settings(PDF_TEXT_DENSITY_THRESHOLD=50, AI_CONSENT_GRANTED=True)
 
     mock_rendered_pil = Image.new("RGB", (400, 400), color="white")
     mock_reader = MagicMock()
@@ -124,7 +124,7 @@ def test_pdf_image_decoding_exception_fallback(tmp_path, caplog):
     pdf_path.write_bytes(pdf_bytes)
 
     extractor = PdfExtractor()
-    settings = Settings(PDF_TEXT_DENSITY_THRESHOLD=50)
+    settings = Settings(PDF_TEXT_DENSITY_THRESHOLD=50, AI_CONSENT_GRANTED=True)
 
     # Mock page.images to contain an image object that raises a decoding exception on Image.open
     mock_bad_image = MagicMock()
@@ -171,7 +171,7 @@ def test_pdf_image_decoding_exception_fallback(tmp_path, caplog):
 
 def test_pdf_high_resolution_scan_downscaling(tmp_path, caplog):
     """Verify high-resolution page renderings exceeding configured dimensions are automatically downscaled and processed."""
-    settings = Settings(IMAGE_MAX_DIMENSION=1000)
+    settings = Settings(IMAGE_MAX_DIMENSION=1000, AI_CONSENT_GRANTED=True)
 
     # High-resolution image (4000 x 3000)
     high_res_image = Image.new("RGB", (4000, 3000), color="white")
@@ -213,7 +213,7 @@ def test_pdf_multi_page_detailed_status_logging(tmp_path, caplog):
     pdf_path.write_bytes(pdf_bytes)
 
     extractor = PdfExtractor()
-    settings = Settings(PDF_TEXT_DENSITY_THRESHOLD=50)
+    settings = Settings(PDF_TEXT_DENSITY_THRESHOLD=50, AI_CONSENT_GRANTED=True)
 
     mock_rendered_pil = Image.new("RGB", (300, 300), color="white")
     mock_reader = MagicMock()
