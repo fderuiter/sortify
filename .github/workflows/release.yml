@@ -81,10 +81,123 @@ jobs:
             --head-sha "$HEAD_SHA" \
             --github-output "$GITHUB_OUTPUT"
 
+  validate-release:
+    name: Validate Release Target
+    if: ${{ github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      release_tag: ${{ steps.resolve.outputs.release_tag }}
+      attest_enabled: ${{ steps.resolve.outputs.attest_enabled }}
+    steps:
+      - name: Resolve and validate release target
+        id: resolve
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_EVENT_TAG: ${{ github.event.release.tag_name }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          GITHUB_REF_VALUE: ${{ github.ref }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          if [ "$EVENT_NAME" = "release" ]; then
+            release_tag="$RELEASE_EVENT_TAG"
+          else
+            release_tag="$INPUT_RELEASE_TAG"
+          fi
+
+          if [ -z "$release_tag" ]; then
+            echo "::error::Target release tag must not be empty." >&2
+            exit 1
+          fi
+
+          if [[ ! "$release_tag" =~ ^[A-Za-z0-9][A-Za-z0-9._/+~-]*$ ]] || [[ "$release_tag" == *".."* ]]; then
+            echo "::error::Invalid release tag '${release_tag}'." >&2
+            exit 1
+          fi
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if ! ref_name="$(gh api "repos/${REPO}/git/ref/tags/${release_tag}" --jq 'if type == "object" then .ref // "" else "" end' 2>/dev/null)" || [ "$ref_name" != "refs/tags/${release_tag}" ]; then
+              echo "::error::Target release_tag '${release_tag}' does not exist as a Git tag (refs/tags/${release_tag})." >&2
+              exit 1
+            fi
+
+            if ! gh release view "$release_tag" --repo "$REPO" --json tagName >/dev/null 2>&1; then
+              echo "::error::No existing GitHub Release found for tag '${release_tag}'." >&2
+              exit 1
+            fi
+          fi
+
+          if [ "$EVENT_NAME" = "release" ] || [ "$GITHUB_REF_VALUE" = "refs/tags/${release_tag}" ]; then
+            attest_enabled="true"
+          else
+            attest_enabled="false"
+          fi
+
+          {
+            echo "release_tag=${release_tag}"
+            echo "attest_enabled=${attest_enabled}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Checkout release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: refs/tags/${{ steps.resolve.outputs.release_tag }}
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Validate release tag matches pyproject.toml version
+        shell: python
+        env:
+          RELEASE_TAG: ${{ steps.resolve.outputs.release_tag }}
+        run: |
+          import os
+          import sys
+          import tomllib
+          from pathlib import Path
+
+          tag = os.environ.get("RELEASE_TAG", "").strip()
+          with Path("pyproject.toml").open("rb") as fh:
+              pyproject = tomllib.load(fh)
+          version = str(pyproject.get("project", {}).get("version", "")).strip()
+          if not version:
+              print("ERROR: Missing [project].version in pyproject.toml", file=sys.stderr)
+              sys.exit(1)
+          if tag not in {version, f"v{version}"}:
+              print(
+                  f"ERROR: Release tag {tag!r} does not match pyproject.toml version {version!r} "
+                  f"(expected {version!r} or {f'v{version}'!r})",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+          print(f"Verified release tag {tag!r} matches pyproject.toml version {version!r}.")
+
+      - name: Note skipped OIDC attestations for cross-ref backfill
+        if: steps.resolve.outputs.attest_enabled != 'true'
+        env:
+          RELEASE_TAG: ${{ steps.resolve.outputs.release_tag }}
+          GITHUB_REF_VALUE: ${{ github.ref }}
+        run: |
+          {
+            echo "### OIDC Attestations Skipped (Cross-Ref Backfill)"
+            echo ""
+            echo "Workflow ref \`${GITHUB_REF_VALUE}\` does not match target tag \`refs/tags/${RELEASE_TAG}\`."
+            echo "SLSA build provenance and SBOM attestations will be skipped during publish to avoid signing artifacts under the wrong ref."
+            echo "Dispatch this workflow directly from tag ref \`${RELEASE_TAG}\` to enable full SLSA provenance and SBOM signing."
+          } >> "$GITHUB_STEP_SUMMARY"
+
   build-binaries:
     name: Build for ${{ matrix.os }}
-    needs: check-packaging-changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.check-packaging-changes.outputs.should_build == 'true' || needs.check-packaging-changes.result == 'failure') }}
+    needs: [check-packaging-changes, validate-release]
+    if: ${{ !cancelled() && ((github.event_name == 'pull_request' && (needs.check-packaging-changes.outputs.should_build == 'true' || needs.check-packaging-changes.result == 'failure')) || (github.event_name == 'workflow_dispatch' && inputs.release_tag == '') || needs.validate-release.result == 'success') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     permissions:
@@ -105,7 +218,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || '' }}
+          ref: ${{ needs.validate-release.outputs.release_tag != '' && format('refs/tags/{0}', needs.validate-release.outputs.release_tag) || '' }}
 
       # The full build profile (scripts/build.py without --lite) refuses to
       # run unless the ML packages from the `ml` extra are installed.
@@ -235,8 +348,8 @@ jobs:
 
   publish:
     name: Publish ${{ matrix.os_name }}
-    needs: build-binaries
-    if: ${{ !cancelled() && needs.build-binaries.result == 'success' && (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')) }}
+    needs: [validate-release, build-binaries]
+    if: ${{ !cancelled() && needs.validate-release.result == 'success' && needs.build-binaries.result == 'success' && (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -269,24 +382,26 @@ jobs:
           path: dist
 
       - name: Attest Build Provenance
+        if: needs.validate-release.outputs.attest_enabled == 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/${{ matrix.artifact_name }}
 
       - name: Attest Model Build Provenance
-        if: matrix.os_name == 'Linux'
+        if: matrix.os_name == 'Linux' && needs.validate-release.outputs.attest_enabled == 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/smart-autosorter-models.zip
 
       - name: Attest SBOM
+        if: needs.validate-release.outputs.attest_enabled == 'true'
         uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
         with:
           subject-path: dist/${{ matrix.artifact_name }}
           sbom-path: dist/${{ matrix.artifact_name }}.sbom.json
 
       - name: Attest Model SBOM
-        if: matrix.os_name == 'Linux'
+        if: matrix.os_name == 'Linux' && needs.validate-release.outputs.attest_enabled == 'true'
         uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
         with:
           subject-path: dist/smart-autosorter-models.zip
@@ -295,7 +410,7 @@ jobs:
       - name: Upload Release Artifacts
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
-          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.event.release.tag_name }}
+          tag_name: ${{ needs.validate-release.outputs.release_tag }}
           files: |
             dist/${{ matrix.artifact_name }}
             dist/${{ matrix.artifact_name }}.sha256
@@ -309,7 +424,7 @@ jobs:
         if: matrix.os_name == 'Linux'
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
-          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.event.release.tag_name }}
+          tag_name: ${{ needs.validate-release.outputs.release_tag }}
           files: |
             dist/smart-autosorter-models.zip
             dist/smart-autosorter-models.zip.sha256
