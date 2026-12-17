@@ -3382,6 +3382,221 @@ def test_audit_live_ruleset_triage_fallbacks_and_preflight_helper(
     assert report_410.is_file()
 
 
+def test_audit_live_rulesets_error_classification_and_recovery_workflows(
+    tmp_path: Path,
+) -> None:
+    """Verify HTTP 401/403 classification, missing/drift diagnostics, drift-issue auto-closure, and sync recovery summary."""
+    import copy
+    import json
+    from typing import Any
+    from unittest.mock import MagicMock
+
+    import requests
+
+    from scripts.validate_ruleset import audit_live_rulesets
+
+    # 1. HTTP 401 -> permission_error diagnostic
+    session_401 = MagicMock()
+    resp_401 = MagicMock(status_code=401)
+    err_401 = requests.HTTPError("401 Client Error: Unauthorized", response=resp_401)
+    resp_401.raise_for_status.side_effect = err_401
+    session_401.get.return_value = resp_401
+
+    errs_401 = audit_live_rulesets("fderuiter/sortify", "bad-tok", session=session_401)
+    assert len(errs_401) == 1
+    assert "[permission_error]" in errs_401[0]
+    assert "HTTP 401" in errs_401[0]
+
+    # 2. HTTP 403 -> permission_error (permission or plan) diagnostic
+    session_403 = MagicMock()
+    resp_403 = MagicMock(status_code=403)
+    err_403 = requests.HTTPError("403 Client Error: Forbidden", response=resp_403)
+    resp_403.raise_for_status.side_effect = err_403
+    session_403.get.return_value = resp_403
+
+    errs_403 = audit_live_rulesets("fderuiter/sortify", "tok", session=session_403)
+    assert len(errs_403) == 1
+    assert "[permission_error]" in errs_403[0]
+    assert "HTTP 403" in errs_403[0]
+    assert "plan" in errs_403[0].lower()
+
+    # 3. Other HTTP error (e.g. 500) -> api_error diagnostic (distinct from permission_error)
+    session_500 = MagicMock()
+    resp_500 = MagicMock(status_code=500)
+    err_500 = requests.HTTPError("500 Server Error", response=resp_500)
+    resp_500.raise_for_status.side_effect = err_500
+    session_500.get.return_value = resp_500
+
+    errs_500 = audit_live_rulesets("fderuiter/sortify", "tok", session=session_500)
+    assert len(errs_500) == 1
+    assert "[api_error]" in errs_500[0]
+    assert "[permission_error]" not in errs_500[0]
+
+    # 4. Empty ruleset list -> missing_ruleset diagnostic
+    session_empty = MagicMock()
+    resp_empty = MagicMock()
+    resp_empty.json.return_value = []
+    session_empty.get.return_value = resp_empty
+
+    errs_empty = audit_live_rulesets("fderuiter/sortify", "tok", session=session_empty)
+    assert len(errs_empty) == 1
+    assert "[missing_ruleset]" in errs_empty[0]
+    assert "no branch rulesets returned by GitHub API" in errs_empty[0]
+
+    # 5. Mismatched live ruleset payload -> ruleset_drift diagnostic
+    canonical = json.loads(
+        Path(".github/rulesets/main.json").read_text(encoding="utf-8")
+    )
+    drifted = copy.deepcopy(canonical)
+    drifted["enforcement"] = "disabled"
+    session_drift = MagicMock()
+    list_resp = MagicMock()
+    list_resp.json.return_value = [
+        {"id": 77, "name": "Protect Main Branch", "target": "branch"}
+    ]
+    detail_resp = MagicMock()
+    detail_resp.json.return_value = {**drifted, "id": 77}
+    session_drift.get.side_effect = [list_resp, detail_resp]
+
+    errs_drift = audit_live_rulesets("fderuiter/sortify", "tok", session=session_drift)
+    assert errs_drift
+    assert all("[ruleset_drift]" in e for e in errs_drift)
+    assert any("enforcement" in e for e in errs_drift)
+
+    # 6. Workflow contract: sync-main-ruleset emits structured recovery guidance to GITHUB_STEP_SUMMARY on failure
+    workflow = yaml.safe_load(
+        Path(".github/workflows/maintenance.yml").read_text(encoding="utf-8")
+    )
+    sync_steps = workflow["jobs"]["sync-main-ruleset"]["steps"]
+    recovery_summary_step = next(
+        s for s in sync_steps if s.get("name") == "Publish Sync Recovery Guidance"
+    )
+    assert recovery_summary_step.get("if") == "failure()"
+    recovery_run = recovery_summary_step.get("run", "")
+    assert "GITHUB_STEP_SUMMARY" in recovery_run
+    assert "scripts/validate_ruleset.py --preflight" in recovery_run
+    assert "RULESET_SYNC_APP_ID" in recovery_run
+    assert "RULESET_SYNC_APP_PRIVATE_KEY" in recovery_run
+    assert "missing_app_secrets" in recovery_run
+
+    # 7. Workflow contract + Node execution: audit-live-ruleset auto-closes drift issue #1545 on success
+    audit_steps = workflow["jobs"]["audit-live-ruleset"]["steps"]
+    close_step = next(
+        s for s in audit_steps if s.get("name") == "Close Resolved Drift Triage Issue"
+    )
+    assert close_step.get("if") == "steps.live-audit.outcome == 'success'"
+    assert "actions/github-script@" in close_step.get("uses", "")
+    close_script = close_step["with"]["script"]
+    assert "${{" not in close_script
+
+    node = shutil.which("node")
+    if node is None:
+        return
+
+    def _run_close_script(
+        work_dir: Path,
+        *,
+        has_issues: bool = True,
+        issues_410: bool = False,
+        initial_issues: list[dict[str, Any]] | None = None,
+        workflow_ref: str = "refs/heads/main",
+    ) -> list[dict[str, Any]]:
+        work_dir.mkdir(parents=True, exist_ok=True)
+        harness = (
+            f"const state = {{ issues: {json.dumps(initial_issues or [])}, actions: [] }};\n"
+            "const core = {\n"
+            "  info: () => {},\n"
+            "  warning: (m) => { state.actions.push({op: 'warning', m}); },\n"
+            "  error: (m) => { state.actions.push({op: 'error', m}); },\n"
+            "  setFailed: (m) => { state.actions.push({op: 'fail', m}); },\n"
+            "};\n"
+            "const context = { serverUrl: 'https://github.com', repo: { owner: 'fderuiter', repo: 'sortify' }, runId: 888 };\n"
+            f"const hasIssues = {json.dumps(has_issues)};\n"
+            f"const issues410 = {json.dumps(issues_410)};\n"
+            "const err410 = () => { const e = new Error('Issues are disabled for this repo'); e.status = 410; return e; };\n"
+            "const github = {\n"
+            "  paginate: async () => { if (issues410) throw err410(); return state.issues; },\n"
+            "  rest: {\n"
+            "    repos: { get: async () => ({ data: { has_issues: hasIssues } }) },\n"
+            "    issues: {\n"
+            "      listForRepo: async () => { if (issues410) throw err410(); return { data: state.issues }; },\n"
+            "      createComment: async (p) => { if (issues410) throw err410(); state.actions.push({op: 'comment', ...p}); return { data: p }; },\n"
+            "      update: async (p) => { if (issues410) throw err410(); state.actions.push({op: 'update', ...p}); return { data: p }; },\n"
+            "    },\n"
+            "  },\n"
+            "};\n"
+            "(async () => {\n"
+            "  await (async () => {\n"
+            f"{close_script}\n"
+            "  })();\n"
+            "  console.log(JSON.stringify(state.actions));\n"
+            "})().catch((e) => { console.error(e); process.exit(1); });\n"
+        )
+        proc = subprocess.run(
+            [node, "-e", harness],
+            cwd=work_dir,
+            env={
+                **os.environ,
+                "WORKFLOW_REF": workflow_ref,
+                "WORKFLOW_SHA": "abcdef123456",
+                "WORKFLOW_EVENT": "schedule",
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        return json.loads(proc.stdout)
+
+    open_drift_issue = [
+        {
+            "number": 1545,
+            "title": "[Governance] Main branch ruleset drift detected",
+            "body": "<!-- ruleset-drift-triage -->\n## Main Branch Ruleset Drift Detected",
+        }
+    ]
+
+    # 7a. Passing audit on main posts confirmation comment and closes issue #1545
+    actions_close = _run_close_script(
+        tmp_path / "close_ok", initial_issues=open_drift_issue
+    )
+    assert [a["op"] for a in actions_close] == ["comment", "update"]
+    assert actions_close[0]["issue_number"] == 1545
+    assert "scripts/validate_ruleset.py --live" in actions_close[0]["body"]
+    assert "actions/runs/888" in actions_close[0]["body"]
+    assert actions_close[1]["issue_number"] == 1545
+    assert actions_close[1]["state"] == "closed"
+    assert actions_close[1]["state_reason"] == "completed"
+
+    # 7b. Passing audit outside main skips auto-close
+    actions_non_main = _run_close_script(
+        tmp_path / "close_non_main",
+        initial_issues=open_drift_issue,
+        workflow_ref="refs/heads/feature/test",
+    )
+    assert actions_non_main == []
+
+    # 7c. Disabled issues (has_issues: false or HTTP 410) skips cleanly without crashing
+    actions_disabled = _run_close_script(
+        tmp_path / "close_disabled",
+        has_issues=False,
+        initial_issues=open_drift_issue,
+    )
+    assert actions_disabled == []
+
+    actions_410_close = _run_close_script(
+        tmp_path / "close_410",
+        has_issues=True,
+        issues_410=True,
+        initial_issues=open_drift_issue,
+    )
+    assert [a["op"] for a in actions_410_close] == ["warning"]
+
+    # 7d. No open drift issue is a clean no-op
+    actions_noop = _run_close_script(tmp_path / "close_noop", initial_issues=[])
+    assert actions_noop == []
+
+
 def test_pytest_logreport_emits_github_error_under_cp1252_stdout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
