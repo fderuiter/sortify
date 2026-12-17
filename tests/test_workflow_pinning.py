@@ -286,6 +286,7 @@ def test_classify_pr_workflow_filters_main_scopes_permissions_and_checks_out_mai
     assert "pull_request_target" not in triggers
     pr_trigger = triggers.get("pull_request") or {}
     assert pr_trigger.get("branches") == ["main"]
+    assert "closed" in (pr_trigger.get("types") or [])
     pr_review = triggers.get("pull_request_review") or {}
     assert pr_review.get("types") == ["submitted", "dismissed"]
     assert workflow.get("permissions") == {}
@@ -294,6 +295,8 @@ def test_classify_pr_workflow_filters_main_scopes_permissions_and_checks_out_mai
     assert "classify" in jobs
     classify_job = jobs["classify"]
     job_if = str(classify_job.get("if") or "")
+    assert "github.event.action != 'closed'" in job_if
+    assert job_if.count("github.event.pull_request.state == 'open'") >= 2
     assert "github.event.pull_request.base.ref == 'main'" in job_if
     assert (
         "github.event.pull_request.head.repo.full_name == github.repository" in job_if
@@ -318,6 +321,19 @@ def test_classify_pr_workflow_filters_main_scopes_permissions_and_checks_out_mai
     assert checkout_with.get("ref") == "refs/heads/main"
     assert checkout_with.get("persist-credentials") is False
     assert "pull_request.head" not in str(checkout_with)
+
+    extract_step = next(
+        (s for s in steps if s.get("name") == "Extract PR Metadata"), None
+    )
+    assert extract_step is not None
+    assert extract_step.get("id") == "extract-pr-metadata"
+    for gated_name in ("Run Classifier Script", "Sync PR Labels & Post Status Check"):
+        gated_step = next((s for s in steps if s.get("name") == gated_name), None)
+        assert gated_step is not None
+        assert (
+            gated_step.get("if")
+            == "steps.extract-pr-metadata.outputs.pr_open == 'true'"
+        )
 
 
 @pytest.mark.parametrize(
@@ -412,7 +428,9 @@ def test_auto_merge_controller_isolates_readonly_check_queue_from_write_merge_jo
     check_if = str(check_job.get("if") or "")
     assert "github.event.workflow_run.conclusion == 'success'" in check_if
     assert "github.event.workflow_run.event == 'pull_request'" in check_if
+    assert "github.event.workflow_run.pull_requests[0] != null" in check_if
     assert "github.event.workflow_run.event == 'merge_group'" in check_if
+    assert "github.event.pull_request.state == 'open'" in check_if
     assert "github.event.workflow_run.event == 'push'" not in check_if
     assert check_job.get("outputs") == {
         "has_eligible": "${{ steps.check-queue.outputs.has_eligible }}"
