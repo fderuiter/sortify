@@ -148,11 +148,12 @@ def test_dependabot_config_excludes_offline_bundle_and_isolates_zero_major_group
 
 
 def test_ci_workflow_triggers_and_changes_path_filter_job():
-    """Verify ci.yml drops push: [main] and defines a fast stdlib-only changes path-filter job."""
+    """Verify ci.yml triggers on push to main and defines a fast stdlib-only changes path-filter job."""
     workflow = _load_ci_workflow()
     triggers = workflow.get("on") or workflow.get(True) or {}
-    assert "push" not in triggers, (
-        "ci.yml must not trigger on push to main (PR + merge_group + workflow_dispatch only)"
+    push_trigger = triggers.get("push") or {}
+    assert push_trigger.get("branches") == ["main"], (
+        "ci.yml must trigger on push to main (push + PR + merge_group + workflow_dispatch)"
     )
     pr_trigger = triggers.get("pull_request") or {}
     assert pr_trigger.get("types") == ["opened", "synchronize", "reopened", "closed"]
@@ -3371,11 +3372,22 @@ def test_ruleset_sync_workflow_permissions_triggers_and_action_pinning():
     assert "GITHUB_STEP_SUMMARY" in audit_dump
     assert "ruleset-drift-triage-report" in audit_dump
 
-    # 2. sync-main-ruleset: main-only guard, contents: read, App secrets + --apply --require-app-token
+    # 2. sync-main-ruleset: main-only guard, scoped push trigger, contents: read, App secrets + --apply --require-app-token
+    assert "detect-sync-targets" in jobs
+    detect_job = jobs["detect-sync-targets"]
+    assert detect_job.get("permissions") == {"contents": "read"}
+    assert detect_job.get("outputs") == {
+        "ruleset_changed": "${{ steps.detect.outputs.ruleset_changed }}",
+        "metadata_changed": "${{ steps.detect.outputs.metadata_changed }}",
+    }
+
     sync_job = jobs["sync-main-ruleset"]
+    assert sync_job.get("needs") == ["detect-sync-targets"]
     assert sync_job.get("permissions") == {"contents": "read"}
     sync_if = str(sync_job.get("if") or "")
+    assert "!cancelled()" in sync_if
     assert "refs/heads/main" in sync_if
+    assert "needs.detect-sync-targets.outputs.ruleset_changed == 'true'" in sync_if
     assert "inputs.apply_ruleset == true" in sync_if
     sync_dump = yaml.safe_dump(sync_job)
     assert "RULESET_SYNC_APP_ID" in sync_dump
@@ -3392,6 +3404,7 @@ def test_ruleset_sync_workflow_permissions_triggers_and_action_pinning():
                 ci_action_pins[action_name] = ref
 
     for job_name in (
+        "detect-sync-targets",
         "audit-live-ruleset",
         "sync-main-ruleset",
         "report-nightly-failures",
@@ -3481,9 +3494,12 @@ def test_audit_live_ruleset_triage_fallbacks_and_preflight_helper(
     assert "Repository Governance Preflight" in cli_out.out
     assert "RULESET_SYNC_APP_ID" in cli_out.out
 
-    # 4. Runbook documents one-time admin prerequisites and fallback behavior
+    # 4. Runbook documents push CI trigger, CLI RULESET_ADMIN_TOKEN flow, one-time admin prerequisites, and fallback behavior
     branch_doc = Path("docs/branch_protection.md").read_text(encoding="utf-8")
     for required_token in (
+        "triggered on `push` to `main`",
+        "RULESET_ADMIN_TOKEN",
+        'scripts/validate_ruleset.py --apply --token "$RULESET_ADMIN_TOKEN"',
         "RULESET_SYNC_APP_ID",
         "RULESET_SYNC_APP_PRIVATE_KEY",
         "task=ruleset-sync",
@@ -4785,11 +4801,14 @@ def test_repo_metadata_workflow_contracts_pinning_and_triage_fallbacks(
     assert "GITHUB_STEP_SUMMARY" in audit_dump
     assert "metadata-drift-triage-report" in audit_dump
 
-    # 2. metadata-sync: main-only guard, contents: read, App secrets + --apply --require-app-token
+    # 2. metadata-sync: main-only guard, scoped push trigger, contents: read, App secrets + --apply --require-app-token
     sync_job = jobs["metadata-sync"]
+    assert sync_job.get("needs") == ["detect-sync-targets"]
     assert sync_job.get("permissions") == {"contents": "read"}
     sync_if = str(sync_job.get("if") or "")
+    assert "!cancelled()" in sync_if
     assert "refs/heads/main" in sync_if
+    assert "needs.detect-sync-targets.outputs.metadata_changed == 'true'" in sync_if
     assert "inputs.task == 'metadata-sync'" in sync_if
     sync_dump = yaml.safe_dump(sync_job)
     assert "METADATA_SYNC_APP_ID" in sync_dump
@@ -5092,3 +5111,109 @@ def test_closed_pr_cancellation_is_handled_inline_in_target_workflows(
             f"{target_workflow_name}:{job_name} expected if={expected_if!r}, "
             f"got {jobs[job_name].get('if')!r}"
         )
+
+
+def test_maintenance_detect_sync_targets_scopes_push_by_manifest(
+    tmp_path: Path,
+) -> None:
+    """Verify maintenance.yml detect-sync-targets scopes push syncs per changed governance manifest."""
+    import os
+
+    workflow = yaml.safe_load(
+        Path(".github/workflows/maintenance.yml").read_text(encoding="utf-8")
+    )
+    detect_job = workflow["jobs"]["detect-sync-targets"]
+    detect_step = next(s for s in detect_job["steps"] if s.get("id") == "detect")
+    assert detect_step.get("shell") == "python"
+    script_code = detect_step["run"]
+
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+
+    def _git(*args: str) -> str:
+        res = subprocess.run(
+            ["git", *args],
+            cwd=repo_dir,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return res.stdout.strip()
+
+    _git("init", "-b", "main")
+    _git("config", "user.email", "test@example.com")
+    _git("config", "user.name", "Test")
+
+    (repo_dir / ".github" / "rulesets").mkdir(parents=True)
+    (repo_dir / ".github" / "rulesets" / "main.json").write_text("{}", encoding="utf-8")
+    (repo_dir / ".github" / "repository-metadata.json").write_text(
+        "{}", encoding="utf-8"
+    )
+    (repo_dir / "README.md").write_text("init\n", encoding="utf-8")
+    _git("add", ".")
+    _git("commit", "-m", "initial")
+    sha0 = _git("rev-parse", "HEAD")
+
+    # 1. Commit touching only .github/rulesets/main.json
+    (repo_dir / ".github" / "rulesets" / "main.json").write_text(
+        '{"name": "Protect Main Branch"}\n', encoding="utf-8"
+    )
+    _git("add", ".github/rulesets/main.json")
+    _git("commit", "-m", "update ruleset")
+    sha_ruleset = _git("rev-parse", "HEAD")
+
+    # 2. Commit touching only .github/repository-metadata.json
+    (repo_dir / ".github" / "repository-metadata.json").write_text(
+        '{"description": "Sortify"}\n', encoding="utf-8"
+    )
+    _git("add", ".github/repository-metadata.json")
+    _git("commit", "-m", "update metadata")
+    sha_metadata = _git("rev-parse", "HEAD")
+
+    # 3. Commit touching neither manifest
+    (repo_dir / "README.md").write_text("updated\n", encoding="utf-8")
+    _git("add", "README.md")
+    _git("commit", "-m", "update readme")
+    sha_readme = _git("rev-parse", "HEAD")
+
+    def _run_detect(before: str, after: str) -> dict[str, str]:
+        out_file = tmp_path / f"out_{before[:6]}_{after[:6]}.txt"
+        env = {
+            **os.environ,
+            "BEFORE_SHA": before,
+            "AFTER_SHA": after,
+            "GITHUB_OUTPUT": str(out_file),
+        }
+        subprocess.run(
+            [sys.executable, "-c", script_code],
+            cwd=repo_dir,
+            env=env,
+            check=True,
+        )
+        return dict(
+            line.split("=", 1)
+            for line in out_file.read_text(encoding="utf-8").splitlines()
+            if "=" in line
+        )
+
+    assert _run_detect(sha0, sha_ruleset) == {
+        "ruleset_changed": "true",
+        "metadata_changed": "false",
+    }
+    assert _run_detect(sha_ruleset, sha_metadata) == {
+        "ruleset_changed": "false",
+        "metadata_changed": "true",
+    }
+    assert _run_detect(sha0, sha_metadata) == {
+        "ruleset_changed": "true",
+        "metadata_changed": "true",
+    }
+    assert _run_detect(sha_metadata, sha_readme) == {
+        "ruleset_changed": "false",
+        "metadata_changed": "false",
+    }
+    # Zero-SHA fallback inspects AFTER_SHA via git diff-tree
+    assert _run_detect("0" * 40, sha_ruleset) == {
+        "ruleset_changed": "true",
+        "metadata_changed": "false",
+    }
