@@ -152,7 +152,7 @@ def test_cookbook_downloads_cleanup_and_undo_offline(tmp_path: Path) -> None:
 
     # 5. Execute verified sort
     code, stdout, stderr = invoke_cli(
-        ["sort", str(downloads_dir), "--decline-ai-consent", "--no-color"],
+        ["sort", str(downloads_dir), "--yes", "--decline-ai-consent", "--no-color"],
         cwd=tmp_path,
         app_dir=app_dir,
         keys_dir=keys_dir,

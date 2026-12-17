@@ -19,7 +19,9 @@ def test_undo_default_to_latest(tmp_path, monkeypatch):
     create_sample_corpus(src_dir)
 
     # Execute sort
-    code_sort, stdout_sort, stderr_sort = run_cli(["sort", str(src_dir), "--json"])
+    code_sort, stdout_sort, stderr_sort = run_cli(
+        ["sort", str(src_dir), "--yes", "--json"]
+    )
     assert code_sort == 0, f"Sort failed: {stderr_sort}"
 
     # Execute bare undo with no action flags (must exit with code 2 and hint)
@@ -41,7 +43,9 @@ def test_undo_latest_explicit_flag(tmp_path, monkeypatch):
     create_sample_corpus(src_dir)
 
     # Execute sort
-    code_sort, stdout_sort, stderr_sort = run_cli(["sort", str(src_dir), "--json"])
+    code_sort, stdout_sort, stderr_sort = run_cli(
+        ["sort", str(src_dir), "--yes", "--json"]
+    )
     assert code_sort == 0, f"Sort failed: {stderr_sort}"
 
     # Execute undo --latest --yes --json
@@ -123,7 +127,7 @@ def test_undo_latest_twice_reaches_the_previous_sort(tmp_path, monkeypatch):
     for name in ("first", "second"):
         workspace = tmp_path / name
         create_sample_corpus(workspace)
-        code, _out, err = run_cli(["sort", str(workspace), "--json"])
+        code, _out, err = run_cli(["sort", str(workspace), "--yes", "--json"])
         assert code == 0, f"Sort of {name} failed: {err}"
 
     for _ in range(2):
@@ -153,7 +157,9 @@ def test_undo_list_prints_move_and_file_counts_and_guards_non_undoable_sessions(
 
     workspace = tmp_path / "workspace"
     create_sample_corpus(workspace)
-    code_sort, _out_sort, err_sort = run_cli(["sort", str(workspace), "--json"])
+    code_sort, _out_sort, err_sort = run_cli(
+        ["sort", str(workspace), "--yes", "--json"]
+    )
     assert code_sort == 0, f"Sort failed: {err_sort}"
 
     store = open_store(app_dir, legacy_session_root=tmp_path / "none")

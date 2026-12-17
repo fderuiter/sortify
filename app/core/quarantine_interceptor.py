@@ -2630,6 +2630,83 @@ class QuarantineInterceptorService:
             self._sync_move_ledger_for_quarantine_actions(pending_ledger_actions)
         return results
 
+    def preview_dismiss_quarantine_batch(
+        self,
+        job_ids: list[str],
+        *,
+        disposition: str = "restore",
+    ) -> list[dict[str, Any]]:
+        """Preview dismissing a batch of quarantine records without mutating files or DB.
+
+        Reuses live record-existence, terminal-state (``DISMISSED`` / ``RELEASED``),
+        and protected-destination validation so dry-run results match live checks.
+        """
+        normalized_disposition = str(disposition or "restore").strip().lower()
+        if normalized_disposition not in ("restore", "trash"):
+            raise ValueError(
+                f"Invalid dismiss disposition: '{disposition}'. Expected 'restore' or 'trash'."
+            )
+
+        unique_ids = list(dict.fromkeys(job_ids))
+        prefetched_records = self._prefetch_quarantine_records(unique_ids)
+        settings_cache: dict[str, Any] = {}
+        scan_filter_cache: dict[str, Any] = {}
+        results: list[dict[str, Any]] = []
+
+        for job_id in unique_ids:
+            prepared, early_result = self._prepare_batch_record(
+                job_id,
+                prefetched_records=prefetched_records,
+                target_status="DISMISSED",
+                already_details=f"Quarantine job '{job_id}' is already dismissed",
+                conflicting_status="RELEASED",
+                conflict_error=f"Cannot dismiss already released quarantine job '{job_id}'",
+                fallback_filename="restored_file",
+            )
+            if early_result is not None or prepared is None:
+                entry = dict(
+                    early_result
+                    or {
+                        "job_id": job_id,
+                        "status": "FAILED",
+                        "error": f"Quarantine record not found for job ID '{job_id}'",
+                    }
+                )
+                entry["disposition"] = normalized_disposition
+                results.append(entry)
+                continue
+
+            record, effective_base, orig_rel, _staged_path = prepared
+            if normalized_disposition == "restore":
+                _target_parent, candidate_dest = self._resolve_release_candidate_path(
+                    effective_base, orig_rel, None
+                )
+                protected_err = self._check_protected_destination(
+                    job_id=job_id,
+                    candidate_dest=candidate_dest,
+                    effective_base=effective_base,
+                    action_name="Restore",
+                    scan_filter_cache=scan_filter_cache,
+                    settings_cache=settings_cache,
+                )
+                if protected_err is not None:
+                    entry = dict(protected_err)
+                    entry["disposition"] = normalized_disposition
+                    results.append(entry)
+                    continue
+
+            results.append(
+                {
+                    "job_id": job_id,
+                    "status": str(record.get("status") or "QUARANTINED"),
+                    "disposition": normalized_disposition,
+                    "original_filepath": record.get("original_filepath"),
+                    "staged_filepath": record.get("staged_filepath"),
+                }
+            )
+
+        return results
+
     def dismiss_quarantine_batch(
         self,
         job_ids: list[str],
