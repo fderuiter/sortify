@@ -497,6 +497,11 @@ def test_daemon_process_dropped_items_and_reload_settings(tmp_path, monkeypatch)
     daemon = ContinuousWatchdogDaemon(settings, str(watched))
 
     try:
+        prior_timer = getattr(settings, "_save_timer", None)
+        settings.flush()
+        if prior_timer is not None and prior_timer.is_alive():
+            prior_timer.join(timeout=2.0)
+
         mock_timer = mock.MagicMock()
         object.__setattr__(settings, "_save_timer", mock_timer)
         with (
