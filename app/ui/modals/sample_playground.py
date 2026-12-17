@@ -91,6 +91,11 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
         height: auto;
         margin-bottom: 1;
     }
+    .clustering-note {
+        color: $text-muted;
+        height: auto;
+        margin-bottom: 1;
+    }
     .error-banner {
         color: $error;
         text-style: bold;
@@ -137,7 +142,7 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
             margin-top: 0;
             margin-bottom: 0;
         }
-        &.compact .stage-note, &.compact .error-banner {
+        &.compact .stage-note, &.compact .clustering-note, &.compact .error-banner {
             margin-bottom: 0;
         }
         &.narrow .button-row Button {
@@ -353,6 +358,12 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
                             force=True,
                         )
                         yield matrix
+                        yield Static(
+                            "Auto-Clustered items receive TF-IDF or AI cluster folders on scan.",
+                            id="playground-clustering-note",
+                            classes="clustering-note",
+                            markup=False,
+                        )
 
             btn_close = Button(
                 "Close Playground",
