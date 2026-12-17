@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.cli.batch_outcome import resolve_batch_outcome
 from app.cli.confirmation import add_confirmation_args, require_confirmation
+from app.cli.dry_run import build_dry_run_payload
 from app.cli.error_emitter import emit_cli_error
 from app.cli.settings_args import build_global_subparser_parent
 
@@ -545,56 +546,52 @@ def handle_ledger_command(args: argparse.Namespace, settings: AppSettings) -> bo
         elif ledger_cmd == "purge":
             assert ledger is not None
             session_id = getattr(args, "session_id", None)
-            completed_only = getattr(args, "completed", False)
-            failed_only = getattr(args, "failed", False)
-            aborted_only = getattr(args, "aborted", False)
+            completed_only = bool(getattr(args, "completed", False))
+            failed_only = bool(getattr(args, "failed", False))
+            aborted_only = bool(getattr(args, "aborted", False))
             force = bool(getattr(args, "force", False))
             assume_yes = bool(getattr(args, "yes", False))
             dry_run = bool(getattr(args, "dry_run", False))
 
+            selected_filters: list[str] = []
+            if completed_only:
+                selected_filters.append("completed")
             if failed_only:
+                selected_filters.append("failed")
+            if aborted_only:
+                selected_filters.append("aborted")
+
+            if selected_filters:
+                filter_label = " and ".join(selected_filters)
                 scope_desc = (
-                    f"failed ledger records for session '{session_id}'"
+                    f"{filter_label} ledger records for session '{session_id}'"
                     if session_id
-                    else "all failed ledger records"
+                    else f"all {filter_label} ledger records"
                 )
-                matching_count = ledger.count_purge_failed(session_id=session_id)
-            elif aborted_only:
-                scope_desc = (
-                    f"aborted ledger records for session '{session_id}'"
-                    if session_id
-                    else "all aborted ledger records"
-                )
-                matching_count = ledger.count_purge_failed(
-                    session_id=session_id, status_filter="ABORTED"
-                )
-            elif completed_only:
-                scope_desc = (
-                    f"completed ledger records for session '{session_id}'"
-                    if session_id
-                    else "all completed ledger records"
-                )
-                matching_count = ledger.count_purge_completed(session_id=session_id)
             elif session_id:
                 scope_desc = f"all ledger records for session '{session_id}'"
-                matching_count = ledger.count_purge_session(session_id)
             else:
                 scope_desc = "all completed and failed ledger records"
-                matching_count = ledger.count_purge_all()
+
+            matching_count = ledger.count_purge_by_filters(
+                session_id=session_id,
+                include_completed=completed_only,
+                include_failed=failed_only,
+                include_aborted=aborted_only,
+            )
 
             if dry_run:
-                res = {
-                    "status": "success",
-                    "dry_run": True,
-                    "message": (
+                res = build_dry_run_payload(
+                    message=(
                         f"Dry-run: would purge {matching_count} record(s) ({scope_desc})."
                     ),
-                    "matching_count": matching_count,
-                    "session_id": session_id,
-                    "completed_only": completed_only,
-                    "failed_only": failed_only,
-                    "aborted_only": aborted_only,
-                }
+                    matching_count=matching_count,
+                    session_id=session_id,
+                    selected_filters=selected_filters,
+                    completed_only=completed_only,
+                    failed_only=failed_only,
+                    aborted_only=aborted_only,
+                )
                 if is_json:
                     sys.stdout.write(json.dumps(res, indent=2) + "\n")
                     sys.stdout.flush()
@@ -624,30 +621,26 @@ def handle_ledger_command(args: argparse.Namespace, settings: AppSettings) -> bo
                 extra={
                     "matching_count": matching_count,
                     "session_id": session_id,
+                    "selected_filters": selected_filters,
                     "completed_only": completed_only,
                     "failed_only": failed_only,
                     "aborted_only": aborted_only,
                 },
             )
 
-            if failed_only:
-                purged_count = ledger.purge_failed(session_id=session_id)
-            elif aborted_only:
-                purged_count = ledger.purge_failed(
-                    session_id=session_id, status_filter="ABORTED"
-                )
-            elif completed_only:
-                purged_count = ledger.purge_completed(session_id=session_id)
-            elif session_id:
-                purged_count = ledger.purge_session(session_id)
-            else:
-                purged_count = ledger.purge_completed() + ledger.purge_failed()
+            purged_count = ledger.purge_by_filters(
+                session_id=session_id,
+                include_completed=completed_only,
+                include_failed=failed_only,
+                include_aborted=aborted_only,
+            )
 
             res = {
                 "status": "success",
                 "message": "Transaction ledger records purged successfully.",
                 "purged_count": purged_count,
                 "session_id": session_id,
+                "selected_filters": selected_filters,
                 "completed_only": completed_only,
                 "failed_only": failed_only,
                 "aborted_only": aborted_only,

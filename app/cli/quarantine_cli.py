@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.cli.batch_outcome import resolve_batch_outcome
 from app.cli.confirmation import add_confirmation_args, require_confirmation
+from app.cli.dry_run import build_dry_run_payload
 from app.cli.error_emitter import emit_cli_error
 from app.cli.settings_args import build_global_subparser_parent
 
@@ -563,9 +564,89 @@ def handle_quarantine_command(args: argparse.Namespace, settings: AppSettings) -
 
             disposition = "trash" if use_trash else "restore"
 
-            preview_items: list[dict[str, Any]] = []
+            if dry_run:
+                if settings is not None:
+                    active_settings = settings
+                else:
+                    from app.config import AppSettings
+
+                    active_settings = AppSettings()
+                service = _resolve_quarantine_service_cls()(
+                    db=db,
+                    runtime_settings=active_settings,
+                )
+                try:
+                    preview_items = service.preview_dismiss_quarantine_batch(
+                        job_ids, disposition=disposition
+                    )
+                except Exception as e:
+                    logger.debug(
+                        "Quarantine batch dismiss preview failed", exc_info=True
+                    )
+                    emit_cli_error(
+                        f"Error previewing quarantine dismiss batch: {e}",
+                        json_mode=is_json,
+                        exit_code=1,
+                    )
+
+                failed_count = sum(
+                    1 for item in preview_items if item.get("status") == "FAILED"
+                )
+                succeeded_count = max(0, len(preview_items) - failed_count)
+                batch_outcome = resolve_batch_outcome(
+                    succeeded_count=succeeded_count,
+                    failed_count=failed_count,
+                )
+
+                res: dict[str, Any] = build_dry_run_payload(
+                    succeeded_count=succeeded_count,
+                    failed_count=failed_count,
+                    count=len(preview_items),
+                    disposition=disposition,
+                    results=preview_items,
+                )
+                if len(preview_items) == 1:
+                    res["job_id"] = preview_items[0].get("job_id")
+                    res["status_code"] = preview_items[0].get("status")
+                    if "error" in preview_items[0]:
+                        res["error"] = preview_items[0].get("error")
+
+                if is_json:
+                    sys.stdout.write(
+                        json.dumps(res, indent=2, default=json_default) + "\n"
+                    )
+                    sys.stdout.flush()
+                else:
+                    if not quiet:
+                        action_label = (
+                            "move to OS Trash and mark DISMISSED"
+                            if disposition == "trash"
+                            else "restore to original source and mark DISMISSED"
+                        )
+                        print(
+                            f"Dry-run: would {action_label} for {succeeded_count}/{len(preview_items)} quarantine item(s):",
+                            file=sys.stderr,
+                        )
+                    for item in preview_items:
+                        st = item.get("status", "UNKNOWN")
+                        jid = item.get("job_id", "")
+                        if st == "FAILED":
+                            print(
+                                f"  [{st}] {jid}: {item.get('error') or item.get('details')}",
+                                file=sys.stderr,
+                            )
+                        else:
+                            path_hint = (
+                                item.get("staged_filepath")
+                                or item.get("original_filepath")
+                                or ""
+                            )
+                            suffix = f" ({path_hint})" if path_hint else ""
+                            print(f"  [{st}] {jid}{suffix}", file=sys.stderr)
+                sys.exit(batch_outcome.exit_code)
+
             preview_lines: list[str] = []
-            if dry_run or disposition == "trash":
+            if disposition == "trash":
                 from app.core.db import Database
 
                 prefetched_records: dict[str, dict[str, Any]] | None = None
@@ -586,62 +667,16 @@ def handle_quarantine_command(args: argparse.Namespace, settings: AppSettings) -
                             else None
                         )
                     if isinstance(rec, dict):
-                        item_preview = {
-                            "job_id": jid,
-                            "status": rec.get("status", "UNKNOWN"),
-                            "disposition": disposition,
-                            "original_filepath": rec.get("original_filepath"),
-                            "staged_filepath": rec.get("staged_filepath"),
-                        }
+                        st_label = rec.get("status", "UNKNOWN")
                         path_hint = (
                             rec.get("staged_filepath")
                             or rec.get("original_filepath")
                             or ""
                         )
                         suffix = f" ({path_hint})" if path_hint else ""
-                        preview_lines.append(
-                            f"  [{item_preview['status']}] {jid}{suffix}"
-                        )
+                        preview_lines.append(f"  [{st_label}] {jid}{suffix}")
                     else:
-                        item_preview = {
-                            "job_id": jid,
-                            "status": "UNKNOWN",
-                            "disposition": disposition,
-                        }
                         preview_lines.append(f"  {jid}")
-                    preview_items.append(item_preview)
-
-            if dry_run:
-                res: dict[str, Any] = {
-                    "status": "success",
-                    "dry_run": True,
-                    "count": len(preview_items),
-                    "disposition": disposition,
-                    "results": preview_items,
-                }
-                if len(preview_items) == 1:
-                    res["job_id"] = preview_items[0]["job_id"]
-                    res["status_code"] = preview_items[0]["status"]
-
-                if is_json:
-                    sys.stdout.write(
-                        json.dumps(res, indent=2, default=json_default) + "\n"
-                    )
-                    sys.stdout.flush()
-                else:
-                    if not quiet:
-                        action_label = (
-                            "move to OS Trash and mark DISMISSED"
-                            if disposition == "trash"
-                            else "restore to original source and mark DISMISSED"
-                        )
-                        print(
-                            f"Dry-run: would {action_label} for {len(preview_items)} quarantine item(s):",
-                            file=sys.stderr,
-                        )
-                    for line in preview_lines:
-                        print(line, file=sys.stderr)
-                sys.exit(0)
 
             if disposition == "trash":
                 require_confirmation(

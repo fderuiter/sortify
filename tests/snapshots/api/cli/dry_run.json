@@ -1,0 +1,32 @@
+{
+  "_metadata": {
+    "checksum": "20f567619f619800b667b57bb61adc6cffd293f90c1f9273f04b444bf9e4ea06"
+  },
+  "classes": [],
+  "cli": [],
+  "functions": [
+    {
+      "async": false,
+      "decorators": [],
+      "name": "build_dry_run_payload",
+      "parameters": [
+        {
+          "annotation": "int | None",
+          "default": "None",
+          "name": "succeeded_count"
+        },
+        {
+          "annotation": "int",
+          "default": "0",
+          "name": "failed_count"
+        },
+        {
+          "annotation": "Any",
+          "default": null,
+          "name": "**fields"
+        }
+      ],
+      "returns": "dict[str, Any]"
+    }
+  ]
+}

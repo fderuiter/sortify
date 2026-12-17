@@ -197,7 +197,7 @@ def test_cli_sort_json_separates_quarantined_from_moved_count(
     with (
         patch("app.core.pipeline.SortPipeline.plan", return_value=fake_plan),
         patch("app.core.pipeline.SortPipeline.execute", return_value=fake_outcome),
-        patch("sys.argv", ["smart-autosorter", "sort", str(ws), "--json"]),
+        patch("sys.argv", ["smart-autosorter", "sort", str(ws), "--yes", "--json"]),
         pytest.raises(SystemExit) as exc,
     ):
         main()
