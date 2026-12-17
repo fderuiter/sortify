@@ -241,41 +241,21 @@ def simulate_corpus_classification(
                     ext_no_dot,
                 ) in pack_ext_pairs
         else:
-            # Fallback semantic heuristics when no deterministic rule matched
-            content_lower = content.lower() if content else ""
-            filename_lower = filename.lower()
-            if (
-                "finance" in filename_lower
-                or "finance" in content_lower
-                or "money" in content_lower
-            ):
-                category = "Financial"
-                target_path = f"Financial/Invoices/{filename}"
-                confidence = 0.75
-                matched_rule = "Semantic (finance)"
-            elif (
-                "tech" in filename_lower
-                or "software" in content_lower
-                or "computer" in content_lower
-            ):
-                category = "Technology"
-                target_path = f"Technology/Notes/{filename}"
-                confidence = 0.75
-                matched_rule = "Semantic (technology)"
-            elif (
-                "health" in filename_lower
-                or "medical" in content_lower
-                or "doctor" in content_lower
-            ):
-                category = "Medical"
-                target_path = f"Medical/Records/{filename}"
-                confidence = 0.75
-                matched_rule = "Semantic (medical)"
+            if not content or not content.strip():
+                category = "Miscellaneous"
+                target_path = f"Miscellaneous/{filename}"
+                confidence = 0.0
+                matched_rule = "Fallback (empty)"
+            else:
+                category = "Auto-Clustered"
+                target_path = f"Auto-Clustered/{filename}"
+                confidence = 0.0
+                matched_rule = "Clustering (on scan)"
 
         is_staged = bool(stage_disabled and from_selected_pack)
         if is_staged:
             rule_state = "staged"
-        elif matched_rule != "None":
+        elif exp.matched and exp.winning_rule is not None:
             rule_state = "active"
         else:
             rule_state = "none"

@@ -148,10 +148,8 @@ class WizardModal(ResponsiveModalScreen[None]):
     }
     .rule-summary {
         width: 100%;
-        height: 1;
+        height: auto;
         color: $text-muted;
-        text-overflow: ellipsis;
-        overflow: hidden;
     }
     Button:focus, Checkbox:focus, Switch:focus, Input:focus, .privacy-card:focus {
         border: heavy $accent;
@@ -242,6 +240,7 @@ class WizardModal(ResponsiveModalScreen[None]):
         self._sample_auto_enabled_by_demo: bool = False
         self._packs_auto_suggested_by_preset: set[str] = set()
         self._updating_preset_packs: bool = False
+        self._stage_disabled_manually_unchecked: bool = False
         self._imported_rules_count: int = 0
         self._last_model_status_token: tuple[Any, ...] | None = None
         self._last_model_status_text: str | None = None
@@ -894,8 +893,18 @@ class WizardModal(ResponsiveModalScreen[None]):
                     if not chk.value:
                         chk.value = True
                         self._packs_auto_suggested_by_preset.add(pack_id)
+            if suggested and not self._stage_disabled_manually_unchecked:
+                with contextlib.suppress(NoMatches):
+                    chk_stage = self.query_one("#chk-wizard-stage-disabled", Checkbox)
+                    if not chk_stage.value:
+                        chk_stage.value = True
         finally:
             self._updating_preset_packs = False
+        if suggested:
+            with contextlib.suppress(NoMatches):
+                self.query_one(
+                    "#wizard-starter-packs-collapsible", Collapsible
+                ).collapsed = False
         self._refresh_rule_summary_label()
         if suggested:
             mode_text = (
@@ -1034,6 +1043,8 @@ class WizardModal(ResponsiveModalScreen[None]):
             return
 
         if chk_id == "chk-wizard-stage-disabled":
+            if not self._updating_preset_packs:
+                self._stage_disabled_manually_unchecked = not value
             self._refresh_rule_summary_label()
             mode = "disabled for review" if value else "enabled immediately"
             self.announce(f"Starter rule staging mode set to {mode}.")

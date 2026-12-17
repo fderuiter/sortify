@@ -125,6 +125,12 @@ def test_sample_playground_modal_ui_and_commit(tmp_path):
             matrix = modal.query_one("#playground-prediction-matrix", DataTable)
             assert matrix.row_count == 11
 
+            # Verify clustering explanation note is displayed
+            clustering_note = modal.query_one("#playground-clustering-note", Static)
+            clustering_text = str(clustering_note.render())
+            assert "Auto-Clustered" in clustering_text
+            assert "TF-IDF" in clustering_text
+
             # Toggle a starter pack checkbox
             chk_med = modal.query_one("#chk-playground-pack-medical_health", Checkbox)
             chk_med.value = not chk_med.value
@@ -321,12 +327,59 @@ def test_simulate_corpus_classification_stage_disabled_flag():
     assert active["demo_finance.txt"]["staged_disabled"] is False
     assert active["demo_finance.txt"]["rule_state"] == "active"
 
-    # Non-pack semantic fallback and unmatched docs are not marked staged
+    # Unmatched non-empty and empty docs are not marked staged or active
     assert staged["demo_tech.txt"]["from_selected_pack"] is False
     assert staged["demo_tech.txt"]["staged_disabled"] is False
-    assert staged["demo_tech.txt"]["rule_state"] == "active"
+    assert staged["demo_tech.txt"]["category"] == "Auto-Clustered"
+    assert staged["demo_tech.txt"]["target_path"] == "Auto-Clustered/demo_tech.txt"
+    assert staged["demo_tech.txt"]["confidence"] == 0.0
+    assert staged["demo_tech.txt"]["matched_rule"] == "Clustering (on scan)"
+    assert staged["demo_tech.txt"]["rule_state"] == "none"
+
+    assert staged["empty.txt"]["category"] == "Miscellaneous"
+    assert staged["empty.txt"]["target_path"] == "Miscellaneous/empty.txt"
+    assert staged["empty.txt"]["confidence"] == 0.0
+    assert staged["empty.txt"]["matched_rule"] == "Fallback (empty)"
     assert staged["empty.txt"]["rule_state"] == "none"
     assert staged["empty.txt"]["staged_disabled"] is False
+
+
+def test_simulate_corpus_classification_truthful_unmatched_and_no_semantic_heuristics():
+    """Verify simulate_corpus_classification never fabricates Semantic (...) paths for unmatched files."""
+    empty_preds = simulate_corpus_classification(selected_packs=[])
+    assert len(empty_preds) == 11
+    for fn, pred in empty_preds.items():
+        assert not str(pred["matched_rule"]).startswith("Semantic (")
+        if fn == "empty.txt":
+            assert pred["category"] == "Miscellaneous"
+            assert pred["target_path"] == "Miscellaneous/empty.txt"
+            assert pred["confidence"] == 0.0
+            assert pred["matched_rule"] == "Fallback (empty)"
+            assert pred["rule_state"] == "none"
+        else:
+            assert pred["category"] == "Auto-Clustered"
+            assert pred["target_path"] == f"Auto-Clustered/{fn}"
+            assert pred["confidence"] == 0.0
+            assert pred["matched_rule"] == "Clustering (on scan)"
+            assert pred["rule_state"] == "none"
+
+    default_preds = simulate_corpus_classification(
+        selected_packs=["financial_tax", "personal_admin"]
+    )
+    assert default_preds["demo_finance.txt"]["from_selected_pack"] is True
+    assert default_preds["demo_finance.txt"]["confidence"] > 0.0
+    assert default_preds["demo_personal.txt"]["from_selected_pack"] is True
+    assert default_preds["demo_personal.txt"]["confidence"] > 0.0
+
+    for fn, pred in default_preds.items():
+        assert not str(pred["matched_rule"]).startswith("Semantic (")
+        assert not str(pred["target_path"]).startswith("Technology/Notes")
+        assert not str(pred["target_path"]).startswith("Medical/Records")
+
+    assert default_preds["demo_tech.txt"]["category"] == "Auto-Clustered"
+    assert default_preds["demo_tech.txt"]["matched_rule"] == "Clustering (on scan)"
+    assert default_preds["demo_health.txt"]["category"] == "Auto-Clustered"
+    assert default_preds["demo_health.txt"]["matched_rule"] == "Clustering (on scan)"
 
 
 def test_sample_playground_stage_disabled_toggle_updates_matrix_and_note(tmp_path):
