@@ -65,7 +65,7 @@ def test_setup_python_uv_composite_action_centralizes_setup_uv():
         "setup-python-uv must not define a default for cache-suffix"
     )
     assert (inputs.get("cache-dependency-glob") or {}).get("required") is False
-    assert (inputs.get("cache-dependency-glob") or {}).get("default") == ""
+    assert (inputs.get("cache-dependency-glob") or {}).get("default") == "**/uv.lock"
     assert (inputs.get("sync-args") or {}).get("required") is False
     assert (inputs.get("sync-args") or {}).get("default") == ""
 
@@ -78,13 +78,22 @@ def test_setup_python_uv_composite_action_centralizes_setup_uv():
     assert setup_uv_with.get("version") == "0.13.1"
     assert setup_uv_with.get("enable-cache") is True
     assert setup_uv_with.get("cache-suffix") == "${{ inputs.cache-suffix }}"
+    assert (
+        setup_uv_with.get("cache-dependency-glob")
+        == "${{ inputs.cache-dependency-glob }}"
+    )
 
     setup_py = next(
         (s for s in steps if "actions/setup-python@" in s.get("uses", "")), None
     )
     assert setup_py is not None, "Composite action missing actions/setup-python step"
     assert FULL_SHA.match(setup_py["uses"])
-    assert (setup_py.get("with") or {}).get("python-version") == "3.12"
+    setup_py_with = setup_py.get("with") or {}
+    assert setup_py_with.get("python-version-file") == ".python-version"
+    assert "python-version" not in setup_py_with
+    assert steps.index(setup_py) < steps.index(setup_uv), (
+        "actions/setup-python must run before astral-sh/setup-uv so setup-uv detects the pinned Python version"
+    )
 
     caller_count = 0
     for wf_path in WORKFLOWS:

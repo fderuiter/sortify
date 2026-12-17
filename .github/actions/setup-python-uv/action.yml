@@ -8,7 +8,7 @@ inputs:
   cache-dependency-glob:
     description: Optional glob pattern(s) for uv cache key hashing.
     required: false
-    default: ""
+    default: "**/uv.lock"
   sync-args:
     description: Optional arguments passed to `uv sync --frozen` (omit to skip sync).
     required: false
@@ -17,6 +17,11 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Set up Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version-file: .python-version
+
     - name: Install uv
       uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
@@ -24,11 +29,6 @@ runs:
         enable-cache: true
         cache-suffix: ${{ inputs.cache-suffix }}
         cache-dependency-glob: ${{ inputs.cache-dependency-glob }}
-
-    - name: Set up Python
-      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-      with:
-        python-version: "3.12"
 
     - name: Install dependencies
       if: inputs.sync-args != ''
