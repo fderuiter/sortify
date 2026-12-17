@@ -690,7 +690,6 @@ Automation pipelines invoking CLI commands with `--json` can rely on determinist
 usage: smart-autosorter sort [-h]
                              [--settings-file SETTINGS_FILE | --profile PROFILE]
                              [--create-profile] [-q] [--no-color] [--json]
-                             [--tui] [--interactive]
                              [--accept-ai-consent | --decline-ai-consent]
                              [--defer-model-download]
                              [--prefetch-without-runtime] [--skip-wizard]
@@ -705,7 +704,8 @@ usage: smart-autosorter sort [-h]
                              [--contextual-renaming]
                              [--no-contextual-renaming]
                              [--export-report EXPORT_REPORT]
-                             [--report-format {html,json}]
+                             [--report-format {html,json}] [--tui]
+                             [--interactive]
                              [--preset {demo,downloads,documents}]
                              [--dest-dir DEST_DIR] [--dry-run] [--flush-trash]
                              [directory]
@@ -725,8 +725,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -772,6 +770,8 @@ options:
                         Export dry-run simulation report to output file path
   --report-format {html,json}
                         Format for exported simulation report (html or json)
+  --tui                 Launch full-screen Textual TUI interface
+  --interactive         Launch full-screen interactive TUI mode
   --preset {demo,downloads,documents}
                         Use standard workspace preset directory (demo,
                         downloads, documents)
@@ -787,7 +787,6 @@ options:
 usage: smart-autosorter scan [-h]
                              [--settings-file SETTINGS_FILE | --profile PROFILE]
                              [--create-profile] [-q] [--no-color] [--json]
-                             [--tui] [--interactive]
                              [--accept-ai-consent | --decline-ai-consent]
                              [--defer-model-download]
                              [--prefetch-without-runtime] [--skip-wizard]
@@ -802,7 +801,8 @@ usage: smart-autosorter scan [-h]
                              [--contextual-renaming]
                              [--no-contextual-renaming]
                              [--export-report EXPORT_REPORT]
-                             [--report-format {html,json}]
+                             [--report-format {html,json}] [--tui]
+                             [--interactive]
                              [--preset {demo,downloads,documents}]
                              [directory]
 
@@ -821,8 +821,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -868,6 +866,8 @@ options:
                         Export dry-run simulation report to output file path
   --report-format {html,json}
                         Format for exported simulation report (html or json)
+  --tui                 Launch full-screen Textual TUI interface
+  --interactive         Launch full-screen interactive TUI mode
   --preset {demo,downloads,documents}
                         Use standard workspace preset directory (demo,
                         downloads, documents)
@@ -878,7 +878,6 @@ options:
 usage: smart-autosorter config [-h]
                                [--settings-file SETTINGS_FILE | --profile PROFILE]
                                [--create-profile] [-q] [--no-color] [--json]
-                               [--tui] [--interactive]
                                [--accept-ai-consent | --decline-ai-consent]
                                [--defer-model-download]
                                [--prefetch-without-runtime] [--skip-wizard]
@@ -897,8 +896,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -923,7 +920,6 @@ options:
 usage: smart-autosorter daemon [-h]
                                [--settings-file SETTINGS_FILE | --profile PROFILE]
                                [--create-profile] [-q] [--no-color] [--json]
-                               [--tui] [--interactive]
                                [--accept-ai-consent | --decline-ai-consent]
                                [--defer-model-download]
                                [--prefetch-without-runtime] [--skip-wizard]
@@ -968,8 +964,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -1042,7 +1036,6 @@ options:
 usage: smart-autosorter undo [-h]
                              [--settings-file SETTINGS_FILE | --profile PROFILE]
                              [--create-profile] [-q] [--no-color] [--json]
-                             [--tui] [--interactive]
                              [--accept-ai-consent | --decline-ai-consent]
                              [--defer-model-download]
                              [--prefetch-without-runtime] [--skip-wizard]
@@ -1064,8 +1057,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -1106,7 +1097,6 @@ options:
 usage: smart-autosorter drop [-h]
                              [--settings-file SETTINGS_FILE | --profile PROFILE]
                              [--create-profile] [-q] [--no-color] [--json]
-                             [--tui] [--interactive]
                              [--accept-ai-consent | --decline-ai-consent]
                              [--defer-model-download]
                              [--prefetch-without-runtime] [--skip-wizard]
@@ -1121,9 +1111,10 @@ usage: smart-autosorter drop [-h]
                              [--contextual-renaming]
                              [--no-contextual-renaming]
                              [--export-report EXPORT_REPORT]
-                             [--report-format {html,json}]
-                             [--dest-dir DEST_DIR] [--dry-run] [--flush-trash]
-                             paths [paths ...]
+                             [--report-format {html,json}] [--tui]
+                             [--interactive] [--dest-dir DEST_DIR] [--dry-run]
+                             [--flush-trash]
+                             [paths ...]
 
 positional arguments:
   paths                 Target file or directory paths to process
@@ -1140,8 +1131,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -1187,6 +1176,8 @@ options:
                         Export dry-run simulation report to output file path
   --report-format {html,json}
                         Format for exported simulation report (html or json)
+  --tui                 Launch full-screen Textual TUI interface
+  --interactive         Launch full-screen interactive TUI mode
   --dest-dir DEST_DIR   Destination directory for sorted files
   --dry-run             Perform dry run analysis without executing physical
                         moves
@@ -1199,7 +1190,7 @@ options:
 usage: smart-autosorter diagnostics [-h]
                                     [--settings-file SETTINGS_FILE | --profile PROFILE]
                                     [--create-profile] [-q] [--no-color]
-                                    [--json] [--tui] [--interactive]
+                                    [--json]
                                     [--accept-ai-consent | --decline-ai-consent]
                                     [--defer-model-download]
                                     [--prefetch-without-runtime]
@@ -1224,8 +1215,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -1246,8 +1235,7 @@ options:
 usage: smart-autosorter diagnostics export [-h]
                                            [--settings-file SETTINGS_FILE | --profile PROFILE]
                                            [--create-profile] [-q]
-                                           [--no-color] [--json] [--tui]
-                                           [--interactive]
+                                           [--no-color] [--json]
                                            [--accept-ai-consent | --decline-ai-consent]
                                            [--defer-model-download]
                                            [--prefetch-without-runtime]
@@ -1266,8 +1254,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -1291,8 +1277,7 @@ options:
 usage: smart-autosorter diagnostics doctor [-h]
                                            [--settings-file SETTINGS_FILE | --profile PROFILE]
                                            [--create-profile] [-q]
-                                           [--no-color] [--json] [--tui]
-                                           [--interactive]
+                                           [--no-color] [--json]
                                            [--accept-ai-consent | --decline-ai-consent]
                                            [--defer-model-download]
                                            [--prefetch-without-runtime]
@@ -1310,8 +1295,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -1332,7 +1315,6 @@ options:
 usage: smart-autosorter ledger [-h]
                                [--settings-file SETTINGS_FILE | --profile PROFILE]
                                [--create-profile] [-q] [--no-color] [--json]
-                               [--tui] [--interactive]
                                [--accept-ai-consent | --decline-ai-consent]
                                [--defer-model-download]
                                [--prefetch-without-runtime] [--skip-wizard]
@@ -1364,8 +1346,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -1388,7 +1368,7 @@ For comprehensive operational procedures, headless transaction reconciliation wo
 usage: smart-autosorter ledger status [-h]
                                       [--settings-file SETTINGS_FILE | --profile PROFILE]
                                       [--create-profile] [-q] [--no-color]
-                                      [--json] [--tui] [--interactive]
+                                      [--json]
                                       [--accept-ai-consent | --decline-ai-consent]
                                       [--defer-model-download]
                                       [--prefetch-without-runtime]
@@ -1409,8 +1389,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -1437,7 +1415,7 @@ options:
 usage: smart-autosorter ledger reconcile [-h]
                                          [--settings-file SETTINGS_FILE | --profile PROFILE]
                                          [--create-profile] [-q] [--no-color]
-                                         [--json] [--tui] [--interactive]
+                                         [--json]
                                          [--accept-ai-consent | --decline-ai-consent]
                                          [--defer-model-download]
                                          [--prefetch-without-runtime]
@@ -1456,8 +1434,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -1480,7 +1456,7 @@ options:
 usage: smart-autosorter ledger retry [-h]
                                      [--settings-file SETTINGS_FILE | --profile PROFILE]
                                      [--create-profile] [-q] [--no-color]
-                                     [--json] [--tui] [--interactive]
+                                     [--json]
                                      [--accept-ai-consent | --decline-ai-consent]
                                      [--defer-model-download]
                                      [--prefetch-without-runtime]
@@ -1501,8 +1477,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -1533,7 +1507,7 @@ options:
 usage: smart-autosorter ledger purge [-h]
                                      [--settings-file SETTINGS_FILE | --profile PROFILE]
                                      [--create-profile] [-q] [--no-color]
-                                     [--json] [--tui] [--interactive]
+                                     [--json]
                                      [--accept-ai-consent | --decline-ai-consent]
                                      [--defer-model-download]
                                      [--prefetch-without-runtime]
@@ -1555,8 +1529,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -1590,7 +1562,7 @@ options:
 usage: smart-autosorter ledger export [-h]
                                       [--settings-file SETTINGS_FILE | --profile PROFILE]
                                       [--create-profile] [-q] [--no-color]
-                                      [--json] [--tui] [--interactive]
+                                      [--json]
                                       [--accept-ai-consent | --decline-ai-consent]
                                       [--defer-model-download]
                                       [--prefetch-without-runtime]
@@ -1611,8 +1583,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -1642,7 +1612,6 @@ options:
 usage: smart-autosorter model [-h]
                               [--settings-file SETTINGS_FILE | --profile PROFILE]
                               [--create-profile] [-q] [--no-color] [--json]
-                              [--tui] [--interactive]
                               [--accept-ai-consent | --decline-ai-consent]
                               [--defer-model-download]
                               [--prefetch-without-runtime] [--skip-wizard]
@@ -1673,8 +1642,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -1695,7 +1662,7 @@ options:
 usage: smart-autosorter model status [-h]
                                      [--settings-file SETTINGS_FILE | --profile PROFILE]
                                      [--create-profile] [-q] [--no-color]
-                                     [--json] [--tui] [--interactive]
+                                     [--json]
                                      [--accept-ai-consent | --decline-ai-consent]
                                      [--defer-model-download]
                                      [--prefetch-without-runtime]
@@ -1714,8 +1681,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -1738,7 +1703,7 @@ options:
 usage: smart-autosorter model download [-h]
                                        [--settings-file SETTINGS_FILE | --profile PROFILE]
                                        [--create-profile] [-q] [--no-color]
-                                       [--json] [--tui] [--interactive]
+                                       [--json]
                                        [--accept-ai-consent | --decline-ai-consent]
                                        [--defer-model-download]
                                        [--prefetch-without-runtime]
@@ -1758,8 +1723,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -1786,7 +1749,7 @@ options:
 usage: smart-autosorter model verify [-h]
                                      [--settings-file SETTINGS_FILE | --profile PROFILE]
                                      [--create-profile] [-q] [--no-color]
-                                     [--json] [--tui] [--interactive]
+                                     [--json]
                                      [--accept-ai-consent | --decline-ai-consent]
                                      [--defer-model-download]
                                      [--prefetch-without-runtime]
@@ -1805,8 +1768,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -1829,7 +1790,7 @@ options:
 usage: smart-autosorter model remove [-h]
                                      [--settings-file SETTINGS_FILE | --profile PROFILE]
                                      [--create-profile] [-q] [--no-color]
-                                     [--json] [--tui] [--interactive]
+                                     [--json]
                                      [--accept-ai-consent | --decline-ai-consent]
                                      [--defer-model-download]
                                      [--prefetch-without-runtime]
@@ -1848,8 +1809,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -1875,7 +1834,7 @@ options:
 usage: smart-autosorter model remove [-h]
                                      [--settings-file SETTINGS_FILE | --profile PROFILE]
                                      [--create-profile] [-q] [--no-color]
-                                     [--json] [--tui] [--interactive]
+                                     [--json]
                                      [--accept-ai-consent | --decline-ai-consent]
                                      [--defer-model-download]
                                      [--prefetch-without-runtime]
@@ -1894,8 +1853,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -1921,7 +1878,7 @@ options:
 usage: smart-autosorter quarantine [-h]
                                    [--settings-file SETTINGS_FILE | --profile PROFILE]
                                    [--create-profile] [-q] [--no-color]
-                                   [--json] [--tui] [--interactive]
+                                   [--json]
                                    [--accept-ai-consent | --decline-ai-consent]
                                    [--defer-model-download]
                                    [--prefetch-without-runtime]
@@ -1952,8 +1909,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -1974,7 +1929,7 @@ options:
 usage: smart-autosorter quarantine list [-h]
                                         [--settings-file SETTINGS_FILE | --profile PROFILE]
                                         [--create-profile] [-q] [--no-color]
-                                        [--json] [--tui] [--interactive]
+                                        [--json]
                                         [--accept-ai-consent | --decline-ai-consent]
                                         [--defer-model-download]
                                         [--prefetch-without-runtime]
@@ -1994,8 +1949,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -2022,8 +1975,7 @@ options:
 usage: smart-autosorter quarantine inspect [-h]
                                            [--settings-file SETTINGS_FILE | --profile PROFILE]
                                            [--create-profile] [-q]
-                                           [--no-color] [--json] [--tui]
-                                           [--interactive]
+                                           [--no-color] [--json]
                                            [--accept-ai-consent | --decline-ai-consent]
                                            [--defer-model-download]
                                            [--prefetch-without-runtime]
@@ -2047,8 +1999,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -2071,8 +2021,7 @@ options:
 usage: smart-autosorter quarantine process [-h]
                                            [--settings-file SETTINGS_FILE | --profile PROFILE]
                                            [--create-profile] [-q]
-                                           [--no-color] [--json] [--tui]
-                                           [--interactive]
+                                           [--no-color] [--json]
                                            [--accept-ai-consent | --decline-ai-consent]
                                            [--defer-model-download]
                                            [--prefetch-without-runtime]
@@ -2098,8 +2047,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -2124,8 +2071,7 @@ options:
 usage: smart-autosorter quarantine release [-h]
                                            [--settings-file SETTINGS_FILE | --profile PROFILE]
                                            [--create-profile] [-q]
-                                           [--no-color] [--json] [--tui]
-                                           [--interactive]
+                                           [--no-color] [--json]
                                            [--accept-ai-consent | --decline-ai-consent]
                                            [--defer-model-download]
                                            [--prefetch-without-runtime]
@@ -2153,8 +2099,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -2186,8 +2130,7 @@ options:
 usage: smart-autosorter quarantine dismiss [-h]
                                            [--settings-file SETTINGS_FILE | --profile PROFILE]
                                            [--create-profile] [-q]
-                                           [--no-color] [--json] [--tui]
-                                           [--interactive]
+                                           [--no-color] [--json]
                                            [--accept-ai-consent | --decline-ai-consent]
                                            [--defer-model-download]
                                            [--prefetch-without-runtime]
@@ -2214,8 +2157,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -2246,7 +2187,6 @@ options:
 usage: smart-autosorter rules [-h]
                               [--settings-file SETTINGS_FILE | --profile PROFILE]
                               [--create-profile] [-q] [--no-color] [--json]
-                              [--tui] [--interactive]
                               [--accept-ai-consent | --decline-ai-consent]
                               [--defer-model-download]
                               [--prefetch-without-runtime] [--skip-wizard]
@@ -2287,8 +2227,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -2311,7 +2249,7 @@ options:
 usage: smart-autosorter rules import [-h]
                                      [--settings-file SETTINGS_FILE | --profile PROFILE]
                                      [--create-profile] [-q] [--no-color]
-                                     [--json] [--tui] [--interactive]
+                                     [--json]
                                      [--accept-ai-consent | --decline-ai-consent]
                                      [--defer-model-download]
                                      [--prefetch-without-runtime]
@@ -2339,8 +2277,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -2376,7 +2312,7 @@ options:
 usage: smart-autosorter rules export [-h]
                                      [--settings-file SETTINGS_FILE | --profile PROFILE]
                                      [--create-profile] [-q] [--no-color]
-                                     [--json] [--tui] [--interactive]
+                                     [--json]
                                      [--accept-ai-consent | --decline-ai-consent]
                                      [--defer-model-download]
                                      [--prefetch-without-runtime]
@@ -2401,8 +2337,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -2431,7 +2365,7 @@ options:
 usage: smart-autosorter rules templates [-h]
                                         [--settings-file SETTINGS_FILE | --profile PROFILE]
                                         [--create-profile] [-q] [--no-color]
-                                        [--json] [--tui] [--interactive]
+                                        [--json]
                                         [--accept-ai-consent | --decline-ai-consent]
                                         [--defer-model-download]
                                         [--prefetch-without-runtime]
@@ -2457,8 +2391,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -2480,8 +2412,7 @@ options:
 usage: smart-autosorter rules templates list [-h]
                                              [--settings-file SETTINGS_FILE | --profile PROFILE]
                                              [--create-profile] [-q]
-                                             [--no-color] [--json] [--tui]
-                                             [--interactive]
+                                             [--no-color] [--json]
                                              [--accept-ai-consent | --decline-ai-consent]
                                              [--defer-model-download]
                                              [--prefetch-without-runtime]
@@ -2501,8 +2432,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -2524,8 +2453,7 @@ options:
 usage: smart-autosorter rules templates apply [-h]
                                               [--settings-file SETTINGS_FILE | --profile PROFILE]
                                               [--create-profile] [-q]
-                                              [--no-color] [--json] [--tui]
-                                              [--interactive]
+                                              [--no-color] [--json]
                                               [--accept-ai-consent | --decline-ai-consent]
                                               [--defer-model-download]
                                               [--prefetch-without-runtime]
@@ -2553,8 +2481,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -2587,7 +2513,7 @@ options:
 usage: smart-autosorter rules test [-h]
                                    [--settings-file SETTINGS_FILE | --profile PROFILE]
                                    [--create-profile] [-q] [--no-color]
-                                   [--json] [--tui] [--interactive]
+                                   [--json]
                                    [--accept-ai-consent | --decline-ai-consent]
                                    [--defer-model-download]
                                    [--prefetch-without-runtime]
@@ -2611,8 +2537,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -2636,7 +2560,7 @@ options:
 usage: smart-autosorter rules list [-h]
                                    [--settings-file SETTINGS_FILE | --profile PROFILE]
                                    [--create-profile] [-q] [--no-color]
-                                   [--json] [--tui] [--interactive]
+                                   [--json]
                                    [--accept-ai-consent | --decline-ai-consent]
                                    [--defer-model-download]
                                    [--prefetch-without-runtime]
@@ -2658,8 +2582,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -2688,7 +2610,7 @@ options:
 usage: smart-autosorter rules add [-h]
                                   [--settings-file SETTINGS_FILE | --profile PROFILE]
                                   [--create-profile] [-q] [--no-color]
-                                  [--json] [--tui] [--interactive]
+                                  [--json]
                                   [--accept-ai-consent | --decline-ai-consent]
                                   [--defer-model-download]
                                   [--prefetch-without-runtime] [--skip-wizard]
@@ -2723,8 +2645,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -2773,7 +2693,7 @@ options:
 usage: smart-autosorter rules remove [-h]
                                      [--settings-file SETTINGS_FILE | --profile PROFILE]
                                      [--create-profile] [-q] [--no-color]
-                                     [--json] [--tui] [--interactive]
+                                     [--json]
                                      [--accept-ai-consent | --decline-ai-consent]
                                      [--defer-model-download]
                                      [--prefetch-without-runtime]
@@ -2799,8 +2719,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -2833,7 +2751,7 @@ options:
 usage: smart-autosorter rules enable [-h]
                                      [--settings-file SETTINGS_FILE | --profile PROFILE]
                                      [--create-profile] [-q] [--no-color]
-                                     [--json] [--tui] [--interactive]
+                                     [--json]
                                      [--accept-ai-consent | --decline-ai-consent]
                                      [--defer-model-download]
                                      [--prefetch-without-runtime]
@@ -2860,8 +2778,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
@@ -2891,7 +2807,7 @@ options:
 usage: smart-autosorter rules disable [-h]
                                       [--settings-file SETTINGS_FILE | --profile PROFILE]
                                       [--create-profile] [-q] [--no-color]
-                                      [--json] [--tui] [--interactive]
+                                      [--json]
                                       [--accept-ai-consent | --decline-ai-consent]
                                       [--defer-model-download]
                                       [--prefetch-without-runtime]
@@ -2918,8 +2834,6 @@ options:
                         progress output
   --no-color            Disable ANSI color and style formatting
   --json                Output response in structured JSON format
-  --tui                 Launch full-screen Textual TUI interface
-  --interactive         Launch full-screen interactive TUI mode
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
   --decline-ai-consent  Pre-configure AI consent as declined and bypass
