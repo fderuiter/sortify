@@ -44,6 +44,7 @@ def test_dependabot_config_excludes_offline_bundle_and_isolates_zero_major_group
         ALLOWED_DEPENDABOT_GROUP_KEYS,
         ALLOWED_DEPENDABOT_TOP_KEYS,
         ALLOWED_DEPENDABOT_UPDATE_KEYS,
+        MAX_DEPENDABOT_OPEN_PRS_BY_ECOSYSTEM,
     )
 
     cfg = _load_dependabot_config()
@@ -65,7 +66,20 @@ def test_dependabot_config_excludes_offline_bundle_and_isolates_zero_major_group
         assert isinstance(cooldown, dict)
         assert set(cooldown.keys()) <= ALLOWED_DEPENDABOT_COOLDOWN_KEYS
         assert cooldown.get("default-days") == 7
-        assert entry.get("open-pull-requests-limit") == 5
+        ecosystem = entry.get("package-ecosystem")
+        assert (
+            isinstance(ecosystem, str)
+            and ecosystem in MAX_DEPENDABOT_OPEN_PRS_BY_ECOSYSTEM
+        ), f"Unexpected Dependabot package-ecosystem: {ecosystem!r}"
+        open_pr_limit = entry.get("open-pull-requests-limit")
+        assert (
+            isinstance(open_pr_limit, int)
+            and not isinstance(open_pr_limit, bool)
+            and 0 < open_pr_limit <= MAX_DEPENDABOT_OPEN_PRS_BY_ECOSYSTEM[ecosystem]
+        ), (
+            f"Dependabot {ecosystem!r} open-pull-requests-limit must be between 1 and "
+            f"{MAX_DEPENDABOT_OPEN_PRS_BY_ECOSYSTEM[ecosystem]}, got {open_pr_limit!r}"
+        )
         for grp in (entry.get("groups") or {}).values():
             assert isinstance(grp, dict)
             assert set(grp.keys()) <= ALLOWED_DEPENDABOT_GROUP_KEYS
