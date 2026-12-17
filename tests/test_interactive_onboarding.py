@@ -54,7 +54,9 @@ def test_select_demo_preset_from_prompt(tmp_path, monkeypatch):
     demo_dir = tmp_path / "sandbox" / "demo_workspace"
     create_sample_corpus(demo_dir)
 
-    code, stdout, stderr = run_interactive_cli(["sort", "--json"], inputs=["1"])
+    code, stdout, stderr = run_interactive_cli(
+        ["sort", "--yes", "--json"], inputs=["1"]
+    )
     assert code == 0, f"Expected 0, got {code}. Stderr: {stderr}"
     data = extract_json(stdout)
     assert data["status"] == "success"
@@ -68,7 +70,9 @@ def test_select_demo_preset_by_name(tmp_path, monkeypatch):
     demo_dir = tmp_path / "sandbox" / "demo_workspace"
     create_sample_corpus(demo_dir)
 
-    code, stdout, stderr = run_interactive_cli(["sort", "--json"], inputs=["demo"])
+    code, stdout, stderr = run_interactive_cli(
+        ["sort", "--yes", "--json"], inputs=["demo"]
+    )
     assert code == 0, f"Expected 0, got {code}. Stderr: {stderr}"
     data = extract_json(stdout)
     assert Path(data["target_directory"]).resolve() == demo_dir.resolve()
@@ -82,7 +86,9 @@ def test_select_native_directory_invoked():
 
         with patch("app.core.native_dialog.select_native_directory") as mock_native:
             mock_native.return_value = target_dir
-            code, stdout, stderr = run_interactive_cli(["sort", "--json"], inputs=["4"])
+            code, stdout, stderr = run_interactive_cli(
+                ["sort", "--yes", "--json"], inputs=["4"]
+            )
             assert code == 0, f"Expected exit code 0, got {code}. Stderr: {stderr}"
             mock_native.assert_called_once()
             data = extract_json(stdout)
@@ -98,7 +104,7 @@ def test_select_custom_path_verified_existence(tmp_path):
     create_sample_corpus(workspace)
 
     code, stdout, stderr = run_interactive_cli(
-        ["sort", "--json"], inputs=["5", str(workspace)]
+        ["sort", "--yes", "--json"], inputs=["5", str(workspace)]
     )
     assert code == 0, f"Expected exit code 0, got {code}. Stderr: {stderr}"
     data = extract_json(stdout)
@@ -114,7 +120,7 @@ def test_select_custom_path_nonexistent_repairs_or_prompts(tmp_path):
 
     # First attempt non-existent, then supply valid workspace
     code, stdout, stderr = run_interactive_cli(
-        ["sort", "--json"], inputs=["5", str(nonexistent), "5", str(valid)]
+        ["sort", "--yes", "--json"], inputs=["5", str(nonexistent), "5", str(valid)]
     )
     assert code == 0, f"Expected exit code 0, got {code}. Stderr: {stderr}"
     assert "does not exist or is not a directory" in stderr

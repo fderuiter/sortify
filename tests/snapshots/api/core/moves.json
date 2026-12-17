@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "5ac5d3929b0b5087550ca69723e26e6198accc4ac67f373780187ffc1469b764"
+    "checksum": "a958802b22a08d1ca0da9d7206c6a006b718d0a2dada7eb68129c31e8e37f947"
   },
   "classes": [
     {
@@ -74,6 +74,39 @@
               "annotation": null,
               "default": null,
               "name": "self"
+            }
+          ],
+          "returns": "int"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "count_purge_by_filters",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "session_id"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "include_completed"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "include_failed"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "include_aborted"
             }
           ],
           "returns": "int"
@@ -294,6 +327,39 @@
             }
           ],
           "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "purge_by_filters",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "session_id"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "include_completed"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "include_failed"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "include_aborted"
+            }
+          ],
+          "returns": "int"
         },
         {
           "async": false,
