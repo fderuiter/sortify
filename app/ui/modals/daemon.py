@@ -673,10 +673,22 @@ class DaemonWatchManagerModal(
 
     async def _query_watcher_state(self, folder: str) -> dict[str, Any]:
         """Inspect PID lockfile and live IPC health, metrics, and recent_events for a watched folder."""
-        from app.core.ipc import DaemonIPCClient, is_process_alive, read_pid_file
+        from app.core.ipc import (
+            DaemonActivityJournal,
+            DaemonIPCClient,
+            is_process_alive,
+            read_pid_file,
+        )
 
         pid_info = await asyncio.to_thread(read_pid_file, folder)
         if not pid_info:
+            persisted = list(
+                reversed(
+                    await asyncio.to_thread(
+                        DaemonActivityJournal(folder).read_recent, 50
+                    )
+                )
+            )
             return {
                 "status": "Stopped",
                 "pid": "-",
@@ -685,7 +697,7 @@ class DaemonWatchManagerModal(
                 "reachable": False,
                 "health": None,
                 "metrics": None,
-                "recent_events": [],
+                "recent_events": persisted,
                 "error": None,
                 "metrics_error": None,
                 "events_error": None,
@@ -693,6 +705,13 @@ class DaemonWatchManagerModal(
 
         pid = pid_info.get("pid")
         if not isinstance(pid, int) or not is_process_alive(pid):
+            persisted = list(
+                reversed(
+                    await asyncio.to_thread(
+                        DaemonActivityJournal(folder).read_recent, 50
+                    )
+                )
+            )
             return {
                 "status": "Stopped",
                 "pid": "-",
@@ -701,7 +720,7 @@ class DaemonWatchManagerModal(
                 "reachable": False,
                 "health": None,
                 "metrics": None,
-                "recent_events": [],
+                "recent_events": persisted,
                 "error": None,
                 "metrics_error": None,
                 "events_error": None,

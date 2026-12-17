@@ -46,6 +46,9 @@ class TUIHostProtocol(Protocol):
     warning_paths: set[str]
     collision_paths: set[str]
     _daemon_state: str
+    _daemon_health: str
+    _daemon_degraded_reason: str | None
+    _daemon_unread_alerts: int
     _daemon_is_moving: bool
     _tree_expansion_memory: dict[str, bool] | None
     _last_cursor_key: str | None

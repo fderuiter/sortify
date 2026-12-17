@@ -71,6 +71,7 @@ def test_daemon_active_badge_when_daemon_running(temp_workspace):
             ),
         ):
             async with app.run_test() as pilot:
+                await app.workers.wait_for_complete()
                 await app._poll_daemon_status()
                 await pilot.pause()
                 sb = app.query_one("#status-bar", Static)
@@ -210,17 +211,28 @@ def test_screen_reader_assertive_announcements_on_transitions(temp_workspace):
         fake_pid_info = {"pid": 99999, "socket_path": "/fake/socket"}
         telemetry_paused = {"status": "paused", "is_paused": True, "is_running": True}
         telemetry_active = {"status": "running", "is_paused": False, "is_running": True}
+        status_responses = iter([telemetry_active, telemetry_paused])
 
-        with (
-            patch("app.core.ipc.read_pid_file", return_value=fake_pid_info),
-            patch("app.core.ipc.is_process_alive", return_value=True),
-            patch(
-                "app.core.ipc.DaemonIPCClient.send_command",
-                new_callable=AsyncMock,
-                side_effect=[telemetry_active, telemetry_paused],
-            ),
-        ):
-            async with app.run_test() as pilot:
+        async def fake_send(cmd, **kwargs):
+            if cmd == "status":
+                return next(status_responses)
+            if cmd == "health":
+                return {"status": "ok", "queue_full": False, "last_error": None}
+            return {}
+
+        async with app.run_test() as pilot:
+            await app.workers.wait_for_complete()
+            await pilot.pause(0.05)
+
+            with (
+                patch("app.core.ipc.read_pid_file", return_value=fake_pid_info),
+                patch("app.core.ipc.is_process_alive", return_value=True),
+                patch(
+                    "app.core.ipc.DaemonIPCClient.send_command",
+                    new_callable=AsyncMock,
+                    side_effect=fake_send,
+                ),
+            ):
                 app._daemon_initialized = True
                 app._daemon_state = "idle"
 
@@ -383,9 +395,12 @@ def test_daemon_poll_skips_overlap_and_resets_guard_on_cancel_and_error(temp_wor
 
         async def blocked_send(self_client, cmd, **kwargs):
             nonlocal call_count
-            call_count += 1
-            started.set()
+            if cmd == "status":
+                call_count += 1
+                started.set()
             await release.wait()
+            if cmd == "health":
+                return {"status": "ok", "queue_full": False, "last_error": None}
             return {"status": "running", "is_running": True, "is_paused": False}
 
         fake_pid_info = {"pid": 99999, "socket_path": "/fake/socket"}
@@ -453,8 +468,10 @@ def test_daemon_poll_parallelizes_folders_and_attaches_prefetched_pid_info(tmp_p
 
         async def concurrent_send(self_client, method, timeout=15.0):
             nonlocal in_flight
-            assert method == "status"
+            assert method in ("status", "health")
             assert timeout == 1.0
+            if method == "health":
+                return {"status": "ok", "queue_full": False, "last_error": None}
             seen_prefetched.append(self_client._prefetched_pid_info)
             in_flight += 1
             if in_flight == 2:

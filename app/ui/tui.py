@@ -984,6 +984,12 @@ class AutoSorterTUI(
         self.warning_paths: set[str] = set()
         self.collision_paths: set[str] = set()
         self._daemon_state: str = "idle"
+        self._daemon_health: str = "ok"
+        self._daemon_degraded_reason: str | None = None
+        self._daemon_unread_alerts: int = 0
+        self._daemon_alert_ack_timestamp: str | None = None
+        self._daemon_latest_alert_timestamp: str | None = None
+        self._daemon_announced_alert_keys: set[tuple[str, str, str, str]] = set()
         self._daemon_is_moving: bool = False
         self._daemon_poll_in_flight: bool = False
         self._pending_flush_trash: bool = False
@@ -1815,13 +1821,22 @@ class AutoSorterTUI(
         self.announce(f"Cleaned session files for '{session_info.get('session_id')}'.")
 
     def _get_daemon_status_badge(self) -> str:
-        """Return visual watchdog daemon status badge string."""
+        """Return visual watchdog daemon status badge string including health and unread alerts."""
         state = getattr(self, "_daemon_state", "idle")
-        if state == "active":
-            return "[Daemon: Active]"
+        health = getattr(self, "_daemon_health", "ok")
+        unread = int(getattr(self, "_daemon_unread_alerts", 0) or 0)
+        if health == "degraded":
+            base = "Daemon: Degraded"
+        elif state == "active":
+            base = "Daemon: Active"
         elif state == "paused":
-            return "[Daemon: Paused]"
-        return "[Daemon: Idle]"
+            base = "Daemon: Paused"
+        else:
+            base = "Daemon: Idle"
+        if unread > 0:
+            suffix = "alert" if unread == 1 else "alerts"
+            return f"[{base} | {unread} {suffix}]"
+        return f"[{base}]"
 
     def _get_quarantine_status_badge(self) -> str:
         """Return visual quarantine held-file badge when active scan diagnostics detect holds."""
@@ -1888,44 +1903,90 @@ class AutoSorterTUI(
                 _add(wdir)
         return candidates
 
+    @staticmethod
+    def _probe_daemon_folder_local(
+        folder: str,
+        ack_ts: str | None,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+        """Read unread journal alerts and check daemon PID liveness synchronously."""
+        from app.core.ipc import (
+            DaemonActivityJournal,
+            is_process_alive,
+            read_pid_file,
+        )
+
+        alerts = DaemonActivityJournal(folder).read_alerts(since_timestamp=ack_ts)
+        pid_info = read_pid_file(folder)
+        if not pid_info:
+            return alerts, None
+        pid = pid_info.get("pid", 0)
+        if not pid or not is_process_alive(pid):
+            return alerts, None
+        return alerts, pid_info
+
     async def _poll_daemon_status(self) -> None:
-        """Asynchronously poll centralized daemon lockfiles across base_dir, source_dirs, and WATCH_DIRECTORIES."""
+        """Asynchronously poll centralized daemon lockfiles, health telemetry, and journal alerts."""
         if getattr(self, "_daemon_poll_in_flight", False):
             return
         self._daemon_poll_in_flight = True
         try:
             candidate_dirs = self._collect_watched_poll_dirs()
             new_state = "idle"
+            new_health = "ok"
+            degraded_reason: str | None = None
             is_moving = False
             has_active = False
             has_paused = False
+            has_degraded = False
+            unread_alerts: list[tuple[str, dict[str, Any]]] = []
+            ack_ts = getattr(self, "_daemon_alert_ack_timestamp", None)
 
             if candidate_dirs:
                 try:
                     import asyncio
 
-                    from app.core.ipc import (
-                        DaemonIPCClient,
-                        is_process_alive,
-                        read_pid_file,
-                    )
+                    from app.core.ipc import DaemonIPCClient
 
-                    async def _poll_folder(folder: str) -> dict[str, Any] | None:
-                        pid_info = await asyncio.to_thread(read_pid_file, folder)
+                    async def _poll_folder(folder: str) -> dict[str, Any]:
+                        alerts, pid_info = await asyncio.to_thread(
+                            self._probe_daemon_folder_local, folder, ack_ts
+                        )
                         if not pid_info:
-                            return None
-                        pid = pid_info.get("pid", 0)
-                        if not pid or not await asyncio.to_thread(
-                            is_process_alive, pid
-                        ):
-                            return None
-                        try:
-                            client = DaemonIPCClient(folder)
-                            client._prefetched_pid_info = pid_info
-                            return await client.send_command("status", timeout=1.0)
-                        except (TimeoutError, OSError, RuntimeError, ValueError) as e:
-                            logger.debug(f"Daemon IPC polling error for {folder}: {e}")
-                            return None
+                            return {
+                                "status": None,
+                                "health": None,
+                                "alerts": alerts,
+                            }
+                        client = DaemonIPCClient(folder)
+                        client._prefetched_pid_info = pid_info
+                        status_res, health_res = await asyncio.gather(
+                            client.send_command("status", timeout=1.0),
+                            client.send_command("health", timeout=1.0),
+                            return_exceptions=True,
+                        )
+                        status_dict: dict[str, Any] | None = None
+                        health_dict: dict[str, Any] | None = None
+                        if isinstance(status_res, asyncio.CancelledError):
+                            raise status_res
+                        if isinstance(health_res, asyncio.CancelledError):
+                            raise health_res
+                        if isinstance(status_res, dict):
+                            status_dict = status_res
+                        elif isinstance(status_res, BaseException):
+                            logger.debug(
+                                f"Daemon status IPC polling error for {folder}: {status_res}"
+                            )
+                        if isinstance(health_res, dict):
+                            health_dict = health_res
+                        elif isinstance(health_res, BaseException):
+                            logger.debug(
+                                f"Daemon health IPC polling error for {folder}: {health_res}"
+                            )
+                        return {
+                            "status": status_dict,
+                            "health": health_dict,
+                            "alerts": alerts,
+                        }
 
                     results = await asyncio.gather(
                         *(_poll_folder(folder) for folder in candidate_dirs),
@@ -1941,18 +2002,48 @@ class AutoSorterTUI(
                             continue
                         if not isinstance(res, dict):
                             continue
-                        if (
-                            res.get("is_paused") is True
-                            or res.get("status") == "paused"
-                        ):
-                            has_paused = True
-                        elif (
-                            res.get("is_running") is True
-                            or res.get("status") == "running"
-                        ):
-                            has_active = True
-                        if bool(res.get("is_moving", False)):
-                            is_moving = True
+
+                        folder_alerts = res.get("alerts")
+                        if isinstance(folder_alerts, list):
+                            for entry in folder_alerts:
+                                if isinstance(entry, dict):
+                                    unread_alerts.append((folder, entry))
+
+                        status_payload = res.get("status")
+                        if isinstance(status_payload, dict):
+                            if (
+                                status_payload.get("is_paused") is True
+                                or status_payload.get("status") == "paused"
+                            ):
+                                has_paused = True
+                            elif (
+                                status_payload.get("is_running") is True
+                                or status_payload.get("status") == "running"
+                            ):
+                                has_active = True
+                            if bool(status_payload.get("is_moving", False)):
+                                is_moving = True
+
+                        health_payload = res.get("health")
+                        if isinstance(health_payload, dict):
+                            raw_health = str(health_payload.get("status", "ok")).lower()
+                            last_error = health_payload.get("last_error")
+                            queue_full = bool(health_payload.get("queue_full", False))
+                            if (
+                                raw_health == "degraded"
+                                or bool(last_error)
+                                or queue_full
+                            ):
+                                has_degraded = True
+                                if degraded_reason is None:
+                                    if last_error:
+                                        degraded_reason = str(last_error)
+                                    elif queue_full:
+                                        degraded_reason = "Event queue is full"
+                                    else:
+                                        degraded_reason = (
+                                            "Background daemon reported degraded health"
+                                        )
                 except Exception as e:
                     logger.debug(f"Daemon IPC polling error: {e}")
 
@@ -1963,25 +2054,146 @@ class AutoSorterTUI(
             else:
                 new_state = "idle"
 
+            new_health = "degraded" if has_degraded else "ok"
+            unread_count = len(unread_alerts)
+
+            announced_keys = getattr(self, "_daemon_announced_alert_keys", None)
+            if not isinstance(announced_keys, set):
+                announced_keys = set()
+                self._daemon_announced_alert_keys = announced_keys
+
+            new_unannounced_alerts: list[tuple[str, dict[str, Any]]] = []
+            latest_alert_ts = getattr(self, "_daemon_latest_alert_timestamp", None)
+            for folder, entry in unread_alerts:
+                ts = str(entry.get("timestamp") or "")
+                if ts and (latest_alert_ts is None or ts > latest_alert_ts):
+                    latest_alert_ts = ts
+                alert_key = (
+                    folder,
+                    ts,
+                    str(entry.get("outcome") or ""),
+                    str(entry.get("file_path") or ""),
+                )
+                if alert_key not in announced_keys:
+                    announced_keys.add(alert_key)
+                    new_unannounced_alerts.append((folder, entry))
+            if len(announced_keys) > 500:
+                announced_keys.clear()
+                for folder, entry in unread_alerts[-200:]:
+                    announced_keys.add(
+                        (
+                            folder,
+                            str(entry.get("timestamp") or ""),
+                            str(entry.get("outcome") or ""),
+                            str(entry.get("file_path") or ""),
+                        )
+                    )
+
             self._daemon_is_moving = is_moving
             prev_state = getattr(self, "_daemon_state", "idle")
+            prev_health = getattr(self, "_daemon_health", "ok")
+            prev_unread = int(getattr(self, "_daemon_unread_alerts", 0) or 0)
             self._daemon_state = new_state
+            self._daemon_health = new_health
+            self._daemon_degraded_reason = degraded_reason
+            self._daemon_unread_alerts = unread_count
+            self._daemon_latest_alert_timestamp = latest_alert_ts
+
+            badge_changed = (
+                prev_state != new_state
+                or prev_health != new_health
+                or prev_unread != unread_count
+            )
 
             if not getattr(self, "_daemon_initialized", False):
                 self._daemon_initialized = True
                 self.update_status()
-                if new_state == "active":
+                if new_health == "degraded":
+                    from app.ui.notifications import sanitize_notification_text
+
+                    clean_reason = sanitize_notification_text(
+                        degraded_reason or "Background daemon degraded."
+                    )
+                    degraded_msg = f"Watchdog daemon degraded: {clean_reason}"
+                    self.announce(degraded_msg, priority="assertive")
+                    if hasattr(self, "notify"):
+                        self.notify(
+                            degraded_msg,
+                            title="Daemon Degraded",
+                            severity="error",
+                        )
+                elif new_state == "active":
                     self.announce("Watchdog daemon active.", priority="assertive")
                 elif new_state == "paused":
                     self.announce("Watchdog daemon paused.", priority="assertive")
-            elif prev_state != new_state:
+            elif badge_changed:
                 self.update_status()
-                if new_state == "active":
-                    self.announce("Watchdog daemon resumed.", priority="assertive")
-                elif new_state == "paused":
-                    self.announce("Watchdog daemon paused.", priority="assertive")
-                elif new_state == "idle":
-                    self.announce("Watchdog daemon idle.", priority="assertive")
+                if prev_health != "degraded" and new_health == "degraded":
+                    from app.ui.notifications import sanitize_notification_text
+
+                    clean_reason = sanitize_notification_text(
+                        degraded_reason or "Background daemon degraded."
+                    )
+                    degraded_msg = f"Watchdog daemon degraded: {clean_reason}"
+                    self.announce(degraded_msg, priority="assertive")
+                    if hasattr(self, "notify"):
+                        self.notify(
+                            degraded_msg,
+                            title="Daemon Degraded",
+                            severity="error",
+                        )
+                elif prev_state != new_state:
+                    if new_state == "active":
+                        self.announce("Watchdog daemon resumed.", priority="assertive")
+                    elif new_state == "paused":
+                        self.announce("Watchdog daemon paused.", priority="assertive")
+                    elif new_state == "idle":
+                        self.announce("Watchdog daemon idle.", priority="assertive")
+
+            if new_unannounced_alerts:
+                from app.ui.notifications import sanitize_notification_text
+
+                if len(new_unannounced_alerts) == 1:
+                    _folder, alert_entry = new_unannounced_alerts[0]
+                    outcome = str(alert_entry.get("outcome") or "alert").lower()
+                    file_name = (
+                        os.path.basename(str(alert_entry.get("file_path") or ""))
+                        or os.path.basename(_folder)
+                        or "watched folder"
+                    )
+                    reason = sanitize_notification_text(
+                        alert_entry.get("reason") or outcome
+                    )
+                    toast_msg = sanitize_notification_text(
+                        f"Background daemon {outcome} ({file_name}): {reason}"
+                    )
+                    severity = "error" if outcome in ("error", "failed") else "warning"
+                else:
+                    q_count = sum(
+                        1
+                        for _, item in new_unannounced_alerts
+                        if str(item.get("outcome") or "").lower() == "quarantined"
+                    )
+                    err_count = len(new_unannounced_alerts) - q_count
+                    parts: list[str] = []
+                    if q_count:
+                        parts.append(f"{q_count} quarantined")
+                    if err_count:
+                        parts.append(f"{err_count} error(s)")
+                    detail = ", ".join(parts) if parts else "alerts"
+                    toast_msg = (
+                        f"{len(new_unannounced_alerts)} new background daemon alerts "
+                        f"({detail}). Press Ctrl+T to inspect."
+                    )
+                    severity = "error" if err_count > 0 else "warning"
+
+                self.announce(toast_msg, priority="assertive")
+                if hasattr(self, "notify"):
+                    self.notify(
+                        toast_msg,
+                        title="Background Daemon Alert",
+                        severity=severity,
+                    )
         finally:
             self._daemon_poll_in_flight = False
 
@@ -2706,6 +2918,12 @@ class AutoSorterTUI(
         from app.ui.modals.daemon import DaemonWatchManagerModal
 
         def _on_dismiss(_res: dict[str, Any] | None = None) -> None:
+            latest_ts = getattr(self, "_daemon_latest_alert_timestamp", None)
+            if latest_ts:
+                self._daemon_alert_ack_timestamp = latest_ts
+            if getattr(self, "_daemon_unread_alerts", 0):
+                self._daemon_unread_alerts = 0
+                self.update_status()
             self.run_worker(self._poll_daemon_status(), exclusive=False)
 
         self.push_screen(

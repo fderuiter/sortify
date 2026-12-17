@@ -857,7 +857,6 @@ def test_daemon_watch_manager_modal_telemetry_detail_pane_and_states(
                 }
         if key == active_norm:
             if cmd == "health":
-                refresh_counter["count"] += 1
                 return {
                     "status": "ok",
                     "uptime_seconds": 3661.0,
@@ -867,6 +866,7 @@ def test_daemon_watch_manager_modal_telemetry_detail_pane_and_states(
                     "last_error": None,
                 }
             if cmd == "metrics":
+                refresh_counter["count"] += 1
                 return {
                     "events_enqueued": 10 + refresh_counter["count"],
                     "events_processed": 8 + refresh_counter["count"],
