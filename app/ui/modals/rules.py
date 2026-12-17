@@ -26,6 +26,7 @@ from textual.worker import Worker, get_current_worker
 
 from app.ui.heading import Heading
 from app.ui.layout import ModalBox, ResponsiveModalScreen
+from app.ui.modals.unsaved import UnsavedChangesModal, _UnsavedChangesGuardMixin
 
 
 def _is_select_blank(value: object) -> bool:
@@ -2320,10 +2321,11 @@ class _PolicyClauseRow(Vertical):
         return cond
 
 
-class RuleEditModal(ResponsiveModalScreen[dict | None]):
+class RuleEditModal(_UnsavedChangesGuardMixin, ResponsiveModalScreen[dict | None]):
     """Modal screen for adding or editing keyword rules and compound boolean policies with live sample preview."""
 
     BINDINGS = [
+        Binding("ctrl+s", "save", "Save rule", show=True),
         Binding("escape", "cancel", "Cancel dialog", show=True),
         Binding("question_mark", "open_help_overlay(True)", "Help", show=False),
         Binding("f1", "open_help_overlay(False)", "Help", show=False),
@@ -2642,6 +2644,7 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
         self.base_dir = base_dir
         self.source_dirs = source_dirs
         self.db = db
+        self._baseline_draft: dict[str, Any] | None = None
         self._workspace_items: list[tuple[str, str, str]] = []
         self._total_discovered_files: int = 0
         self._sample_options_seeded: bool = False
@@ -3143,6 +3146,22 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
             "action": action_val,
             "halting": halting_val,
         }
+
+    def _normalized_draft_snapshot(self) -> dict[str, Any]:
+        """Return a normalized draft snapshot excluding transient clause row indices."""
+        snapshot = copy.deepcopy(self._read_draft_state())
+        snapshot.pop("clause_row_indices", None)
+        return snapshot
+
+    def _has_unsaved_changes(self) -> bool:
+        """Return True when the current rule draft differs from the mounted baseline."""
+        if self._baseline_draft is None:
+            return False
+        try:
+            current = self._normalized_draft_snapshot()
+        except (NoMatches, LookupError, AttributeError):
+            return False
+        return current != self._baseline_draft
 
     @staticmethod
     def _parse_extension_patterns(raw: str) -> list[str]:
@@ -4044,6 +4063,8 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
             return
 
         self._mounted_ready = True
+        with contextlib.suppress(NoMatches, LookupError, AttributeError):
+            self._baseline_draft = self._normalized_draft_snapshot()
         if self.focused is None:
             with contextlib.suppress(NoMatches):
                 self.query_one("#input-rule-pattern", Input).focus()
@@ -4576,16 +4597,62 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
             conditions=validated_conditions,
         )
 
-    @on(Button.Pressed, "#btn-cancel-edit-rule")
-    def action_cancel_button(self) -> None:
-        """Cancel on Cancel button."""
-        self.announce("Cancelled rule editing.")
+    @on(Input.Submitted, "#input-rule-pattern")
+    @on(Input.Submitted, "#input-rule-target")
+    @on(Input.Submitted, "#input-rule-rename-pattern")
+    @on(Input.Submitted, "#input-policy-priority")
+    @on(Input.Submitted, "#input-policy-action")
+    @on(Input.Submitted, ".clause-val-input")
+    def _on_rule_input_submitted(self) -> None:
+        """Submit the rule form when pressing Enter inside any rule or clause text input."""
+        self.action_save()
+
+    @staticmethod
+    def _build_unsaved_modal() -> UnsavedChangesModal:
+        """Build the unsaved-changes confirmation dialog for RuleEditModal."""
+        return UnsavedChangesModal(
+            title="Unsaved Rule Changes",
+            info_message="You have unsaved edits in Rule Editor.",
+            warning_message=(
+                "Choose Save & Close to apply them, Discard Changes to close without saving, "
+                "or Keep Editing to stay in Rule Editor."
+            ),
+            info_widget_id="lbl-unsaved-rule-info",
+            warning_widget_id="lbl-unsaved-rule-warning",
+            announcement_text=(
+                "Unsaved rule changes. Choose Save & Close, Discard Changes, or Keep Editing."
+            ),
+        )
+
+    def _dismiss_cancelled(
+        self, message: str = "Cancelled rule editing dialog."
+    ) -> None:
+        """Announce cancellation and dismiss RuleEditModal with None."""
+        self.announce(message)
         self.dismiss(None)
 
+    @on(Button.Pressed, "#btn-cancel-edit-rule")
+    def action_cancel_button(self) -> None:
+        """Cancel on Cancel button, prompting confirmation if edits are unsaved."""
+        self._confirm_or_dismiss_unsaved(
+            has_unsaved=self._has_unsaved_changes,
+            modal_factory=self._build_unsaved_modal,
+            on_save=self.action_save,
+            on_dismiss=lambda: self._dismiss_cancelled("Cancelled rule editing."),
+            keep_editing_announcement="Returned to rule editor with edits intact.",
+        )
+
     def action_cancel(self) -> None:
-        """Cancel on Escape."""
-        self.announce("Cancelled rule editing dialog.")
-        self.dismiss(None)
+        """Cancel on Escape, prompting confirmation if edits are unsaved."""
+        self._confirm_or_dismiss_unsaved(
+            has_unsaved=self._has_unsaved_changes,
+            modal_factory=self._build_unsaved_modal,
+            on_save=self.action_save,
+            on_dismiss=lambda: self._dismiss_cancelled(
+                "Cancelled rule editing dialog."
+            ),
+            keep_editing_announcement="Returned to rule editor with edits intact.",
+        )
 
 
 class DeleteRuleConfirmModal(ResponsiveModalScreen[bool]):

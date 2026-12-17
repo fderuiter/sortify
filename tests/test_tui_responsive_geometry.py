@@ -839,7 +839,7 @@ def test_all_modals_button_labels_tables_and_sticky_footers(
         catalog_modals = [
             entry for entry in get_catalog_registry() if entry["category"] == "modal"
         ]
-        assert len(catalog_modals) == 36
+        assert len(catalog_modals) == 37
 
         rich_overrides: dict[str, Any] = {
             "extraction_preview_modal": lambda: ExtractionPreviewModal(
