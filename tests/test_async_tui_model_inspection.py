@@ -11,6 +11,7 @@ from unittest.mock import patch
 import pytest
 from textual.widgets import Checkbox, Label, Select, Switch
 from textual.widgets._select import SelectOverlay
+from textual.worker import WorkerCancelled
 
 from app.config import AppSettings
 from app.core.downloader import DownloadManager, DownloadState
@@ -405,6 +406,21 @@ def test_closing_modals_while_inspection_workers_in_flight_is_safe(tmp_path: Pat
             ),
         ):
             async with app.run_test(size=(100, 34)) as pilot:
+
+                async def _drain_workers_ignoring_cancelled() -> None:
+                    for _ in range(20):
+                        if not list(app.workers):
+                            return
+                        try:
+                            await app.workers.wait_for_complete()
+                            return
+                        except WorkerCancelled:
+                            # Dismissing a modal cancels workers owned by that
+                            # modal; yield so done callbacks remove them and
+                            # continue draining any remaining workers while
+                            # letting WorkerFailed propagate.
+                            await asyncio.sleep(0)
+
                 # 1. SettingsModal dismissed while worker is blocked
                 started.clear()
                 gate.clear()
@@ -416,7 +432,7 @@ def test_closing_modals_while_inspection_workers_in_flight_is_safe(tmp_path: Pat
                 settings_modal.dismiss()
                 await pilot.pause(0.02)
                 gate.set()
-                await app.workers.wait_for_complete()
+                await _drain_workers_ignoring_cancelled()
                 await pilot.pause(0.02)
 
                 # 2. ModelManagerModal dismissed while worker is blocked
@@ -430,7 +446,7 @@ def test_closing_modals_while_inspection_workers_in_flight_is_safe(tmp_path: Pat
                 mm.dismiss()
                 await pilot.pause(0.02)
                 gate.set()
-                await app.workers.wait_for_complete()
+                await _drain_workers_ignoring_cancelled()
                 await pilot.pause(0.02)
 
                 # 3. WizardModal dismissed while worker is blocked
@@ -443,7 +459,7 @@ def test_closing_modals_while_inspection_workers_in_flight_is_safe(tmp_path: Pat
                 wiz.dismiss()
                 await pilot.pause(0.02)
                 gate.set()
-                await app.workers.wait_for_complete()
+                await _drain_workers_ignoring_cancelled()
                 await pilot.pause(0.02)
 
     asyncio.run(_run())
