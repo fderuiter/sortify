@@ -839,11 +839,81 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  detect-sync-targets:
+    name: Detect Governance Manifest Changes
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      ruleset_changed: ${{ steps.detect.outputs.ruleset_changed }}
+      metadata_changed: ${{ steps.detect.outputs.metadata_changed }}
+    steps:
+      - name: Checkout main branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Detect Changed Governance Manifests
+        id: detect
+        shell: python
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
+        run: |
+          import os
+          import subprocess
+          from pathlib import Path
+
+          before_sha = os.environ.get("BEFORE_SHA", "").strip()
+          after_sha = os.environ.get("AFTER_SHA", "").strip() or "HEAD"
+          zero_sha = "0" * 40
+
+          changed: set[str] | None = None
+          if before_sha and before_sha != zero_sha:
+              res = subprocess.run(
+                  ["git", "diff", "--name-only", "--no-renames", before_sha, after_sha],
+                  capture_output=True,
+                  text=True,
+                  check=False,
+              )
+              if res.returncode == 0:
+                  changed = {line.strip() for line in res.stdout.splitlines() if line.strip()}
+
+          if changed is None:
+              res = subprocess.run(
+                  ["git", "diff-tree", "--no-commit-id", "--name-only", "-r", "--root", "-m", after_sha],
+                  capture_output=True,
+                  text=True,
+                  check=False,
+              )
+              if res.returncode == 0:
+                  changed = {line.strip() for line in res.stdout.splitlines() if line.strip()}
+
+          if changed is None:
+              ruleset_changed = True
+              metadata_changed = True
+          else:
+              ruleset_changed = ".github/rulesets/main.json" in changed
+              metadata_changed = ".github/repository-metadata.json" in changed
+
+          output_path = os.environ.get("GITHUB_OUTPUT", "")
+          if output_path:
+              with Path(output_path).open("a", encoding="utf-8") as fh:
+                  fh.write(f"ruleset_changed={'true' if ruleset_changed else 'false'}\n")
+                  fh.write(f"metadata_changed={'true' if metadata_changed else 'false'}\n")
+
   sync-main-ruleset:
     name: Sync Main Branch Ruleset
+    needs: [detect-sync-targets]
     if: >-
-      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'workflow_dispatch' && (inputs.task == 'ruleset-sync' || inputs.apply_ruleset == true) && github.ref == 'refs/heads/main')
+      !cancelled() && (
+        (github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.detect-sync-targets.result == 'success' && needs.detect-sync-targets.outputs.ruleset_changed == 'true') ||
+        (github.event_name == 'workflow_dispatch' && (inputs.task == 'ruleset-sync' || inputs.apply_ruleset == true) && github.ref == 'refs/heads/main')
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -1143,9 +1213,12 @@ jobs:
 
   metadata-sync:
     name: Sync Repository Metadata
+    needs: [detect-sync-targets]
     if: >-
-      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'workflow_dispatch' && inputs.task == 'metadata-sync' && github.ref == 'refs/heads/main')
+      !cancelled() && (
+        (github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.detect-sync-targets.result == 'success' && needs.detect-sync-targets.outputs.metadata_changed == 'true') ||
+        (github.event_name == 'workflow_dispatch' && inputs.task == 'metadata-sync' && github.ref == 'refs/heads/main')
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
