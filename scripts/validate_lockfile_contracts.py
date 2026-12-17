@@ -62,6 +62,10 @@ ALLOWED_DEPENDABOT_UPDATE_KEYS = frozenset(
         "allow",
     }
 )
+MAX_DEPENDABOT_OPEN_PRS_BY_ECOSYSTEM: dict[str, int] = {
+    "uv": 5,
+    "github-actions": 2,
+}
 ALLOWED_DEPENDABOT_COOLDOWN_KEYS = frozenset(
     {
         "default-days",
@@ -370,6 +374,33 @@ def _validate_dependabot_schema(
                         errors.append(
                             f".github/dependabot.yml: updates[{idx}].cooldown.{list_key} must be a list of non-empty strings."
                         )
+
+        open_pr_limit = entry.get("open-pull-requests-limit")
+        if open_pr_limit is None:
+            errors.append(
+                f".github/dependabot.yml: updates[{idx}] missing required 'open-pull-requests-limit' integer."
+            )
+        elif (
+            not isinstance(open_pr_limit, int)
+            or isinstance(open_pr_limit, bool)
+            or open_pr_limit <= 0
+        ):
+            errors.append(
+                f".github/dependabot.yml: updates[{idx}].open-pull-requests-limit must be a positive integer, got {open_pr_limit!r}."
+            )
+        else:
+            ecosystem = entry.get("package-ecosystem")
+            max_limit = (
+                MAX_DEPENDABOT_OPEN_PRS_BY_ECOSYSTEM.get(ecosystem)
+                if isinstance(ecosystem, str)
+                else None
+            )
+            if max_limit is not None and open_pr_limit > max_limit:
+                errors.append(
+                    f".github/dependabot.yml: updates[{idx}] ({ecosystem}) open-pull-requests-limit "
+                    f"must be <= {max_limit}, got {open_pr_limit}."
+                )
+
         groups = entry.get("groups")
         if groups is not None:
             if not isinstance(groups, dict):
