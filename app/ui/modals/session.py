@@ -252,18 +252,22 @@ class RecoveryResult(str):
     action: str
     session: dict[str, Any] | None
     sessions: list[dict[str, Any]]
+    handled: bool
 
     def __new__(
         cls,
         action: str,
         session: dict[str, Any] | None = None,
         sessions: list[dict[str, Any]] | None = None,
+        *,
+        handled: bool = False,
     ):
         """Instantiate recovery result string with action and session context."""
         obj = super().__new__(cls, action)
         obj.action = action
         obj.session = session
         obj.sessions = sessions or []
+        obj.handled = bool(handled)
         return obj
 
 
@@ -670,7 +674,6 @@ class MultiSessionRecoveryModal(ResponsiveModalScreen[Any | None]):
 
     def _open_conflict_rollback_confirm(self, selected: dict[str, Any]) -> None:
         """Route conflicted or incomplete-undo session recovery through RollbackConfirmModal."""
-        sid = str(selected.get("session_id") or "Unknown")
 
         def _on_confirm(result: dict[str, Any] | None) -> None:
             if not result or not result.get("confirmed"):
@@ -680,36 +683,21 @@ class MultiSessionRecoveryModal(ResponsiveModalScreen[Any | None]):
             )
             selected_step_ids = result.get("selected_step_ids")
             app_obj = getattr(self, "app", None)
-            run_undo = getattr(app_obj, "run_undo_worker", None)
-            if callable(run_undo):
-                raw_base = selected.get("base_dir")
-                if (
-                    app_obj is not None
-                    and not getattr(app_obj, "base_dir", None)
-                    and isinstance(raw_base, str)
-                    and raw_base
-                ):
-                    app_obj.base_dir = raw_base
-                run_undo(
-                    str(result.get("session_id") or sid),
-                    ignore_missing=allow_missing,
-                    allow_missing=allow_missing,
-                    selected_step_ids=selected_step_ids,
-                )
-                self.sessions = [s for s in self.sessions if s.get("session_id") != sid]
-                self._refresh_table()
-                if not self.sessions:
-                    self.dismiss(
-                        RecoveryResult("rollback", session=selected, sessions=[])
-                    )
-            else:
-                self._rollback_in_progress = True
-                self._set_rollback_controls_disabled(True)
-                self._run_single_rollback_worker(
-                    dict(selected),
-                    allow_missing=allow_missing,
-                    selected_step_ids=selected_step_ids,
-                )
+            raw_base = selected.get("base_dir")
+            if (
+                app_obj is not None
+                and not getattr(app_obj, "base_dir", None)
+                and isinstance(raw_base, str)
+                and raw_base
+            ):
+                app_obj.base_dir = raw_base
+            self._rollback_in_progress = True
+            self._set_rollback_controls_disabled(True)
+            self._run_single_rollback_worker(
+                dict(selected),
+                allow_missing=allow_missing,
+                selected_step_ids=selected_step_ids,
+            )
 
         self.app.push_screen(
             RollbackConfirmModal(session_info=selected, auto_select_clean_only=True),
@@ -725,8 +713,12 @@ class MultiSessionRecoveryModal(ResponsiveModalScreen[Any | None]):
         selected_step_ids: list[Any] | None = None,
     ) -> None:
         """Execute abandoned-session rollback off the UI thread."""
+        import sqlite3
+
         from app.core.session_catalog import (
             RecoveryRollbackResult,
+            find_abandoned_sessions,
+            list_sessions,
             roll_back_abandoned_session,
         )
 
@@ -752,6 +744,33 @@ class MultiSessionRecoveryModal(ResponsiveModalScreen[Any | None]):
                 selected_step_ids=selected_step_ids,
             )
 
+        fully_rolled_back = bool(outcome) and bool(
+            getattr(outcome, "rollback_completed", bool(outcome))
+        )
+        refreshed_session: dict[str, Any] | None = None
+        if not fully_rolled_back:
+            with contextlib.suppress(
+                OSError, RuntimeError, ValueError, LookupError, sqlite3.Error
+            ):
+                abandoned_now = find_abandoned_sessions()
+                for cand in abandoned_now:
+                    if str(cand.get("session_id") or "") == sid:
+                        refreshed_session = dict(cand)
+                        break
+            if refreshed_session is None:
+                with contextlib.suppress(
+                    OSError, RuntimeError, ValueError, LookupError, sqlite3.Error
+                ):
+                    for cand in list_sessions():
+                        if str(cand.get("session_id") or "") == sid:
+                            merged = dict(selected)
+                            if cand.get("status"):
+                                merged["status"] = cand["status"]
+                            if cand.get("step_count") is not None:
+                                merged["step_count"] = cand["step_count"]
+                            refreshed_session = merged
+                            break
+
         call_from_thread = getattr(app_obj, "call_from_thread", None)
         if callable(call_from_thread):
             with contextlib.suppress(AppError, ScreenError, RuntimeError, LookupError):
@@ -759,12 +778,14 @@ class MultiSessionRecoveryModal(ResponsiveModalScreen[Any | None]):
                     self._on_single_rollback_complete,
                     selected,
                     outcome,
+                    refreshed_session,
                 )
 
     def _on_single_rollback_complete(
         self,
         selected: dict[str, Any],
         outcome: Any,
+        refreshed_session: dict[str, Any] | None = None,
     ) -> None:
         """Handle single-session recovery rollback completion on the UI thread."""
         self._rollback_in_progress = False
@@ -774,14 +795,51 @@ class MultiSessionRecoveryModal(ResponsiveModalScreen[Any | None]):
 
         sid = str(selected.get("session_id") or "Unknown")
         succeeded = bool(outcome)
-        if not succeeded:
-            raw_reason = (
-                getattr(outcome, "message", None) or "Rollback did not complete."
-            )
-            reason = scrub_user_home_paths(str(raw_reason))
-            self.announce(
-                f"Session recovery failed for '{sid}': {reason} Session files and safety storage preserved."
-            )
+        rollback_completed = bool(getattr(outcome, "rollback_completed", succeeded))
+        restored_count = int(getattr(outcome, "restored_count", 0) or 0)
+        fully_rolled_back = succeeded and rollback_completed
+
+        if not fully_rolled_back:
+            updated_sessions: list[dict[str, Any]] = []
+            outcome_status = str(getattr(outcome, "session_status", "") or "").strip()
+            for sess in self.sessions:
+                if str(sess.get("session_id") or "") == sid:
+                    if refreshed_session is not None:
+                        updated_sessions.append(dict(refreshed_session))
+                    elif outcome_status:
+                        updated_sessions.append({**sess, "status": outcome_status})
+                    else:
+                        updated_sessions.append(sess)
+                else:
+                    updated_sessions.append(sess)
+            self.sessions = updated_sessions
+            self._refresh_table()
+
+            if restored_count > 0:
+                action_scan = getattr(self.app, "action_scan_directory", None)
+                if callable(action_scan) and getattr(self.app, "base_dir", None):
+                    with contextlib.suppress(
+                        AppError, ScreenError, RuntimeError, OSError
+                    ):
+                        action_scan()
+
+            if not succeeded:
+                raw_reason = (
+                    getattr(outcome, "message", None) or "Rollback did not complete."
+                )
+                reason = scrub_user_home_paths(str(raw_reason))
+                if restored_count > 0:
+                    self.announce(
+                        f"Session recovery partially failed for '{sid}' ({restored_count} file(s) restored): {reason} Session files and safety storage preserved."
+                    )
+                else:
+                    self.announce(
+                        f"Session recovery failed for '{sid}': {reason} Session files and safety storage preserved."
+                    )
+            else:
+                self.announce(
+                    f"Partially rolled back session '{sid}' ({restored_count} file(s) restored). Remaining conflicted items kept in recovery."
+                )
             return
 
         action_scan = getattr(self.app, "action_scan_directory", None)
@@ -793,7 +851,14 @@ class MultiSessionRecoveryModal(ResponsiveModalScreen[Any | None]):
         self.sessions = [s for s in self.sessions if s.get("session_id") != sid]
         self._refresh_table()
         if not self.sessions:
-            self.dismiss(RecoveryResult("rollback", session=selected, sessions=[]))
+            self.dismiss(
+                RecoveryResult(
+                    "rollback",
+                    session=selected,
+                    sessions=[],
+                    handled=True,
+                )
+            )
 
     @on(Button.Pressed, "#btn-cancel")
     def action_cancel(self) -> None:
@@ -3128,7 +3193,13 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
         """Execute session rollback asynchronously in background worker thread."""
         app_obj = getattr(self, "app", None)
         try:
-            from app.core.pipeline import SortPipeline
+            import sqlite3
+
+            from app.core.pipeline import (
+                RollbackOutcome,
+                SortPipeline,
+                parse_rollback_outcome,
+            )
             from app.core.session_catalog import list_sessions
 
             effective_allow_missing = bool(allow_missing or ignore_missing)
@@ -3155,57 +3226,122 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 allow_missing=effective_allow_missing,
                 selected_step_ids=selected_step_ids,
             )
-            if "error" in undo_result.summary:
-                raise RuntimeError(str(undo_result.summary["error"]))
-            restored_count = int(
-                undo_result.summary.get("restored", len(undo_result.moved))
-            )
-            trashed_remaining = int(
-                undo_result.summary.get("trashed_unrestorable")
-                or len(undo_result.trashed)
-                or 0
-            )
-            missing_count = (
-                0
-                if undo_result.rollback_completed
-                else int(undo_result.summary.get("missing_count") or 0)
-            )
-            refreshed_sessions = list_sessions()
+            outcome = parse_rollback_outcome(undo_result)
+            refreshed_sessions: list[dict[str, Any]] | None = None
+            with contextlib.suppress(
+                OSError, RuntimeError, ValueError, LookupError, sqlite3.Error
+            ):
+                refreshed_sessions = list_sessions()
 
             if not (self.is_mounted or self.is_attached):
                 return
+            if outcome.succeeded:
+                if app_obj and getattr(app_obj, "call_from_thread", None):
+                    with contextlib.suppress(
+                        AppError, ScreenError, RuntimeError, LookupError
+                    ):
+                        app_obj.call_from_thread(
+                            self._on_rollback_success,
+                            session_id,
+                            outcome.restored_count,
+                            outcome.trashed_remaining,
+                            outcome.missing_count,
+                            refreshed_sessions,
+                        )
+                else:
+                    self._on_rollback_success(
+                        session_id,
+                        outcome.restored_count,
+                        outcome.trashed_remaining,
+                        outcome.missing_count,
+                        refreshed_sessions,
+                    )
+            elif app_obj and getattr(app_obj, "call_from_thread", None):
+                with contextlib.suppress(
+                    AppError, ScreenError, RuntimeError, LookupError
+                ):
+                    app_obj.call_from_thread(
+                        self._on_rollback_failure,
+                        session_id,
+                        outcome,
+                        refreshed_sessions,
+                    )
+            else:
+                self._on_rollback_failure(session_id, outcome, refreshed_sessions)
+        except Exception as err:
+            if not (self.is_mounted or self.is_attached):
+                return
+            from app.core.pipeline import RollbackOutcome
+
+            err_outcome = RollbackOutcome(
+                succeeded=False,
+                rollback_completed=False,
+                restored_count=0,
+                failed_count=1,
+                session_status="",
+                disk_mutated=False,
+                missing_count=0,
+                trashed_remaining=0,
+                error_message=str(err),
+            )
             if app_obj and getattr(app_obj, "call_from_thread", None):
                 with contextlib.suppress(
                     AppError, ScreenError, RuntimeError, LookupError
                 ):
                     app_obj.call_from_thread(
-                        self._on_rollback_success,
-                        session_id,
-                        restored_count,
-                        trashed_remaining,
-                        missing_count,
-                        refreshed_sessions,
+                        self._on_rollback_failure, session_id, err_outcome, None
                     )
             else:
-                self._on_rollback_success(
-                    session_id,
-                    restored_count,
-                    trashed_remaining,
-                    missing_count,
-                    refreshed_sessions,
-                )
-        except Exception as err:
-            if not (self.is_mounted or self.is_attached):
-                return
-            if app_obj and getattr(app_obj, "call_from_thread", None):
-                with contextlib.suppress(
-                    AppError, ScreenError, RuntimeError, LookupError
-                ):
-                    app_obj.call_from_thread(self._on_rollback_failure, session_id, err)
-            else:
-                self._on_rollback_failure(session_id, err)
+                self._on_rollback_failure(session_id, err_outcome, None)
         finally:
             self._rollback_pipeline = None
+
+    def _apply_rollback_session_refresh(
+        self,
+        session_id: str,
+        *,
+        restored_count: int,
+        refreshed_sessions: list[dict[str, Any]] | None,
+        outcome_status: str = "",
+    ) -> None:
+        """Refresh sessions table, move cache, active search, and mutation flag on UI thread."""
+        prev_sess = self._find_session(session_id)
+        prev_status = (
+            str(prev_sess.get("status") or "").strip().lower()
+            if prev_sess is not None
+            else None
+        )
+        prev_steps = (
+            int(prev_sess.get("step_count") or 0) if prev_sess is not None else None
+        )
+
+        if refreshed_sessions is not None:
+            self.sessions = self._filter_visible_sessions(refreshed_sessions)
+        self._session_moves_cache.pop(session_id, None)
+
+        new_sess = self._find_session(session_id)
+        new_status = (
+            str(new_sess.get("status") or "").strip().lower()
+            if new_sess is not None
+            else (outcome_status.strip().lower() or None)
+        )
+        new_steps = (
+            int(new_sess.get("step_count") or 0) if new_sess is not None else None
+        )
+        status_changed = (
+            prev_status is not None
+            and new_status is not None
+            and new_status != prev_status
+        )
+        steps_changed = (
+            prev_steps is not None and new_steps is not None and new_steps != prev_steps
+        )
+        if restored_count > 0 or status_changed or steps_changed:
+            self.has_mutations = True
+
+        self._rebuild_sessions_table(preferred_sid=session_id)
+        if self._search_query:
+            self._execute_move_search(self._search_query)
 
     def _on_rollback_success(
         self,
@@ -3221,31 +3357,11 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
             return
         from app.core.plan_format import format_session_rollback_outcome
 
-        prev_sess = self._find_session(session_id)
-        prev_status = (
-            str(prev_sess.get("status") or "").strip().lower()
-            if prev_sess is not None
-            else None
+        self._apply_rollback_session_refresh(
+            session_id,
+            restored_count=restored_count,
+            refreshed_sessions=refreshed_sessions,
         )
-
-        if refreshed_sessions is not None:
-            self.sessions = self._filter_visible_sessions(refreshed_sessions)
-        self._session_moves_cache.pop(session_id, None)
-
-        new_sess = self._find_session(session_id)
-        new_status = (
-            str(new_sess.get("status") or "").strip().lower()
-            if new_sess is not None
-            else None
-        )
-        if restored_count > 0 or (
-            prev_status is not None and new_status != prev_status
-        ):
-            self.has_mutations = True
-
-        self._rebuild_sessions_table(preferred_sid=session_id)
-        if self._search_query:
-            self._execute_move_search(self._search_query)
 
         msg, notif_type = format_session_rollback_outcome(
             session_id,
@@ -3284,15 +3400,39 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
         self.query_one("#btn-cancel", Button).disabled = False
         self.query_one("#btn-export", Button).disabled = False
 
-    def _on_rollback_failure(self, session_id: str, err: Exception) -> None:
+    def _on_rollback_failure(
+        self,
+        session_id: str,
+        err: Any,
+        refreshed_sessions: list[dict[str, Any]] | None = None,
+    ) -> None:
         """Handle session undo failure on main thread."""
+        from app.core.pipeline import RollbackOutcome
+
         self._rollback_in_progress = False
         if not (self.is_mounted and self.is_attached):
             return
-        lbl_status = self.query_one("#lbl-rollback-status", Label)
-        lbl_status.update(f"❌ Undo failed: {err}")
 
-        msg = f"Undo failed for session {session_id[:8]}...: {err}"
+        if isinstance(err, RollbackOutcome):
+            restored_count = err.restored_count
+            outcome_status = err.session_status
+            display_error = err.format_failure_message()
+        else:
+            restored_count = 0
+            outcome_status = ""
+            display_error = str(err)
+
+        self._apply_rollback_session_refresh(
+            session_id,
+            restored_count=restored_count,
+            refreshed_sessions=refreshed_sessions,
+            outcome_status=outcome_status,
+        )
+
+        lbl_status = self.query_one("#lbl-rollback-status", Label)
+        lbl_status.update(f"❌ Undo failed: {display_error}")
+
+        msg = f"Undo failed for session {session_id[:8]}...: {display_error}"
         self.announce(msg)
         try:
             from app.ui.notifications import notify
@@ -3303,12 +3443,11 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
 
         self.query_one("#btn-cancel", Button).disabled = False
         self.query_one("#btn-export", Button).disabled = False
-        self.query_one("#btn-rollback-session", Button).disabled = False
 
         self.app.push_screen(
             RollbackErrorModal(
                 title="Undo Failed",
-                error_message=str(err),
+                error_message=display_error,
                 settings=getattr(self.app, "settings", None),
             )
         )
