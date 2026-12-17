@@ -9,6 +9,7 @@ import sys
 from typing import TYPE_CHECKING, Any
 
 from app.cli.confirmation import add_confirmation_args, require_confirmation
+from app.cli.dry_run import build_dry_run_payload
 from app.cli.error_emitter import emit_cli_error
 from app.cli.settings_args import (
     DAEMON_SORT_OVERRIDE_ACTIONS,
@@ -504,16 +505,15 @@ def handle_model_command(args: argparse.Namespace, settings: AppSettings) -> boo
         bundle_status = bundle.get("disk_bundle_status") or bundle.get("bundle_status")
 
         if dry_run:
-            payload = {
-                "status": "removed",
-                "dry_run": True,
-                "removed": False,
-                "model_dir": bundle_dir,
-                "size_bytes": size_bytes,
-                "freed_bytes": size_bytes,
-                "bundle_status": bundle_status,
-                "files": bundle.get("files", {}),
-            }
+            payload = build_dry_run_payload(
+                removed=False,
+                model_dir=bundle_dir,
+                size_bytes=size_bytes,
+                freed_bytes=0,
+                estimated_freed_bytes=size_bytes,
+                bundle_status=bundle_status,
+                files=bundle.get("files", {}),
+            )
             if is_json:
                 print(json.dumps(payload, indent=2))
             elif not quiet:

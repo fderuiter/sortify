@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "649b732529e55d7e9c41d897a0e5deb55b9af86df6c43b94467ed1ee8abbcef4"
+    "checksum": "7c6d5da19bd489c8249105495b3353d0216416798e7e7781e2014be333f1679d"
   },
   "cli": [
     {
@@ -253,17 +253,6 @@
         "default": null,
         "help": "Destination directory for sorted files",
         "type": "str"
-      },
-      "method": "add_argument"
-    },
-    {
-      "args": [
-        "--dry-run"
-      ],
-      "caller": "parser_sort",
-      "keywords": {
-        "action": "store_true",
-        "help": "Perform dry run analysis without executing physical moves"
       },
       "method": "add_argument"
     },

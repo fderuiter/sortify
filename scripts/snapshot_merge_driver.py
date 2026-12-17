@@ -13,6 +13,7 @@ import os
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+from typing import Any
 
 from scripts.snapshot_utils import (
     compute_payload_checksum,
@@ -282,13 +283,105 @@ def merge_class_item(
     }
 
 
-def merge_cli_calls(ours_cli: list, theirs_cli: list) -> list:
-    """Merge list of CLI argument call dictionaries preserving additions."""
-    merged = list(ours_cli)
+def _cli_call_key(item: Any) -> tuple[str, str, tuple[str, ...]] | None:
+    """Return a stable identity key for a CLI argument call entry."""
+    if not isinstance(item, dict):
+        return None
+    args = item.get("args", [])
+    if isinstance(args, list):
+        args_key = tuple(str(a) for a in args)
+    else:
+        args_key = (str(args),)
+    return (
+        str(item.get("caller", "")),
+        str(item.get("method", "")),
+        args_key,
+    )
+
+
+def merge_cli_calls(
+    ours_cli: list,
+    theirs_cli: list,
+    base_cli: list | None = None,
+) -> tuple[bool, list]:
+    """Perform a 3-way merge on CLI argument call dictionaries.
+
+    Respects deletions and in-place modifications relative to ``base_cli`` while
+    preserving additions from both branches and failing closed on true
+    modify/modify or modify/delete collisions.
+    """
+    if base_cli is None:
+        merged = list(ours_cli)
+        for item in theirs_cli:
+            if item not in merged:
+                merged.append(item)
+        return True, merged
+
+    base_map: dict[tuple[str, str, tuple[str, ...]], dict] = {}
+    ours_map: dict[tuple[str, str, tuple[str, ...]], dict] = {}
+    theirs_map: dict[tuple[str, str, tuple[str, ...]], dict] = {}
+    ordered_keys: list[tuple[str, str, tuple[str, ...]]] = []
+
+    for item in base_cli:
+        key = _cli_call_key(item)
+        if key is None or key in base_map:
+            return False, []
+        base_map[key] = item
+
+    for item in ours_cli:
+        key = _cli_call_key(item)
+        if key is None or key in ours_map:
+            return False, []
+        ours_map[key] = item
+        ordered_keys.append(key)
+
     for item in theirs_cli:
-        if item not in merged:
-            merged.append(item)
-    return merged
+        key = _cli_call_key(item)
+        if key is None or key in theirs_map:
+            return False, []
+        theirs_map[key] = item
+        if key not in ours_map:
+            ordered_keys.append(key)
+
+    merged: list[dict] = []
+    for key in ordered_keys:
+        in_base = key in base_map
+        in_ours = key in ours_map
+        in_theirs = key in theirs_map
+
+        if in_ours and in_theirs:
+            ours_item = ours_map[key]
+            theirs_item = theirs_map[key]
+            if ours_item == theirs_item:
+                merged.append(ours_item)
+            elif in_base and ours_item == base_map[key]:
+                merged.append(theirs_item)
+            elif in_base and theirs_item == base_map[key]:
+                merged.append(ours_item)
+            else:
+                return False, []
+        elif in_ours:
+            ours_item = ours_map[key]
+            if not in_base:
+                merged.append(ours_item)
+            elif ours_item == base_map[key]:
+                # Deleted in theirs, unchanged in ours -> honor deletion
+                continue
+            else:
+                # Modified in ours, deleted in theirs -> true conflict
+                return False, []
+        elif in_theirs:
+            theirs_item = theirs_map[key]
+            if not in_base:
+                merged.append(theirs_item)
+            elif theirs_item == base_map[key]:
+                # Deleted in ours, unchanged in theirs -> honor deletion
+                continue
+            else:
+                # Modified in theirs, deleted in ours -> true conflict
+                return False, []
+
+    return True, merged
 
 
 def three_way_json_merge(
@@ -335,7 +428,10 @@ def three_way_json_merge(
     theirs_cli = theirs_payload.get("cli", [])
 
     if base_cli or ours_cli or theirs_cli:
-        merged_payload["cli"] = merge_cli_calls(ours_cli, theirs_cli)
+        cli_ok, merged_cli = merge_cli_calls(ours_cli, theirs_cli, base_cli=base_cli)
+        if not cli_ok:
+            return False, {}
+        merged_payload["cli"] = merged_cli
 
     # Merge any remaining arbitrary dict keys
     all_keys = (

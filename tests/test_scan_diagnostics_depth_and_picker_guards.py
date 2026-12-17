@@ -1116,6 +1116,7 @@ def test_cli_non_empty_mixed_folder_skipped_subfolder_notices(
         [
             "sort",
             str(ws_live),
+            "--yes",
             "--decline-ai-consent",
             "--skip-wizard",
             "--non-interactive",
@@ -1138,6 +1139,7 @@ def test_cli_non_empty_mixed_folder_skipped_subfolder_notices(
         [
             "sort",
             str(ws_live_q),
+            "--yes",
             "--quiet",
             "--decline-ai-consent",
             "--skip-wizard",
