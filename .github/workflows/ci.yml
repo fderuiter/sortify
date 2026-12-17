@@ -8,14 +8,15 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
-# A new push or workflow_dispatch cancels superseded in-progress runs on pull
-# requests and feature branches. On main (refs/heads/main), runs share a
-# stable ci-main concurrency group with cancel-in-progress disabled so
-# concurrent dispatches queue behind the active main run without cancelling
-# it (documentation deployment runs independently in .github/workflows/docs.yml).
+# Pull request events (including closed/merged PRs) key directly on
+# pull_request.number and cancel superseded or queued runs, matching pypi.yml
+# and release.yml. Non-PR events (merge_group and workflow_dispatch) never
+# cancel in-progress runs; dispatches on main (refs/heads/main) share a stable
+# ci-main concurrency group so concurrent dispatches queue behind the active
+# main run (documentation deployment runs independently in .github/workflows/docs.yml).
 concurrency:
-  group: ci-${{ (github.ref == 'refs/heads/main' && 'main') || (github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number)) || github.head_ref || github.ref_name }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: ci-${{ github.event.pull_request.number || (github.ref == 'refs/heads/main' && 'main') || github.head_ref || github.ref_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Least privilege: deny all permissions at workflow level; each job requests only what it needs.
 permissions: {}
