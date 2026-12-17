@@ -53,6 +53,8 @@ nav:
   - Troubleshooting: troubleshooting.md
   - Operational Runbooks:
     - Ledger Reconciliation: runbooks/ledger_reconciliation.md
+  - Releases:
+    - v0.1.0: releases/v0.1.0.md
   - Developer Reference:
     - Internal API Tutorials:
       - Stateful ML Analyzer Clustering: tutorials/01_ml_analyzer_clustering.md

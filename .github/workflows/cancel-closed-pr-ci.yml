@@ -10,7 +10,7 @@ on:
     branches: [ main ]
 
 concurrency:
-  group: ci-${{ (github.ref == 'refs/heads/main' && format('main-{0}', github.run_id)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && format('{0}:{1}', github.event.pull_request.head.repo.full_name, github.head_ref)) || github.head_ref || github.ref_name }}
+  group: ci-${{ (github.ref == 'refs/heads/main' && 'main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && format('{0}:{1}', github.event.pull_request.head.repo.full_name, github.head_ref)) || github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 permissions: {}

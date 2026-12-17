@@ -1587,6 +1587,21 @@ def test_pypi_workflow_triggers_permissions_pinning_and_oidc_isolation():
     )
     assert build_step is not None
 
+    validate_notes_step = next(
+        (
+            s
+            for s in build_steps
+            if "scripts/validate_release_notes.py" in s.get("run", "")
+        ),
+        None,
+    )
+    assert validate_notes_step is not None
+    assert (
+        build_steps.index(tag_step)
+        < build_steps.index(validate_notes_step)
+        < build_steps.index(build_step)
+    )
+
     smoke_step = next(
         (
             s
@@ -1714,3 +1729,101 @@ def test_pypi_workflow_tag_version_validation_script(tmp_path):
             check=False,
         )
         assert res.returncode != 0, f"Expected failure for invalid tag {invalid_tag!r}"
+
+
+def _load_sync_release_notes_workflow():
+    workflow_path = os.path.join(".github", "workflows", "sync-release-notes.yml")
+    assert os.path.exists(workflow_path), f"Workflow file missing: {workflow_path}"
+    with open(workflow_path, encoding="utf-8") as f:
+        return yaml.safe_load(f)
+
+
+def test_sync_release_notes_workflow_triggers_permissions_pinning_and_skip_behavior():
+    """Verify sync-release-notes.yml uses least-privilege jobs, SHA pins, and skips unreleased push tags."""
+    import re
+
+    full_sha_re = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
+    workflow = _load_sync_release_notes_workflow()
+
+    triggers = workflow.get("on", workflow.get(True))
+    assert isinstance(triggers, dict)
+    assert triggers.get("release") == {"types": ["published"]}
+
+    push_trigger = triggers.get("push") or {}
+    assert push_trigger.get("branches") == ["main"]
+    assert "docs/releases/*.md" in (push_trigger.get("paths") or [])
+
+    dispatch_inputs = (triggers.get("workflow_dispatch") or {}).get("inputs") or {}
+    tag_input = dispatch_inputs.get("tag") or {}
+    assert tag_input.get("type") == "string"
+    assert tag_input.get("required") is True
+
+    assert workflow.get("permissions") == {}
+    concurrency = workflow.get("concurrency") or {}
+    assert concurrency.get("cancel-in-progress") is False
+
+    jobs = workflow.get("jobs") or {}
+    assert set(jobs) == {"validate", "sync"}
+
+    validate_job = jobs["validate"]
+    assert validate_job.get("runs-on") == "ubuntu-latest"
+    assert validate_job.get("timeout-minutes") == 10
+    assert validate_job.get("permissions") == {"contents": "read"}
+    validate_steps = validate_job.get("steps") or []
+    for step in validate_steps:
+        if "uses" in step:
+            assert full_sha_re.match(step["uses"]), (
+                f"Action must be pinned to 40-char SHA, got {step['uses']!r}"
+            )
+    validate_checkouts = _steps_using(validate_steps, "actions/checkout@")
+    assert len(validate_checkouts) == 1
+    assert (validate_checkouts[0].get("with") or {}).get("persist-credentials") is False
+
+    resolve_step = next(
+        (
+            s
+            for s in validate_steps
+            if "scripts/validate_release_notes.py" in s.get("run", "")
+        ),
+        None,
+    )
+    assert resolve_step is not None
+    assert resolve_step.get("shell") == "python"
+    assert "${{" not in resolve_step.get("run", "")
+
+    sync_job = jobs["sync"]
+    assert sync_job.get("runs-on") == "ubuntu-latest"
+    assert sync_job.get("timeout-minutes") == 10
+    assert sync_job.get("needs") == ["validate"]
+    assert sync_job.get("permissions") == {"contents": "write"}
+    sync_steps = sync_job.get("steps") or []
+    for step in sync_steps:
+        if "uses" in step:
+            assert full_sha_re.match(step["uses"]), (
+                f"Action must be pinned to 40-char SHA, got {step['uses']!r}"
+            )
+    sync_checkouts = _steps_using(sync_steps, "actions/checkout@")
+    assert len(sync_checkouts) == 1
+    assert (sync_checkouts[0].get("with") or {}).get("persist-credentials") is False
+
+    edit_step = next(
+        (s for s in sync_steps if "gh release edit" in s.get("run", "")),
+        None,
+    )
+    assert edit_step is not None
+    edit_run = edit_step.get("run", "")
+    assert "--notes-file" in edit_run
+    assert "gh release view" in edit_run
+    assert 'EVENT_NAME" = "push"' in edit_run
+    assert "${{" not in edit_run
+    assert (edit_step.get("env") or {}).get("GH_TOKEN") == "${{ secrets.GITHUB_TOKEN }}"
+
+
+def test_mkdocs_nav_includes_v0_1_0_release_notes():
+    """Verify mkdocs.yml exposes docs/releases/v0.1.0.md in the Releases navigation section."""
+    from pathlib import Path
+
+    mkdocs_text = Path("mkdocs.yml").read_text(encoding="utf-8")
+    assert "- Releases:" in mkdocs_text
+    assert "releases/v0.1.0.md" in mkdocs_text
+    assert Path("docs/releases/v0.1.0.md").is_file()

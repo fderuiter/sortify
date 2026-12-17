@@ -12,6 +12,8 @@ on:
       - '.github/workflows/pypi.yml'
       - 'LICENSE'
       - 'README.md'
+      - 'docs/releases/**'
+      - 'scripts/validate_release_notes.py'
       - 'pyproject.toml'
       - 'uv.lock'
   workflow_dispatch:
@@ -69,6 +71,10 @@ jobs:
               )
               sys.exit(1)
           print(f"Verified release tag {tag!r} matches pyproject.toml version {version!r}.")
+
+      - name: Validate release notes
+        run: |
+          uv run python scripts/validate_release_notes.py
 
       - name: Build wheel and sdist
         run: |

@@ -1,0 +1,186 @@
+name: Sync Release Notes
+
+# Treats docs/releases/<tag>.md as the single source of truth for GitHub Release
+# bodies. Validates checked-in notes in a read-only job before syncing them to
+# existing GitHub Releases in a scoped write job.
+on:
+  release:
+    types: [published]
+  push:
+    branches: [ main ]
+    paths:
+      - 'docs/releases/*.md'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to sync from docs/releases/<tag>.md (e.g. v0.1.0)'
+        required: true
+        type: string
+
+# Serialize syncs per release tag or branch without cancelling in-flight updates.
+concurrency:
+  group: sync-release-notes-${{ github.event.release.tag_name || inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+# Least privilege: deny all permissions at workflow level; each job requests only what it needs.
+permissions: {}
+
+jobs:
+  validate:
+    name: Validate Release Notes
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      tags: ${{ steps.resolve.outputs.tags }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'push' && 0 || 1 }}
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Resolve and validate target release notes
+        id: resolve
+        shell: python
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          safe_tag_re = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+          event_name = os.environ.get("EVENT_NAME", "").strip()
+          tags: list[str] = []
+
+          if event_name == "release":
+              tag = os.environ.get("RELEASE_TAG", "").strip()
+              if tag:
+                  tags.append(tag)
+          elif event_name == "workflow_dispatch":
+              tag = os.environ.get("INPUT_TAG", "").strip()
+              if tag:
+                  tags.append(tag)
+          elif event_name == "push":
+              before_sha = os.environ.get("BEFORE_SHA", "").strip()
+              diff_range = ""
+              if (
+                  before_sha
+                  and set(before_sha) != {"0"}
+                  and subprocess.run(
+                      ["git", "cat-file", "-e", f"{before_sha}^{{commit}}"],
+                      capture_output=True,
+                      check=False,
+                  ).returncode
+                  == 0
+              ):
+                  diff_range = f"{before_sha}..HEAD"
+              elif (
+                  subprocess.run(
+                      ["git", "rev-parse", "--verify", "HEAD~1"],
+                      capture_output=True,
+                      check=False,
+                  ).returncode
+                  == 0
+              ):
+                  diff_range = "HEAD~1..HEAD"
+
+              if diff_range:
+                  changed = subprocess.check_output(
+                      [
+                          "git",
+                          "diff",
+                          "--name-only",
+                          "--diff-filter=AM",
+                          diff_range,
+                          "--",
+                          "docs/releases/*.md",
+                      ],
+                      text=True,
+                  ).splitlines()
+              else:
+                  changed = [
+                      p.as_posix()
+                      for p in sorted(Path("docs/releases").glob("*.md"))
+                  ]
+
+              for raw_path in changed:
+                  path = Path(raw_path.strip())
+                  if path.parent.as_posix() == "docs/releases" and path.suffix == ".md":
+                      tags.append(path.stem)
+
+          tags = sorted(set(tags))
+          if event_name in {"release", "workflow_dispatch"} and not tags:
+              print(f"ERROR: No target release tag resolved for event {event_name!r}.", file=sys.stderr)
+              sys.exit(1)
+
+          for tag in tags:
+              if not safe_tag_re.fullmatch(tag):
+                  print(f"ERROR: Unsafe release tag {tag!r}.", file=sys.stderr)
+                  sys.exit(1)
+              res = subprocess.run(
+                  [sys.executable, "scripts/validate_release_notes.py", "--tag", tag],
+                  check=False,
+              )
+              if res.returncode != 0:
+                  sys.exit(res.returncode)
+
+          github_output = os.environ.get("GITHUB_OUTPUT", "")
+          if github_output:
+              with open(github_output, "a", encoding="utf-8") as fh:
+                  fh.write(f"tags={json.dumps(tags)}\n")
+          print(f"Validated release notes for tag(s): {tags}")
+
+  sync:
+    name: Sync GitHub Release Body
+    needs: [validate]
+    if: needs.validate.outputs.tags != '' && needs.validate.outputs.tags != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Sync validated release notes to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          TAGS_JSON: ${{ needs.validate.outputs.tags }}
+        run: |
+          set -euo pipefail
+          mapfile -t tags < <(python3 -c 'import json, os; [print(t) for t in json.loads(os.environ["TAGS_JSON"])]')
+          for tag in "${tags[@]}"; do
+            notes_file="docs/releases/${tag}.md"
+            if [ ! -f "$notes_file" ]; then
+              echo "ERROR: Missing release notes file: ${notes_file}" >&2
+              exit 1
+            fi
+            if ! gh release view "$tag" >/dev/null 2>&1; then
+              if [ "$EVENT_NAME" = "push" ]; then
+                echo "No published GitHub Release exists for tag '${tag}' yet; skipping sync."
+                continue
+              fi
+              echo "ERROR: GitHub Release '${tag}' does not exist." >&2
+              exit 1
+            fi
+            gh release edit "$tag" --notes-file "$notes_file"
+            echo "Synced ${notes_file} to GitHub Release ${tag}."
+          done
