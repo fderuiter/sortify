@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "22ab65e58da3a7a61427c5f7836c3f0971ea9be9af474f6d2a9865fc5b3f226d"
+    "checksum": "c8650382f061f112ff76bf8b9ad0d119cada32dd159cdbd87b179ffc2735f34c"
   },
   "classes": [
     {
@@ -46,6 +46,11 @@
               "annotation": "Any | None",
               "default": "None",
               "name": "runtime_settings"
+            },
+            {
+              "annotation": "Any | None",
+              "default": "None",
+              "name": "sensitivity_evaluator"
             }
           ],
           "returns": null

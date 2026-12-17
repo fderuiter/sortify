@@ -210,13 +210,13 @@ The `ledger` and `quarantine` sub-actions each accept `--json`, `--quiet`/`-q` a
 
 ## Dual-Barrier Sensitivity Compliance System
 
-Sortify enforces defense-in-depth protection for sensitive documents (e.g. medical, financial, legal, PII) across both staging and physical execution phases.
+Sortify enforces defense-in-depth protection for sensitive documents (e.g. medical, financial, legal, PII) across both staging and physical execution phases, decoupling compliance sensitivity evaluation (`SensitivityEvaluator`) from folder taxonomy routing (`JevClassifierEngine`).
 
 ### 1. Upstream Staging Barrier (Phase 0)
-The `QuarantineInterceptorService` integrates with `JevClassifierEngine` during Phase 0 triage. Any document assigned a sensitive rating (matching `AUTO_QUARANTINE_RATINGS`, such as `CRITICAL` or `HIGH`) is immediately transitioned to `QUARANTINED` status with policy action `sensitivity_hold` and logged in `quarantine_records`. The `ContinuousWatchdogDaemon` recognizes `sensitivity_hold` as terminal, halting fast-path plan generation or Phase 2 slow-path classification.
+The `QuarantineInterceptorService` integrates with `SensitivityEvaluator` (registered as a thread-safe singleton in `SharedModelRegistry`) during Phase 0 triage. `SensitivityEvaluator` inspects filename stems and extracted 4 KB text snippets independently across `CRITICAL`, `HIGH`, `MEDIUM`, and `LOW` tiers without using file extensions as negative or overriding signals. Any document assigned a sensitive rating matching `AUTO_QUARANTINE_RATINGS` (such as `CRITICAL` or `HIGH`) is immediately transitioned to `QUARANTINED` status with policy action `sensitivity_hold` and explicit matched sensitivity rule IDs logged in `quarantine_records`. The `ContinuousWatchdogDaemon` recognizes `sensitivity_hold` as terminal, halting fast-path plan generation or Phase 2 slow-path classification.
 
 ### 2. Downstream Execution Barrier (Physical Moves)
-During plan move execution in `AsyncMoveEngine`, plan node sensitivity metadata (`sensitivity_rating`, `sensitivity_score`) recorded by `IncrementalAnalyzer` is evaluated prior to physical move execution. If a plan node contains a sensitive rating matching `AUTO_QUARANTINE_RATINGS`, standard folder movement is blocked and the file is safely redirected to the compliance quarantine directory (`_Compliance_Quarantine` or configured `QUARANTINE_DIR_NAME`) with audit logging recorded in `quarantine_records`.
+During plan generation, `IncrementalAnalyzer` records decoupled sensitivity metadata (`sensitivity_rating`, `sensitivity_score`, `sensitivity_matched_rules`, `sensitivity_rule_version`) from `SensitivityEvaluator` onto `SortingPlanNodeModel` while keeping `JevClassifierEngine` focused on folder category and archival priority. During physical move execution in `AsyncMoveEngine`, plan node sensitivity metadata is evaluated prior to relocation. If an unapproved plan node contains a sensitive rating matching `AUTO_QUARANTINE_RATINGS`, standard folder movement is blocked and the file is safely redirected to the compliance quarantine directory (`_Compliance_Quarantine` or configured `QUARANTINE_DIR_NAME`) with audit logging recorded in `quarantine_records`.
 
 
 

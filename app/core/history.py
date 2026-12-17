@@ -1771,6 +1771,11 @@ class HistoryManager:
             jev_engine = SharedModelRegistry.get_instance().get_jev_classifier()
             if jev_engine and hasattr(jev_engine, "clear_cache"):
                 jev_engine.clear_cache()
+            sens_evaluator = (
+                SharedModelRegistry.get_instance().get_sensitivity_evaluator()
+            )
+            if sens_evaluator and hasattr(sens_evaluator, "clear_cache"):
+                sens_evaluator.clear_cache()
         except Exception:
             pass
         return restored
