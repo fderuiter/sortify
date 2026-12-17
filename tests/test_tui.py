@@ -1679,6 +1679,7 @@ def test_tui_dropzone_modal_help_button_and_error(temp_workspace):
                 "#input-drop-paths", Input
             ).value = "/nonexistent/path/dropzone"
             modal.trigger_drop_triage()
+            await app.workers.wait_for_complete()
             await pilot.pause(0.05)
 
             assert not btn_help.has_class("hidden")
