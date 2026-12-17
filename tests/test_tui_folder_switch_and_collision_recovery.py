@@ -178,10 +178,14 @@ def test_directory_select_modal_replaces_untouched_roots_across_all_entry_paths(
         app.action_scan_directory = lambda: scans.append(list(app.source_dirs))
 
         async def _confirm_and_wait(modal: DirectorySelectModal, pilot) -> None:
+            prev_scans = len(scans)
             modal.query_one("#btn-confirm", Button).press()
-            for _ in range(20):
+            for _ in range(40):
                 await pilot.pause(0.05)
-                if not isinstance(app.screen, DirectorySelectModal):
+                if (
+                    not isinstance(app.screen, DirectorySelectModal)
+                    and len(scans) > prev_scans
+                ):
                     break
 
         async with app.run_test(size=(100, 30)) as pilot:
