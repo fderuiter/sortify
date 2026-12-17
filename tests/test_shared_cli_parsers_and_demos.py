@@ -82,8 +82,6 @@ def test_undo_register_subparser_is_self_contained() -> None:
         (["--json"], "json", True),
         (["-q"], "quiet", True),
         (["--no-color"], "no_color", True),
-        (["--tui"], "tui", True),
-        (["--interactive"], "interactive", True),
         (["--accept-ai-consent"], "accept_ai_consent", True),
         (["--decline-ai-consent"], "decline_ai_consent", True),
         (["--skip-wizard"], "skip_wizard", True),
@@ -140,6 +138,162 @@ def test_global_flags_preserved_before_between_and_after_all_subcommands(
     if cmd_tokens[0] in ("ledger", "quarantine", "model", "rules"):
         mid_ns = parser.parse_args([cmd_tokens[0], *flag_tokens, *cmd_tokens[1:]])
         assert getattr(mid_ns, attr) == expected
+
+
+@pytest.mark.parametrize(
+    ("flag", "attr"),
+    [
+        ("--tui", "tui"),
+        ("--interactive", "interactive"),
+    ],
+)
+@pytest.mark.parametrize(
+    "cmd_tokens",
+    [
+        ["sort"],
+        ["sort", "/tmp/work"],
+        ["scan"],
+        ["scan", "/tmp/work"],
+        ["drop"],
+        ["drop", "/tmp/work"],
+    ],
+)
+def test_tui_flags_preserved_before_and_after_interactive_subcommands(
+    flag: str,
+    attr: str,
+    cmd_tokens: list[str],
+) -> None:
+    """--tui and --interactive work before and after sort, scan, and drop."""
+    parser = build_parser()
+
+    before_ns = parser.parse_args([flag, *cmd_tokens])
+    assert getattr(before_ns, attr) is True
+
+    after_ns = parser.parse_args([*cmd_tokens, flag])
+    assert getattr(after_ns, attr) is True
+
+
+@pytest.mark.parametrize(
+    "subcommand",
+    [
+        "config",
+        "daemon",
+        "undo",
+        "diagnostics",
+        "ledger",
+        "model",
+        "quarantine",
+        "rules",
+    ],
+)
+def test_headless_subcommands_omit_tui_flags_from_help(subcommand: str) -> None:
+    """All eight headless subcommands omit --tui and --interactive options from --help."""
+    parser = build_parser()
+    subparsers_action = next(
+        action
+        for action in parser._actions
+        if isinstance(action, argparse._SubParsersAction)
+    )
+    subparser = subparsers_action.choices[subcommand]
+    assert "--tui" not in subparser._option_string_actions
+    assert "--interactive" not in subparser._option_string_actions
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), pytest.raises(SystemExit) as exc_info:
+        parser.parse_args([subcommand, "--help"])
+    assert exc_info.value.code == 0
+    help_text = buf.getvalue()
+    assert "[--tui]" not in help_text
+    assert "[--interactive]" not in help_text
+    assert not any(
+        line.startswith(("  --tui", "  --interactive"))
+        for line in help_text.splitlines()
+    )
+
+
+@pytest.mark.parametrize("flag", ["--tui", "--interactive"])
+@pytest.mark.parametrize(
+    "cmd_tokens",
+    [
+        ["config", "--show"],
+        ["daemon", "status", "/tmp/work"],
+        ["undo", "--list"],
+        ["diagnostics", "doctor"],
+        ["ledger", "status"],
+        ["model", "status"],
+        ["quarantine", "list"],
+        ["rules", "list"],
+    ],
+)
+def test_headless_subcommands_reject_trailing_tui_flags_at_parse_time(
+    flag: str,
+    cmd_tokens: list[str],
+) -> None:
+    """Headless subcommands reject trailing --tui and --interactive with exit code 2."""
+    parser = build_parser()
+    with pytest.raises(SystemExit) as exc_info:
+        parser.parse_args([*cmd_tokens, flag])
+    assert exc_info.value.code == 2
+
+
+@pytest.mark.parametrize("flag", ["--tui", "--interactive"])
+@pytest.mark.parametrize(
+    "cmd_tokens",
+    [
+        ["config", "--set", "MAX_FOLDERS", "99"],
+        ["daemon", "status", "/tmp/work"],
+        ["undo", "--latest", "--yes"],
+        ["diagnostics", "doctor"],
+        ["ledger", "status"],
+        ["model", "status"],
+        ["quarantine", "dismiss", "job-1"],
+        ["rules", "list"],
+    ],
+)
+def test_root_tui_flags_with_headless_subcommands_exit_2_before_dispatch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    flag: str,
+    cmd_tokens: list[str],
+) -> None:
+    """Root-level --tui/--interactive with headless subcommands exits 2 via emit_cli_error before dispatch."""
+    app_dir = tmp_path / "app_state"
+    keys_dir = tmp_path / "app_keys"
+    app_dir.mkdir(parents=True, exist_ok=True)
+    settings_path = app_dir / "settings.json"
+    settings_path.write_text(
+        json.dumps({"MAX_FOLDERS": 12}, indent=2),
+        encoding="utf-8",
+    )
+    before_settings = settings_path.read_text(encoding="utf-8")
+
+    # Plain text mode
+    code, _stdout, stderr = _invoke_cli(
+        [flag, *cmd_tokens],
+        cwd=tmp_path,
+        app_dir=app_dir,
+        keys_dir=keys_dir,
+        monkeypatch=monkeypatch,
+    )
+    assert code == 2
+    assert "TUI_UNSUPPORTED_SUBCOMMAND" in stderr
+    assert "Hint:" in stderr
+    assert settings_path.read_text(encoding="utf-8") == before_settings
+
+    # Structured JSON mode
+    code_json, stdout_json, _stderr_json = _invoke_cli(
+        [flag, "--json", *cmd_tokens],
+        cwd=tmp_path,
+        app_dir=app_dir,
+        keys_dir=keys_dir,
+        monkeypatch=monkeypatch,
+    )
+    assert code_json == 2
+    payload = json.loads(stdout_json)
+    assert payload["status"] == "error"
+    assert payload["error_code"] == "TUI_UNSUPPORTED_SUBCOMMAND"
+    assert payload.get("hint")
+    assert settings_path.read_text(encoding="utf-8") == before_settings
 
 
 def test_cross_level_consent_mutual_exclusion_exits_2() -> None:

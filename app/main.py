@@ -24,9 +24,11 @@ from app.cli.batch_outcome import (
 )
 from app.cli.error_emitter import emit_cli_error
 from app.cli.settings_args import (
+    TUI_SUPPORTED_SUBCOMMANDS,
     add_settings_source_args,
     build_global_subparser_parent,
     build_sort_override_parent,
+    build_tui_launch_parent,
     collect_non_daemon_override_flags,
     serialize_daemon_override_args,
     should_apply_sort_overrides,
@@ -2655,9 +2657,13 @@ def handle_drop_command(args: argparse.Namespace, settings: AppSettings):
     raw_paths = getattr(args, "paths", [])
     if not raw_paths:
         emit_cli_error(
-            "Error: No target paths provided for drop command.",
+            "Headless 'drop' requires at least one target path.",
             json_mode=json_output,
-            exit_code=1,
+            exit_code=2,
+            hint=(
+                "Provide one or more file/directory paths, or run "
+                "'smart-autosorter drop --tui' to open the DropZone."
+            ),
         )
 
     from app.core.pipeline import DropBatchCoordinator
@@ -3122,7 +3128,11 @@ def build_parser(prog: str | None = "smart-autosorter") -> argparse.ArgumentPars
     # Subcommand: sort
     parser_sort = subparsers.add_parser(
         "sort",
-        parents=[build_global_subparser_parent(), build_sort_override_parent()],
+        parents=[
+            build_global_subparser_parent(),
+            build_sort_override_parent(),
+            build_tui_launch_parent(),
+        ],
         help="Run document sorting in headless batch processing mode",
     )
     parser_sort.add_argument(
@@ -3158,7 +3168,11 @@ def build_parser(prog: str | None = "smart-autosorter") -> argparse.ArgumentPars
     # Subcommand: scan
     parser_scan = subparsers.add_parser(
         "scan",
-        parents=[build_global_subparser_parent(), build_sort_override_parent()],
+        parents=[
+            build_global_subparser_parent(),
+            build_sort_override_parent(),
+            build_tui_launch_parent(),
+        ],
         help="Run directory scanning and analysis without moving files",
     )
     parser_scan.add_argument(
@@ -3293,12 +3307,17 @@ def build_parser(prog: str | None = "smart-autosorter") -> argparse.ArgumentPars
     # Subcommand: drop
     parser_drop = subparsers.add_parser(
         "drop",
-        parents=[build_global_subparser_parent(), build_sort_override_parent()],
+        parents=[
+            build_global_subparser_parent(),
+            build_sort_override_parent(),
+            build_tui_launch_parent(),
+        ],
         help="Quick file drop triage receiver for target files or directories",
     )
     parser_drop.add_argument(
         "paths",
-        nargs="+",
+        nargs="*",
+        default=[],
         type=str,
         help="Target file or directory paths to process",
     )
@@ -3467,6 +3486,26 @@ def _close_tracked_log_handlers(
 
 def _run_configured_main(args: Any, parser: Any, settings: AppSettings) -> None:
     """Run configured CLI subcommands, headless modes, daemon, or interactive TUI."""
+    subcmd = getattr(args, "subcommand", None)
+    tui_requested = bool(getattr(args, "tui", False))
+    interactive_requested = bool(getattr(args, "interactive", False))
+    if (
+        (tui_requested or interactive_requested)
+        and subcmd is not None
+        and subcmd not in TUI_SUPPORTED_SUBCOMMANDS
+    ):
+        used_flag = "--tui" if tui_requested else "--interactive"
+        emit_cli_error(
+            f"Subcommand '{subcmd}' does not support {used_flag} mode.",
+            exit_code=2,
+            json_mode=bool(getattr(args, "json", False)),
+            error_code="TUI_UNSUPPORTED_SUBCOMMAND",
+            hint=(
+                "Run 'smart-autosorter --tui' to launch the full-screen interface, "
+                "or use --tui/--interactive with 'sort', 'scan', or 'drop'."
+            ),
+        )
+
     _maybe_provision_model_for_cli_consent(args, settings)
 
     # Direct subcommand execution

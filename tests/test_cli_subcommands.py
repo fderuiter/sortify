@@ -995,6 +995,56 @@ def test_drop_subcommand_tui_resolves_directory_and_passes_dropzone_args(
 
 
 @pytest.mark.xdist_group(name="cli_subcommands")
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["drop", "--tui"],
+        ["--tui", "drop"],
+        ["drop", "--interactive"],
+        ["--interactive", "drop"],
+    ],
+)
+def test_drop_subcommand_tui_without_paths_opens_empty_dropzone(
+    tmp_path, monkeypatch, argv
+):
+    """drop --tui and --tui drop launch run_tui with open_dropzone=True and empty initial_drop_paths."""
+    import app.ui.tui
+
+    captured: list[dict] = []
+
+    def fake_run_tui(settings, initial_dir=None, **kwargs):
+        captured.append({"initial_dir": initial_dir, **kwargs})
+
+    monkeypatch.setattr(app.ui.tui, "run_tui", fake_run_tui)
+    env = {"AUTOSORTER_APP_DIR": str(tmp_path / "app_drop_empty_tui")}
+
+    code, _stdout, stderr = run_cli(argv, env=env)
+    assert code == 0, stderr
+    assert len(captured) == 1
+    assert captured[0]["initial_dir"] is None
+    assert captured[0]["open_dropzone"] is True
+    assert captured[0]["initial_drop_paths"] == []
+
+
+@pytest.mark.xdist_group(name="cli_subcommands")
+def test_drop_subcommand_headless_without_paths_exits_2(tmp_path):
+    """Headless drop without paths exits with code 2 in both text and --json modes."""
+    env = {"AUTOSORTER_APP_DIR": str(tmp_path / "app_drop_headless_empty")}
+
+    code_txt, _out_txt, err_txt = run_cli(["drop"], env=env)
+    assert code_txt == 2
+    assert "path" in err_txt.lower()
+
+    for json_argv in (["drop", "--json"], ["--json", "drop"]):
+        code_json, out_json, _err_json = run_cli(json_argv, env=env)
+        assert code_json == 2
+        payload = json.loads(out_json)
+        assert payload["status"] == "error"
+        assert "path" in payload["message"].lower()
+        assert payload.get("hint")
+
+
+@pytest.mark.xdist_group(name="cli_subcommands")
 def test_drop_subcommand_blocks_bundle_and_quarantine_and_sorts_multi_folder_in_place(
     tmp_path,
 ):
