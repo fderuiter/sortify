@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 from textual.widgets.tree import TreeNode
 
 from app.ui.mixins.tree_view import (
+    _get_valid_selection_index_for_plan,
     _is_structured_tree_query,
     resolve_file_selection_id,
 )
@@ -601,31 +602,39 @@ class SelectionActionsMixin:
         self.selected_paths.update(new_selected)
         setattr(self, "_shift_range_last_target_node", target_node)
 
-        if isinstance(getattr(self, "plan", None), dict):
-            for fi in self._collect_file_nodes_from_dict(self.plan):
-                file_key = str(fi.get("key") or "")
-                if not file_key:
-                    if info_index is None:
-                        info_index = _build_info_key_index(self.plan)
-                    file_key = info_index.get(id(fi), ("", ""))[1]
-                pid = resolve_file_selection_id(
-                    self,
-                    fi,
-                    file_key,
-                    str(fi.get("folder") or ""),
-                )
-                fi["is_selected"] = pid in self.selected_paths
+        changed_pids = prev_selected ^ self.selected_paths
+        if not changed_pids:
+            return
 
-        if self.selected_paths != prev_selected:
-            self.refresh_tree_selection_markers()
-            verb = (
-                "Reduced"
-                if len(self.selected_paths) < len(prev_selected)
-                else "Extended"
-            )
-            self.announce(
-                f"{verb} selection to {len(self.selected_paths)} file item(s)."
-            )
+        if isinstance(getattr(self, "plan", None), dict):
+            selection_index = _get_valid_selection_index_for_plan(self)
+            if selection_index is not None:
+                for pid in changed_pids:
+                    is_sel = pid in self.selected_paths
+                    for file_id in selection_index.pid_to_file_ids.get(pid, ()):
+                        fi = selection_index.file_id_to_info.get(file_id)
+                        if fi is not None:
+                            fi["is_selected"] = is_sel
+            else:
+                for fi in self._collect_file_nodes_from_dict(self.plan):
+                    file_key = str(fi.get("key") or "")
+                    if not file_key:
+                        if info_index is None:
+                            info_index = _build_info_key_index(self.plan)
+                        file_key = info_index.get(id(fi), ("", ""))[1]
+                    pid = resolve_file_selection_id(
+                        self,
+                        fi,
+                        file_key,
+                        str(fi.get("folder") or ""),
+                    )
+                    fi["is_selected"] = pid in self.selected_paths
+
+        self.refresh_tree_selection_markers()
+        verb = (
+            "Reduced" if len(self.selected_paths) < len(prev_selected) else "Extended"
+        )
+        self.announce(f"{verb} selection to {len(self.selected_paths)} file item(s).")
 
     def action_visual_range_select(self: TUIHostProtocol) -> None:
         """Toggle visual range selection mode [V]."""

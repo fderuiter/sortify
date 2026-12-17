@@ -5,7 +5,7 @@ import os
 import posixpath
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -100,6 +100,26 @@ def _is_structured_tree_query(query: str) -> bool:
     if "|" in query or query.startswith("!") or " !" in query:
         return True
     return any(prefix in query for prefix in ("status:", "route:", "ext:"))
+
+
+def _query_depends_on_selection(query: str) -> bool:
+    """Return True when normalized ``query`` can match or exclude files based on selection state."""
+    if not query:
+        return False
+    for clause in query.split("|"):
+        for raw_tok in clause.split():
+            tok = raw_tok.lstrip("!").strip()
+            if not tok:
+                continue
+            if tok.startswith("status:"):
+                val = tok[7:].strip().strip("[]").replace("-", "_").replace(" ", "_")
+                if val and val in "selected":
+                    return True
+            elif tok.startswith(("route:", "ext:")):
+                continue
+            elif tok in "[●] selected":
+                return True
+    return False
 
 
 def _positive_term_matches_file(term: str, file_ctx: Mapping[str, Any]) -> bool:
@@ -263,6 +283,137 @@ class _TreeRenderContext:
     root_counts: tuple[int, int, int]
     visible_counts: tuple[int, int]
     all_files: list[dict[str, Any]]
+    file_id_to_info: dict[int, dict[str, Any]] = field(default_factory=dict)
+    file_id_to_ancestors: dict[int, tuple[int, ...]] = field(default_factory=dict)
+    effective_selected_ids: set[int] = field(default_factory=set)
+    file_id_to_node: dict[int, TreeNode[Any]] = field(default_factory=dict)
+    folder_id_to_node: dict[int, TreeNode[Any]] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class _TreeSelectionIndex:
+    """Render-scoped cache enabling O(k + depth) incremental selection marker refreshes."""
+
+    plan_id: int
+    plan_top_len: int
+    tree_root: TreeNode[Any]
+    query: str
+    matching_ids: set[int] | None
+    file_selection_ids: dict[int, str]
+    pid_to_file_ids: dict[str, list[int]]
+    file_id_to_info: dict[int, dict[str, Any]]
+    file_id_to_ancestors: dict[int, tuple[int, ...]]
+    file_id_to_node: dict[int, TreeNode[Any]]
+    folder_id_to_node: dict[int, TreeNode[Any]]
+    folder_counts: dict[int, tuple[int, int, int]]
+    root_counts: tuple[int, int, int]
+    visible_counts: tuple[int, int]
+    last_selected_paths: set[str]
+    last_excluded_paths: set[str]
+    last_visual_file_ids: set[int]
+    last_effective_selected_ids: set[int]
+
+
+def _build_selection_index(
+    *,
+    plan_dict: dict[str, Any],
+    tree_root: TreeNode[Any],
+    query: str,
+    matching_ids: set[int] | None,
+    file_selection_ids: dict[int, str],
+    file_id_to_info: dict[int, dict[str, Any]],
+    file_id_to_ancestors: dict[int, tuple[int, ...]],
+    file_id_to_node: dict[int, TreeNode[Any]],
+    folder_id_to_node: dict[int, TreeNode[Any]],
+    folder_counts: dict[int, tuple[int, int, int]],
+    root_counts: tuple[int, int, int],
+    visible_counts: tuple[int, int],
+    selected_paths: set[str],
+    excluded_paths: set[str],
+    visual_file_ids: set[int],
+    effective_selected_ids: set[int],
+) -> _TreeSelectionIndex:
+    """Construct a render-scoped ``_TreeSelectionIndex`` from precomputed tree state."""
+    pid_to_file_ids: dict[str, list[int]] = {}
+    for file_id, pid in file_selection_ids.items():
+        if file_id in file_id_to_info:
+            pid_to_file_ids.setdefault(pid, []).append(file_id)
+    return _TreeSelectionIndex(
+        plan_id=id(plan_dict),
+        plan_top_len=len(plan_dict),
+        tree_root=tree_root,
+        query=query,
+        matching_ids=matching_ids,
+        file_selection_ids=file_selection_ids,
+        pid_to_file_ids=pid_to_file_ids,
+        file_id_to_info=file_id_to_info,
+        file_id_to_ancestors=file_id_to_ancestors,
+        file_id_to_node=file_id_to_node,
+        folder_id_to_node=folder_id_to_node,
+        folder_counts=folder_counts,
+        root_counts=root_counts,
+        visible_counts=visible_counts,
+        last_selected_paths=set(selected_paths),
+        last_excluded_paths=set(excluded_paths),
+        last_visual_file_ids=set(visual_file_ids),
+        last_effective_selected_ids=set(effective_selected_ids),
+    )
+
+
+def _get_valid_selection_index_for_plan(
+    host: TUIHostProtocol,
+) -> _TreeSelectionIndex | None:
+    """Return the cached ``_TreeSelectionIndex`` when it still matches ``host.plan``."""
+    cache = getattr(host, "_tree_selection_index", None)
+    plan_dict = getattr(host, "plan", None)
+    if (
+        isinstance(cache, _TreeSelectionIndex)
+        and isinstance(plan_dict, dict)
+        and plan_dict
+        and cache.plan_id == id(plan_dict)
+        and cache.plan_top_len == len(plan_dict)
+    ):
+        return cache
+    return None
+
+
+def _update_file_node_prefix(node: TreeNode[Any], is_sel: bool, is_inc: bool) -> bool:
+    """Update a file ``TreeNode`` label prefix in place, preserving Text styles and spans."""
+    plain_txt = node.label.plain if isinstance(node.label, Text) else str(node.label)
+    new_prefix = f"{'[●]' if is_sel else '[ ]'} {'[✓]' if is_inc else '[EXCLUDED]'} "
+    updated_txt = _ROW_PREFIX_RE.sub(new_prefix, plain_txt, count=1)
+    if updated_txt == plain_txt:
+        return False
+    styles = list(node.label.spans) if isinstance(node.label, Text) else None
+    base_style = node.label.style if isinstance(node.label, Text) else ""
+    new_label = Text(updated_txt, style=base_style)
+    if styles and len(updated_txt) == len(plain_txt):
+        for sp in styles:
+            new_label.stylize(sp.style, sp.start, sp.end)
+    node.label = new_label
+    return True
+
+
+def _update_folder_node_prefix(
+    node: TreeNode[Any], total_files: int, sel_c: int, inc_c: int
+) -> bool:
+    """Update a folder ``TreeNode`` label prefix in place from aggregate counts."""
+    if total_files <= 0:
+        return False
+    plain_txt = node.label.plain if isinstance(node.label, Text) else str(node.label)
+    f_sel = "[●]" if sel_c == total_files else ("[◐]" if sel_c > 0 else "[ ]")
+    if inc_c == total_files:
+        f_inc = "[✓]"
+    elif inc_c > 0:
+        f_inc = "[~]"
+    else:
+        f_inc = "[EXCLUDED]"
+    updated_txt = _ROW_PREFIX_RE.sub(f"{f_sel} {f_inc} ", plain_txt, count=1)
+    if updated_txt == plain_txt:
+        return False
+    base_style = node.label.style if isinstance(node.label, Text) else ""
+    node.label = Text(updated_txt, style=base_style)
+    return True
 
 
 class TreeViewMixin:
@@ -1076,6 +1227,9 @@ class TreeViewMixin:
         matching_ids: set[int] | None = None,
         visual_file_ids: set[int],
         file_selection_ids: dict[int, str],
+        file_id_to_info: dict[int, dict[str, Any]] | None = None,
+        file_id_to_ancestors: dict[int, tuple[int, ...]] | None = None,
+        effective_selected_ids: set[int] | None = None,
     ) -> tuple[
         dict[int, tuple[int, int, int]],
         tuple[int, int, int],
@@ -1097,6 +1251,7 @@ class TreeViewMixin:
             folder: str,
             parent_matches: bool,
             branch_visible: bool,
+            ancestors: tuple[int, ...],
         ) -> tuple[int, int, int]:
             nonlocal visible_total, visible_included
             if not isinstance(d, dict):
@@ -1111,6 +1266,10 @@ class TreeViewMixin:
                     TreeViewMixin._enrich_file_info_in_place(self, v, str(k), folder)
                     all_files.append(v)
                     v_id = id(v)
+                    if file_id_to_info is not None:
+                        file_id_to_info[v_id] = v
+                    if file_id_to_ancestors is not None:
+                        file_id_to_ancestors[v_id] = ancestors
                     pid = file_selection_ids.get(v_id)
                     if pid is None:
                         pid = resolve_file_selection_id(
@@ -1147,6 +1306,8 @@ class TreeViewMixin:
                         included += 1
                     if pid in selected_paths or v_id in visual_file_ids:
                         selected += 1
+                        if effective_selected_ids is not None:
+                            effective_selected_ids.add(v_id)
                     if query and branch_visible:
                         if parent_matches or (
                             matching_ids is not None and v_id in matching_ids
@@ -1169,7 +1330,11 @@ class TreeViewMixin:
                         child_parent_matches = False
                         child_branch_visible = True
                     sub_total, sub_sel, sub_inc = _walk(
-                        v, sub_folder, child_parent_matches, child_branch_visible
+                        v,
+                        sub_folder,
+                        child_parent_matches,
+                        child_branch_visible,
+                        ancestors + (id(v),),
                     )
                     folder_counts[id(v)] = (sub_total, sub_sel, sub_inc)
                     total += sub_total
@@ -1177,7 +1342,7 @@ class TreeViewMixin:
                     included += sub_inc
             return (total, selected, included)
 
-        root_counts = _walk(plan_dict, current_folder, parent_folder_matches, True)
+        root_counts = _walk(plan_dict, current_folder, parent_folder_matches, True, ())
         if not query:
             visible_total = root_counts[0]
             visible_included = root_counts[2]
@@ -1241,6 +1406,9 @@ class TreeViewMixin:
             self, matching_ids=matching_ids, query=query
         )
         expansion_memory = getattr(self, "_tree_expansion_memory", {}) or {}
+        file_id_to_info: dict[int, dict[str, Any]] = {}
+        file_id_to_ancestors: dict[int, tuple[int, ...]] = {}
+        effective_selected_ids: set[int] = set()
         folder_counts, root_counts, visible_counts, all_files = (
             TreeViewMixin._precompute_tree_render_stats(
                 self,
@@ -1251,6 +1419,9 @@ class TreeViewMixin:
                 matching_ids=matching_ids,
                 visual_file_ids=visual_file_ids,
                 file_selection_ids=file_selection_ids,
+                file_id_to_info=file_id_to_info,
+                file_id_to_ancestors=file_id_to_ancestors,
+                effective_selected_ids=effective_selected_ids,
             )
         )
         return _TreeRenderContext(
@@ -1266,6 +1437,9 @@ class TreeViewMixin:
             root_counts=root_counts,
             visible_counts=visible_counts,
             all_files=all_files,
+            file_id_to_info=file_id_to_info,
+            file_id_to_ancestors=file_id_to_ancestors,
+            effective_selected_ids=effective_selected_ids,
         )
 
     def render_tree(self: TUIHostProtocol, search_query: str | None = None) -> None:
@@ -1410,6 +1584,28 @@ class TreeViewMixin:
                         f"🔍 No matching tree nodes found for '{search_query}'",
                         data={"is_empty_state": True, "action": "info"},
                     )
+            if render_ctx is not None and isinstance(self.plan, dict) and self.plan:
+                selection_index = _build_selection_index(
+                    plan_dict=self.plan,
+                    tree_root=tree.root,
+                    query=query,
+                    matching_ids=render_ctx.matching_ids,
+                    file_selection_ids=render_ctx.file_selection_ids,
+                    file_id_to_info=render_ctx.file_id_to_info,
+                    file_id_to_ancestors=render_ctx.file_id_to_ancestors,
+                    file_id_to_node=render_ctx.file_id_to_node,
+                    folder_id_to_node=render_ctx.folder_id_to_node,
+                    folder_counts=render_ctx.folder_counts,
+                    root_counts=render_ctx.root_counts,
+                    visible_counts=render_ctx.visible_counts,
+                    selected_paths=set(getattr(self, "selected_paths", None) or set()),
+                    excluded_paths=set(getattr(self, "excluded_paths", None) or set()),
+                    visual_file_ids=render_ctx.visual_file_ids,
+                    effective_selected_ids=render_ctx.effective_selected_ids,
+                )
+                setattr(self, "_tree_selection_index", selection_index)
+            else:
+                setattr(self, "_tree_selection_index", None)
             if query:
                 tree.root.expand_all()
             else:
@@ -1786,7 +1982,8 @@ class TreeViewMixin:
                     "target_path": target_path,
                     "routing_badge": routing_badge,
                 }
-                parent_item.add_leaf(text_obj, data=node_data)
+                leaf_node = parent_item.add_leaf(text_obj, data=node_data)
+                render_ctx.file_id_to_node[id(file_info)] = leaf_node
                 added_count += 1
             elif isinstance(v, dict):
                 sub_folder = (
@@ -1846,6 +2043,7 @@ class TreeViewMixin:
                     data=node_data,
                     expand=expand_folder,
                 )
+                render_ctx.folder_id_to_node[id(v)] = child_tree_node
                 child_added = TreeViewMixin._build_tree_nodes(
                     self,
                     v,
@@ -2229,6 +2427,117 @@ class TreeViewMixin:
         raw_query = self._get_current_search_query()
         query = raw_query.strip().lower() if raw_query else ""
         plan_dict = getattr(self, "plan", None)
+        selection_dependent_query = _query_depends_on_selection(query)
+
+        cache = getattr(self, "_tree_selection_index", None)
+        if (
+            isinstance(cache, _TreeSelectionIndex)
+            and isinstance(plan_dict, dict)
+            and plan_dict
+            and cache.plan_id == id(plan_dict)
+            and cache.plan_top_len == len(plan_dict)
+            and cache.tree_root is tree.root
+            and cache.query == query
+            and not selection_dependent_query
+            and cache.last_excluded_paths == excluded_set
+        ):
+            visual_ids = _collect_visual_selected_file_ids(
+                self, matching_ids=cache.matching_ids, query=query
+            )
+            if all(fid in cache.file_id_to_info for fid in visual_ids):
+                changed_pids = selected_set ^ cache.last_selected_paths
+                changed_visual_ids = visual_ids ^ cache.last_visual_file_ids
+                candidate_file_ids: set[int] = set(changed_visual_ids)
+                for pid in changed_pids:
+                    candidate_file_ids.update(cache.pid_to_file_ids.get(pid, ()))
+
+                changes: list[tuple[int, bool, int]] = []
+                stale_exclusion = False
+                for fid in candidate_file_ids:
+                    pid = cache.file_selection_ids.get(fid)
+                    was_sel = fid in cache.last_effective_selected_ids
+                    is_sel = (pid in selected_set if pid is not None else False) or (
+                        fid in visual_ids
+                    )
+                    if is_sel != was_sel:
+                        node = cache.file_id_to_node.get(fid)
+                        if node is not None:
+                            data = getattr(node, "data", None)
+                            info_dict = cache.file_id_to_info[fid]
+                            if isinstance(data, dict):
+                                is_excl = (
+                                    bool(info_dict.get("is_excluded", False))
+                                    or info_dict.get("is_checked") is False
+                                    or (
+                                        pid is not None
+                                        and pid in excluded_set
+                                        and "is_excluded" not in info_dict
+                                    )
+                                    or str(data.get("rating") or "").lower()
+                                    == "negative"
+                                )
+                                is_chk = (
+                                    False
+                                    if is_excl
+                                    else bool(info_dict.get("is_checked", True))
+                                )
+                                if is_excl != bool(
+                                    data.get("is_excluded", False)
+                                ) or is_chk != bool(data.get("is_checked", True)):
+                                    stale_exclusion = True
+                                    break
+                        changes.append((fid, is_sel, 1 if is_sel else -1))
+
+                if not stale_exclusion:
+                    root_total, root_sel, root_inc = cache.root_counts
+                    affected_folder_ids: set[int] = set()
+                    for fid, is_sel, delta in changes:
+                        if is_sel:
+                            cache.last_effective_selected_ids.add(fid)
+                        else:
+                            cache.last_effective_selected_ids.discard(fid)
+                        info_dict = cache.file_id_to_info[fid]
+                        info_dict["is_selected"] = is_sel
+                        root_sel += delta
+                        for folder_id in cache.file_id_to_ancestors.get(fid, ()):
+                            f_total, f_sel, f_inc = cache.folder_counts[folder_id]
+                            cache.folder_counts[folder_id] = (
+                                f_total,
+                                f_sel + delta,
+                                f_inc,
+                            )
+                            affected_folder_ids.add(folder_id)
+                        node = cache.file_id_to_node.get(fid)
+                        if node is not None:
+                            data = getattr(node, "data", None)
+                            if isinstance(data, dict):
+                                data["is_selected"] = is_sel
+                                is_inc = bool(
+                                    data.get("is_checked", True)
+                                ) and not bool(data.get("is_excluded", False))
+                                _update_file_node_prefix(node, is_sel, is_inc)
+
+                    for folder_id in affected_folder_ids:
+                        f_node = cache.folder_id_to_node.get(folder_id)
+                        if f_node is not None:
+                            f_total, f_sel, f_inc = cache.folder_counts[folder_id]
+                            _update_folder_node_prefix(f_node, f_total, f_sel, f_inc)
+
+                    cache.root_counts = (root_total, root_sel, root_inc)
+                    cache.last_selected_paths = set(selected_set)
+                    cache.last_visual_file_ids = set(visual_ids)
+
+                    if changes:
+                        tree.refresh()
+                    TreeViewMixin._update_tree_summary_strip(
+                        self,
+                        root_counts=cache.root_counts,
+                        visual_file_ids=visual_ids,
+                        visible_counts=cache.visible_counts,
+                        query=query,
+                    )
+                    return
+
         file_selection_ids: dict[int, str] = {}
         matching_ids: set[int] | None = None
         if query and isinstance(plan_dict, dict) and plan_dict:
@@ -2242,6 +2551,9 @@ class TreeViewMixin:
         visual_ids = _collect_visual_selected_file_ids(
             self, matching_ids=matching_ids, query=query
         )
+        file_id_to_info: dict[int, dict[str, Any]] = {}
+        file_id_to_ancestors: dict[int, tuple[int, ...]] = {}
+        effective_selected_ids: set[int] = set()
         if isinstance(plan_dict, dict) and plan_dict:
             folder_counts, root_counts, visible_counts, _all_files = (
                 TreeViewMixin._precompute_tree_render_stats(
@@ -2252,6 +2564,9 @@ class TreeViewMixin:
                     matching_ids=matching_ids,
                     visual_file_ids=visual_ids,
                     file_selection_ids=file_selection_ids,
+                    file_id_to_info=file_id_to_info,
+                    file_id_to_ancestors=file_id_to_ancestors,
+                    effective_selected_ids=effective_selected_ids,
                 )
             )
         else:
@@ -2259,18 +2574,17 @@ class TreeViewMixin:
             root_counts = (0, 0, 0)
             visible_counts = (0, 0)
 
+        file_id_to_node: dict[int, TreeNode[Any]] = {}
+        folder_id_to_node: dict[int, TreeNode[Any]] = {}
+
         def _refresh_node(node: TreeNode[Any]) -> None:
             data = getattr(node, "data", None)
             if isinstance(data, dict) and not data.get("is_empty_state"):
-                plain_txt = (
-                    node.label.plain
-                    if isinstance(node.label, Text)
-                    else str(node.label)
-                )
                 if data.get("is_file"):
                     info = data.get("info")
                     info_dict = info if isinstance(info, dict) else {}
                     info_id = id(info_dict)
+                    file_id_to_node[info_id] = node
                     pid = file_selection_ids.get(info_id)
                     if pid is None:
                         pid = resolve_file_selection_id(
@@ -2294,56 +2608,44 @@ class TreeViewMixin:
                     data["is_excluded"] = is_excl
                     data["is_checked"] = is_chk
                     info_dict["is_selected"] = is_sel
-                    new_prefix = (
-                        f"{'[●]' if is_sel else '[ ]'} "
-                        f"{'[✓]' if is_inc else '[EXCLUDED]'} "
-                    )
-                    updated_txt = _ROW_PREFIX_RE.sub(new_prefix, plain_txt, count=1)
-                    if updated_txt != plain_txt:
-                        styles = (
-                            list(node.label.spans)
-                            if isinstance(node.label, Text)
-                            else None
-                        )
-                        base_style = (
-                            node.label.style if isinstance(node.label, Text) else ""
-                        )
-                        new_label = Text(updated_txt, style=base_style)
-                        if styles and len(updated_txt) == len(plain_txt):
-                            for sp in styles:
-                                new_label.stylize(sp.style, sp.start, sp.end)
-                        node.label = new_label
+                    _update_file_node_prefix(node, is_sel, is_inc)
                 else:
                     info_dict = (
                         data.get("info") if isinstance(data.get("info"), dict) else {}
                     )
-                    total_files, sel_c, inc_c = folder_counts.get(
-                        id(info_dict), (0, 0, 0)
-                    )
-                    if total_files > 0:
-                        f_sel = (
-                            "[●]"
-                            if sel_c == total_files
-                            else ("[◐]" if sel_c > 0 else "[ ]")
-                        )
-                        if inc_c == total_files:
-                            f_inc = "[✓]"
-                        elif inc_c > 0:
-                            f_inc = "[~]"
-                        else:
-                            f_inc = "[EXCLUDED]"
-                        updated_txt = _ROW_PREFIX_RE.sub(
-                            f"{f_sel} {f_inc} ", plain_txt, count=1
-                        )
-                        if updated_txt != plain_txt:
-                            base_style = (
-                                node.label.style if isinstance(node.label, Text) else ""
-                            )
-                            node.label = Text(updated_txt, style=base_style)
+                    folder_id = id(info_dict)
+                    folder_id_to_node[folder_id] = node
+                    total_files, sel_c, inc_c = folder_counts.get(folder_id, (0, 0, 0))
+                    _update_folder_node_prefix(node, total_files, sel_c, inc_c)
             for ch in node.children:
                 _refresh_node(ch)
 
         _refresh_node(tree.root)
+        if isinstance(plan_dict, dict) and plan_dict and not selection_dependent_query:
+            setattr(
+                self,
+                "_tree_selection_index",
+                _build_selection_index(
+                    plan_dict=plan_dict,
+                    tree_root=tree.root,
+                    query=query,
+                    matching_ids=matching_ids,
+                    file_selection_ids=file_selection_ids,
+                    file_id_to_info=file_id_to_info,
+                    file_id_to_ancestors=file_id_to_ancestors,
+                    file_id_to_node=file_id_to_node,
+                    folder_id_to_node=folder_id_to_node,
+                    folder_counts=folder_counts,
+                    root_counts=root_counts,
+                    visible_counts=visible_counts,
+                    selected_paths=selected_set,
+                    excluded_paths=excluded_set,
+                    visual_file_ids=visual_ids,
+                    effective_selected_ids=effective_selected_ids,
+                ),
+            )
+        else:
+            setattr(self, "_tree_selection_index", None)
         tree.refresh()
         TreeViewMixin._update_tree_summary_strip(
             self,

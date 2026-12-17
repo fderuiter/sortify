@@ -1004,7 +1004,7 @@ def test_selection_actions_preserve_tree_nodes_and_skip_rebuild(
 def test_refresh_tree_selection_markers_single_pass_depth4_and_filtered_summary(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
-    """refresh_tree_selection_markers performs 0 _collect_file_nodes_from_dict calls and 1.0x N visits."""
+    """refresh_tree_selection_markers performs 0 full-plan rescans during incremental refreshes."""
     from app.ui.mixins.tree_view import TreeViewMixin
 
     ws = tmp_path / "ws_depth4"
@@ -1025,8 +1025,12 @@ def test_refresh_tree_selection_markers_single_pass_depth4_and_filtered_summary(
 
                 orig_collect = TreeViewMixin._collect_file_nodes_from_dict
                 orig_enrich = TreeViewMixin._enrich_file_info_in_place
+                orig_precompute = TreeViewMixin._precompute_tree_render_stats
+                orig_matching = TreeViewMixin._build_matching_node_ids
                 collect_calls = 0
                 enrich_visits = 0
+                precompute_calls = 0
+                matching_calls = 0
 
                 def _counting_collect(
                     host: Any, *args: Any, **kwargs: Any
@@ -1040,14 +1044,34 @@ def test_refresh_tree_selection_markers_single_pass_depth4_and_filtered_summary(
                     enrich_visits += 1
                     orig_enrich(host, *args, **kwargs)
 
+                def _counting_precompute(host: Any, *args: Any, **kwargs: Any) -> Any:
+                    nonlocal precompute_calls
+                    precompute_calls += 1
+                    return orig_precompute(host, *args, **kwargs)
+
+                def _counting_matching(
+                    host: Any, *args: Any, **kwargs: Any
+                ) -> set[int]:
+                    nonlocal matching_calls
+                    matching_calls += 1
+                    return orig_matching(host, *args, **kwargs)
+
                 monkeypatch.setattr(
                     TreeViewMixin, "_collect_file_nodes_from_dict", _counting_collect
                 )
                 monkeypatch.setattr(
                     TreeViewMixin, "_enrich_file_info_in_place", _counting_enrich
                 )
+                monkeypatch.setattr(
+                    TreeViewMixin,
+                    "_precompute_tree_render_stats",
+                    _counting_precompute,
+                )
+                monkeypatch.setattr(
+                    TreeViewMixin, "_build_matching_node_ids", _counting_matching
+                )
 
-                # Select first file via Space and verify 0 collect calls and 1.0x N file visits
+                # Select first file via Space and verify 0 full-plan rescans
                 first_file = _find_node(
                     tree.root,
                     lambda n: (
@@ -1058,12 +1082,17 @@ def test_refresh_tree_selection_markers_single_pass_depth4_and_filtered_summary(
                 app.active_tree_node = first_file
                 collect_calls = 0
                 enrich_visits = 0
+                precompute_calls = 0
+                matching_calls = 0
 
                 app.action_toggle_selection()
                 await pilot.pause(0.02)
 
                 assert collect_calls == 0
-                assert enrich_visits == num_files
+                assert enrich_visits == 0
+                assert precompute_calls == 0
+                assert matching_calls == 0
+                assert str(first_file.label).startswith("[●] [✓] ")
                 assert (
                     str(app.query_one("#tree-summary-label", Static).render())
                     == f"Selection: 1 selected · Plan: {num_files} of {num_files} included"
@@ -1110,14 +1139,44 @@ def test_refresh_tree_selection_markers_single_pass_depth4_and_filtered_summary(
                 # Measure refresh_tree_selection_markers directly under active query
                 collect_calls = 0
                 enrich_visits = 0
+                precompute_calls = 0
+                matching_calls = 0
                 app.refresh_tree_selection_markers()
                 await pilot.pause(0.02)
 
                 assert collect_calls == 0
-                assert enrich_visits == num_files
+                assert enrich_visits == 0
+                assert precompute_calls == 0
+                assert matching_calls == 0
                 assert (
                     str(app.query_one("#tree-summary-label", Static).render())
                     == f"Sel: 1 · Visible: 10/{num_files} (10 inc) · Plan: {num_files}/{num_files} inc"
+                )
+
+                # Filtered Space toggle also runs incrementally with zero full-plan rescans
+                filtered_doc1 = _find_node(
+                    tree.root,
+                    lambda n: (
+                        isinstance(n.data, dict) and n.data.get("key") == "doc_0001.pdf"
+                    ),
+                )
+                assert filtered_doc1 is not None
+                app.active_tree_node = filtered_doc1
+                collect_calls = 0
+                enrich_visits = 0
+                precompute_calls = 0
+                matching_calls = 0
+                app.action_toggle_selection()
+                await pilot.pause(0.02)
+
+                assert collect_calls == 0
+                assert enrich_visits == 0
+                assert precompute_calls == 0
+                assert matching_calls == 0
+                assert str(filtered_doc1.label).startswith("[●] [✓] ")
+                assert (
+                    str(app.query_one("#tree-summary-label", Static).render())
+                    == f"Sel: 2 · Visible: 10/{num_files} (10 inc) · Plan: {num_files}/{num_files} inc"
                 )
 
                 # Select all visible under query (A): 10 visible selected, TreeNodes preserved
@@ -1140,6 +1199,279 @@ def test_refresh_tree_selection_markers_single_pass_depth4_and_filtered_summary(
                 assert (
                     str(app.query_one("#tree-summary-label", Static).render())
                     == f"Sel: 0 · Visible: 10/{num_files} (10 inc) · Plan: {num_files}/{num_files} inc"
+                )
+        finally:
+            if app.app_session is not None:
+                app.app_session.close()
+
+    asyncio.run(_run())
+
+
+def test_incremental_shift_range_and_vim_visual_selection_no_full_rescan(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Shift+Down/Up and Vim visual j/k update markers incrementally without full-plan scans."""
+    from app.ui.mixins.tree_view import TreeViewMixin
+
+    ws = tmp_path / "ws_shift_visual"
+    ws.mkdir()
+    settings = _make_settings(tmp_path)
+    num_files = 32
+
+    async def _run() -> None:
+        app = AutoSorterTUI(base_dir=str(ws), settings=settings, skip_wizard=True)
+        try:
+            app.plan = _build_depth4_plan(ws, count=num_files)
+
+            async with app.run_test(size=(120, 36)) as pilot:
+                app.rebuild_tree(run_validation=False)
+                await pilot.pause(0.05)
+                tree = app.query_one("#plan-tree", VimTree)
+                tree.focus()
+
+                orig_collect = TreeViewMixin._collect_file_nodes_from_dict
+                orig_precompute = TreeViewMixin._precompute_tree_render_stats
+                orig_matching = TreeViewMixin._build_matching_node_ids
+                orig_tree_refresh = tree.refresh
+                collect_calls = 0
+                precompute_calls = 0
+                matching_calls = 0
+                refresh_calls = 0
+
+                def _counting_collect(
+                    host: Any, *args: Any, **kwargs: Any
+                ) -> list[dict[str, Any]]:
+                    nonlocal collect_calls
+                    collect_calls += 1
+                    return orig_collect(host, *args, **kwargs)
+
+                def _counting_precompute(host: Any, *args: Any, **kwargs: Any) -> Any:
+                    nonlocal precompute_calls
+                    precompute_calls += 1
+                    return orig_precompute(host, *args, **kwargs)
+
+                def _counting_matching(
+                    host: Any, *args: Any, **kwargs: Any
+                ) -> set[int]:
+                    nonlocal matching_calls
+                    matching_calls += 1
+                    return orig_matching(host, *args, **kwargs)
+
+                def _counting_refresh(*args: Any, **kwargs: Any) -> Any:
+                    nonlocal refresh_calls
+                    refresh_calls += 1
+                    return orig_tree_refresh(*args, **kwargs)
+
+                monkeypatch.setattr(
+                    TreeViewMixin, "_collect_file_nodes_from_dict", _counting_collect
+                )
+                monkeypatch.setattr(
+                    TreeViewMixin,
+                    "_precompute_tree_render_stats",
+                    _counting_precompute,
+                )
+                monkeypatch.setattr(
+                    TreeViewMixin, "_build_matching_node_ids", _counting_matching
+                )
+                monkeypatch.setattr(tree, "refresh", _counting_refresh)
+
+                doc0 = _find_node(
+                    tree.root,
+                    lambda n: (
+                        isinstance(n.data, dict) and n.data.get("key") == "doc_0000.pdf"
+                    ),
+                )
+                doc_sibling = _find_node(
+                    tree.root,
+                    lambda n: (
+                        isinstance(n.data, dict) and n.data.get("key") == "doc_0016.pdf"
+                    ),
+                )
+                assert doc0 is not None and doc_sibling is not None
+                tree.select_node(doc0)
+                tree.move_cursor(doc0)
+                app.active_tree_node = doc0
+                await pilot.pause(0.02)
+
+                # Shift+Down extends selection from doc0 to adjacent sibling doc_0016 with zero full-plan scans
+                collect_calls = 0
+                precompute_calls = 0
+                matching_calls = 0
+                await pilot.press("shift+down")
+                await pilot.pause(0.02)
+                assert len(app.selected_paths) == 2
+                assert collect_calls == 0
+                assert precompute_calls == 0
+                assert matching_calls == 0
+                assert str(doc0.label).startswith("[●] [✓] ")
+                assert str(doc_sibling.label).startswith("[●] [✓] ")
+                assert (
+                    str(app.query_one("#tree-summary-label", Static).render())
+                    == f"Selection: 2 selected · Plan: {num_files} of {num_files} included"
+                )
+
+                # Shift+Up shrinks selection back to doc0 with zero full-plan scans
+                await pilot.press("shift+up")
+                await pilot.pause(0.02)
+                assert len(app.selected_paths) == 1
+                assert collect_calls == 0
+                assert precompute_calls == 0
+                assert matching_calls == 0
+                assert str(doc0.label).startswith("[●] [✓] ")
+                assert str(doc_sibling.label).startswith("[ ] [✓] ")
+
+                # No-op refresh_tree_selection_markers skips tree.refresh()
+                refresh_calls = 0
+                app.refresh_tree_selection_markers()
+                assert refresh_calls == 0
+
+                # Visual mode on already-selected doc0 counts doc0 only once, then j adds doc_sibling
+                await pilot.press("v")
+                await pilot.pause(0.02)
+                assert (
+                    str(app.query_one("#tree-summary-label", Static).render())
+                    == f"Selection: 1 selected · Plan: {num_files} of {num_files} included"
+                )
+                await pilot.press("j")
+                await pilot.pause(0.02)
+                assert collect_calls == 0
+                assert precompute_calls == 0
+                assert matching_calls == 0
+                assert str(doc0.label).startswith("[●] [✓] ")
+                assert str(doc_sibling.label).startswith("[●] [✓] ")
+                assert (
+                    str(app.query_one("#tree-summary-label", Static).render())
+                    == f"Selection: 2 selected · Plan: {num_files} of {num_files} included"
+                )
+
+                # Moving up with k keeps both in visual_selected_nodes without double-counting
+                await pilot.press("k")
+                await pilot.pause(0.02)
+                assert (
+                    str(app.query_one("#tree-summary-label", Static).render())
+                    == f"Selection: 2 selected · Plan: {num_files} of {num_files} included"
+                )
+        finally:
+            if app.app_session is not None:
+                app.app_session.close()
+
+    asyncio.run(_run())
+
+
+def test_refresh_tree_selection_markers_stale_cache_and_status_selected_fallback(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Cache falls back cleanly on excluded_paths mutation, is_excluded mutation, plan swap, and status:selected."""
+    from app.ui.mixins.tree_view import TreeViewMixin, resolve_file_selection_id
+
+    ws = tmp_path / "ws_fallback"
+    ws.mkdir()
+    settings = _make_settings(tmp_path)
+    num_files = 8
+
+    async def _run() -> None:
+        app = AutoSorterTUI(base_dir=str(ws), settings=settings, skip_wizard=True)
+        try:
+            app.plan = _build_depth4_plan(ws, count=num_files)
+
+            async with app.run_test(size=(120, 36)) as pilot:
+                app.rebuild_tree(run_validation=False)
+                await pilot.pause(0.05)
+                tree = app.query_one("#plan-tree", VimTree)
+
+                orig_precompute = TreeViewMixin._precompute_tree_render_stats
+                orig_matching = TreeViewMixin._build_matching_node_ids
+                precompute_calls = 0
+                matching_calls = 0
+
+                def _counting_precompute(host: Any, *args: Any, **kwargs: Any) -> Any:
+                    nonlocal precompute_calls
+                    precompute_calls += 1
+                    return orig_precompute(host, *args, **kwargs)
+
+                def _counting_matching(
+                    host: Any, *args: Any, **kwargs: Any
+                ) -> set[int]:
+                    nonlocal matching_calls
+                    matching_calls += 1
+                    return orig_matching(host, *args, **kwargs)
+
+                monkeypatch.setattr(
+                    TreeViewMixin,
+                    "_precompute_tree_render_stats",
+                    _counting_precompute,
+                )
+                monkeypatch.setattr(
+                    TreeViewMixin, "_build_matching_node_ids", _counting_matching
+                )
+
+                doc0 = _find_node(
+                    tree.root,
+                    lambda n: (
+                        isinstance(n.data, dict) and n.data.get("key") == "doc_0000.pdf"
+                    ),
+                )
+                assert doc0 is not None
+                info0 = doc0.data["info"]
+                pid0 = resolve_file_selection_id(
+                    app, info0, "doc_0000.pdf", str(info0.get("folder") or "")
+                )
+
+                # 1. Mutating excluded_paths directly invalidates cache and runs full pass
+                precompute_calls = 0
+                info0["is_excluded"] = True
+                app.excluded_paths.add(pid0)
+                app.refresh_tree_selection_markers()
+                assert precompute_calls == 1
+                assert "[EXCLUDED]" in str(doc0.label)
+                assert (
+                    str(app.query_one("#tree-summary-label", Static).render())
+                    == f"Selection: 0 selected · Plan: {num_files - 1} of {num_files} included"
+                )
+
+                # 2. Subsequent Space toggle uses the refreshed cache incrementally (0 rescans)
+                precompute_calls = 0
+                app.active_tree_node = doc0
+                app.action_toggle_selection()
+                assert precompute_calls == 0
+                assert str(doc0.label).startswith("[●] [EXCLUDED] ")
+
+                # 3. Selection-dependent query ('status:selected') forces full pass so visible_counts stay accurate
+                await _set_search_query(app, pilot, "status:selected")
+                for _ in range(20):
+                    if not getattr(app, "_tree_filter_pending", False):
+                        break
+                    await pilot.pause(0.05)
+                assert (
+                    str(app.query_one("#tree-summary-label", Static).render())
+                    == f"Sel: 1 · Visible: 1/{num_files} (0 inc) · Plan: {num_files - 1}/{num_files} inc"
+                )
+
+                precompute_calls = 0
+                matching_calls = 0
+                app.selected_paths.clear()
+                info0["is_selected"] = False
+                app.refresh_tree_selection_markers()
+                assert precompute_calls == 1
+                assert matching_calls == 1
+                assert (
+                    str(app.query_one("#tree-summary-label", Static).render())
+                    == f"Sel: 0 · Visible: 0/{num_files} (0 inc) · Plan: {num_files - 1}/{num_files} inc"
+                )
+
+                # 4. Replacing app.plan without render_tree misses cache and falls back cleanly
+                await _set_search_query(app, pilot, "")
+                for _ in range(20):
+                    if not getattr(app, "_tree_filter_pending", False):
+                        break
+                    await pilot.pause(0.05)
+                precompute_calls = 0
+                app.plan = _build_depth4_plan(ws, count=4)
+                app.refresh_tree_selection_markers()
+                assert precompute_calls == 1
+                assert (
+                    str(app.query_one("#tree-summary-label", Static).render())
+                    == "Selection: 0 selected · Plan: 4 of 4 included"
                 )
         finally:
             if app.app_session is not None:
