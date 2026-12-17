@@ -7,7 +7,7 @@ name: PR Automation
 on:
   pull_request:
     branches: [ main ]
-    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review]
+    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review, closed]
   pull_request_review:
     types: [submitted, dismissed]
   workflow_run:
@@ -28,6 +28,8 @@ jobs:
     if: >-
       (
         github.event_name == 'pull_request' &&
+        github.event.action != 'closed' &&
+        github.event.pull_request.state == 'open' &&
         github.event.pull_request.base.ref == 'main' &&
         github.event.pull_request.head.repo.full_name == github.repository &&
         (
@@ -36,6 +38,7 @@ jobs:
         )
       ) || (
         github.event_name == 'pull_request_review' &&
+        github.event.pull_request.state == 'open' &&
         github.event.pull_request.base.ref == 'main' &&
         github.event.pull_request.head.repo.full_name == github.repository &&
         (github.event.action == 'dismissed' || (github.event.review.state != 'commented' && github.event.review.state != 'COMMENTED'))
@@ -60,10 +63,24 @@ jobs:
           python-version-file: .python-version
 
       - name: Extract PR Metadata
+        id: extract-pr-metadata
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const pr = context.payload.pull_request;
+            const { data: livePr } = await github.rest.pulls.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: pr.number,
+            });
+            if (!livePr || livePr.state !== 'open') {
+              const state = (livePr && livePr.state) ? livePr.state : 'unknown';
+              console.log(`PR #${pr.number} is no longer open (state=${state}); skipping classification and writes.`);
+              core.setOutput('pr_open', 'false');
+              return;
+            }
+            core.setOutput('pr_open', 'true');
+
             const files = await github.paginate(github.rest.pulls.listFiles, {
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -289,10 +306,12 @@ jobs:
             fs.writeFileSync('pr_meta.json', JSON.stringify(meta, null, 2));
 
       - name: Run Classifier Script
+        if: steps.extract-pr-metadata.outputs.pr_open == 'true'
         run: |
           python scripts/classify_pr.py --json-input pr_meta.json --output classification_result.json
 
       - name: Sync PR Labels & Post Status Check
+        if: steps.extract-pr-metadata.outputs.pr_open == 'true'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
@@ -376,11 +395,15 @@ jobs:
         github.event_name == 'workflow_run' &&
         github.event.workflow_run.conclusion == 'success' &&
         (
-          github.event.workflow_run.event == 'pull_request' ||
-          github.event.workflow_run.event == 'merge_group'
+          github.event.workflow_run.event == 'merge_group' ||
+          (
+            github.event.workflow_run.event == 'pull_request' &&
+            github.event.workflow_run.pull_requests[0] != null
+          )
         )
       ) || (
         github.event_name == 'pull_request_review' &&
+        github.event.pull_request.state == 'open' &&
         github.event.pull_request.base.ref == 'main' &&
         (github.event.review.state == 'approved' || github.event.review.state == 'APPROVED')
       )
