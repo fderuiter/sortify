@@ -3,6 +3,7 @@ import shutil
 import tempfile
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
@@ -10,9 +11,18 @@ import pytest
 from app.core.analyzer_strategies import GenerativeNamingStrategy
 from app.core.db import Database
 from app.core.db_worker import DBWorker
+from app.core.model_registry import SharedModelRegistry
 from app.core.semantic_embeddings import ModelProperties, SemanticEmbeddingManager
 
 pytestmark = [pytest.mark.slow, pytest.mark.ml]
+
+
+@pytest.fixture(autouse=True)
+def _bind_consented_settings():
+    registry = SharedModelRegistry.get_instance()
+    registry.bind_settings(SimpleNamespace(AI_CONSENT_GRANTED=True, MODEL_THREADS=2))
+    yield
+    registry.clear_cached_settings()
 
 
 @pytest.fixture

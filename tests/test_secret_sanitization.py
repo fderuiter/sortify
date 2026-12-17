@@ -1,13 +1,25 @@
 import time
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from app.core.analyzer_strategies import GenerativeNamingStrategy
+from app.core.model_registry import SharedModelRegistry
 from app.core.policy_engine import PolicyEngine
 from app.core.quarantine_interceptor import scrub_pii_from_text
 from app.core.text_utils import (
     contains_secrets,
     sanitize_secret_patterns,
 )
+
+
+@pytest.fixture(autouse=True)
+def _bind_consented_settings():
+    registry = SharedModelRegistry.get_instance()
+    registry.bind_settings(SimpleNamespace(AI_CONSENT_GRANTED=True, MODEL_THREADS=2))
+    yield
+    registry.clear_cached_settings()
 
 
 def test_contains_secrets_and_sanitization_formats():

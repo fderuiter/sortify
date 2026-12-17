@@ -114,7 +114,13 @@ def test_multiprocess_few_shot_prefetch_flow(db, temp_dir, monkeypatch):
     )
 
     # Set up prompt dump file path inside sandboxed debug directory
-    from app.config import get_debug_log_dir
+    from app.config import AppSettings, get_debug_log_dir
+    from app.core.model_registry import SharedModelRegistry
+
+    settings = AppSettings()
+    settings.AI_CONSENT_GRANTED = True
+    settings.flush()
+    SharedModelRegistry.get_instance().bind_settings(settings)
 
     prompt_dump_path = get_debug_log_dir().resolve() / "prefetch_prompt_dump.txt"
     monkeypatch.setenv("DEBUG", "1")

@@ -1,10 +1,22 @@
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from app.core.analyzer_strategies import (
     GenerativeNamingStrategy,
     NegativeLogitBiasProcessor,
 )
+from app.core.model_registry import SharedModelRegistry
 from app.core.path_utils import is_valid_name
+
+
+@pytest.fixture(autouse=True)
+def _bind_consented_settings():
+    registry = SharedModelRegistry.get_instance()
+    registry.bind_settings(SimpleNamespace(AI_CONSENT_GRANTED=True, MODEL_THREADS=2))
+    yield
+    registry.clear_cached_settings()
 
 
 def test_should_bias_token():

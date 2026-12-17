@@ -537,3 +537,246 @@ def test_revoke_ai_consent_core_sync_callback_invoked(
     assert result.readonly_bundle is False
     assert not weight_file.exists()
     assert done_events == [(True, None)]
+
+
+@pytest.mark.parametrize("consent_value", [False, None])
+def test_generative_naming_strategy_blocks_gguf_and_prompts_without_consent(
+    consent_value: bool | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GenerativeNamingStrategy must block path discovery, GGUF spawn, and prompt execution when consent is not True."""
+    import json
+    import struct
+
+    from app.core.analyzer_strategies import GenerativeNamingStrategy
+
+    gguf_file = tmp_path / "local_model.gguf"
+    gguf_file.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 1, 2) + b"weights")
+    monkeypatch.setenv("GENERATIVE_NAMING_PATH", str(gguf_file))
+
+    registry = SharedModelRegistry.get_instance()
+    registry.bind_settings(
+        SimpleNamespace(AI_CONSENT_GRANTED=consent_value, MODEL_THREADS=2)
+    )
+
+    strategy = GenerativeNamingStrategy()
+    # 1. _refresh_implicit_model_path refuses to resolve GENERATIVE_NAMING_PATH
+    strategy._refresh_implicit_model_path()
+    assert strategy.model_path is None
+
+    # 2. _init_model spawns zero GGUF worker processes even with explicit model_path
+    explicit_strategy = GenerativeNamingStrategy(model_path=str(gguf_file))
+    with (
+        patch("app.core.analyzer_strategies.multiprocessing.Process") as mock_proc_cls,
+        patch.object(
+            registry, "get_generative_model", wraps=registry.get_generative_model
+        ) as mock_get_gen,
+    ):
+        explicit_strategy._init_model()
+        mock_proc_cls.assert_not_called()
+        mock_get_gen.assert_not_called()
+        assert explicit_strategy._gguf_active is False
+        assert explicit_strategy._gguf_process is None
+        assert explicit_strategy._generator is None
+
+    # 3. _run_prompt tears down any pre-existing worker/generator and returns empty string
+    fake_proc = MagicMock()
+    fake_proc.is_alive.return_value = False
+    explicit_strategy._gguf_active = True
+    explicit_strategy._gguf_process = fake_proc
+    explicit_strategy._generator = MagicMock()
+
+    output = explicit_strategy._run_prompt("Name this folder", 15)
+    assert output == ""
+    fake_proc.terminate.assert_called_once()
+    assert explicit_strategy._gguf_active is False
+    assert explicit_strategy._gguf_process is None
+    assert explicit_strategy._generator is None
+
+    # 4. generator property returns None and clears cached generator
+    explicit_strategy._generator = MagicMock()
+    assert explicit_strategy.generator is None
+    assert explicit_strategy._generator is None
+
+    # 5. _get_cluster_keywords falls back deterministically to keyword naming
+    folder = explicit_strategy._get_cluster_keywords(
+        [
+            "Quarterly tax invoice report 2026",
+            "Annual tax invoice summary 2026",
+        ]
+    )
+    assert isinstance(folder, str) and len(folder) >= 2
+    assert json.dumps(folder)  # valid non-empty string
+
+    registry.clear_cached_settings()
+
+
+def test_revoke_ai_consent_core_tears_down_clustering_registry_gguf_worker_and_generator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """revoke_ai_consent_core terminates active GGUF workers and clears _generator in clustering_registry."""
+    from app.core.analyzer_strategies import (
+        GenerativeNamingStrategy,
+        clustering_registry,
+    )
+
+    model_dir = tmp_path / "revoke_cluster_model"
+    model_dir.mkdir()
+    monkeypatch.setattr(
+        "app.core.downloader.resolve_default_model_dir", lambda: str(model_dir)
+    )
+    monkeypatch.setattr("app.core.downloader.is_readonly_bundle_dir", lambda _d: True)
+
+    clustering_registry.reset()
+    try:
+        strategy = clustering_registry.get_strategy("generative")
+        assert isinstance(strategy, GenerativeNamingStrategy)
+
+        fake_proc = MagicMock()
+        fake_proc.is_alive.return_value = False
+        strategy._gguf_active = True
+        strategy._gguf_process = fake_proc
+        strategy._generator = MagicMock()
+
+        settings = AppSettings(filepath=str(tmp_path / "revoke_cluster_settings.json"))
+        settings.AI_CONSENT_GRANTED = True
+        settings.AI_ASSISTED_NAMING = True
+
+        revoke_ai_consent_core(settings, async_purge=False)
+
+        assert fake_proc.terminate.call_count >= 1
+        assert strategy._gguf_process is None
+        assert strategy._gguf_active is False
+        assert strategy._generator is None
+    finally:
+        clustering_registry.reset()
+
+
+def test_shared_model_registry_unload_model_generative_naming_tears_down_clustering_strategy() -> (
+    None
+):
+    """unload_model('generative_naming') tears down cached clustering_registry generative worker and _generator."""
+    from app.core.analyzer_strategies import (
+        GenerativeNamingStrategy,
+        clustering_registry,
+    )
+
+    clustering_registry.reset()
+    try:
+        strategy = clustering_registry.get_strategy("generative")
+        assert isinstance(strategy, GenerativeNamingStrategy)
+
+        fake_proc = MagicMock()
+        fake_proc.is_alive.return_value = False
+        strategy._gguf_active = True
+        strategy._gguf_process = fake_proc
+        strategy._generator = MagicMock()
+
+        registry = SharedModelRegistry.get_instance()
+        assert registry.unload_model("generative_naming") is True
+        fake_proc.terminate.assert_called_once()
+        assert strategy._gguf_process is None
+        assert strategy._gguf_active is False
+        assert strategy._generator is None
+        # Second unload with no active state returns False
+        assert registry.unload_model("generative_naming") is False
+    finally:
+        clustering_registry.reset()
+
+
+def test_app_settings_load_notifies_observers_on_changed_keys(tmp_path: Path) -> None:
+    """AppSettings.load fires registered observers when reloaded values change on disk."""
+    import json
+
+    settings_path = tmp_path / "reload_observer_settings.json"
+    settings = AppSettings(filepath=str(settings_path))
+    settings.AI_CONSENT_GRANTED = True
+    settings.flush()
+
+    observed: list[tuple[str, object]] = []
+
+    def _on_consent(key: str, val: object) -> None:
+        observed.append((key, val))
+
+    AppSettings.add_observer("AI_CONSENT_GRANTED", _on_consent)
+    try:
+        # Unchanged reload should not fire observer
+        settings.load()
+        assert observed == []
+
+        # Disk edit revoking consent must fire observer
+        raw = json.loads(settings_path.read_text(encoding="utf-8"))
+        raw["AI_CONSENT_GRANTED"] = False
+        settings_path.write_text(json.dumps(raw), encoding="utf-8")
+
+        settings.load()
+        assert observed == [("AI_CONSENT_GRANTED", False)]
+        assert settings.AI_CONSENT_GRANTED is False
+    finally:
+        AppSettings.remove_observer("AI_CONSENT_GRANTED", _on_consent)
+
+
+def test_daemon_reload_settings_locked_revokes_consent_unloads_models_and_resets_session(
+    tmp_path: Path,
+) -> None:
+    """ContinuousWatchdogDaemon._reload_settings_locked notifies observers, unloads models/workers, and resets _app_session."""
+    import json
+
+    from app.core.analyzer_strategies import (
+        GenerativeNamingStrategy,
+        clustering_registry,
+    )
+    from app.core.daemon import ContinuousWatchdogDaemon
+
+    settings_path = tmp_path / "daemon_settings.json"
+    watch_dir = tmp_path / "watch"
+    watch_dir.mkdir()
+
+    settings = AppSettings(filepath=str(settings_path))
+    settings.AI_CONSENT_GRANTED = True
+    settings.flush()
+
+    registry = SharedModelRegistry.get_instance()
+    registry.bind_settings(settings)
+    registry._models["onnx_dummy"] = MagicMock()
+
+    clustering_registry.reset()
+    strategy = clustering_registry.get_strategy("generative")
+    assert isinstance(strategy, GenerativeNamingStrategy)
+    fake_proc = MagicMock()
+    fake_proc.is_alive.return_value = False
+    strategy._gguf_active = True
+    strategy._gguf_process = fake_proc
+    strategy._generator = MagicMock()
+
+    daemon = ContinuousWatchdogDaemon(settings, base_dir=str(watch_dir))
+    fake_session = MagicMock()
+    daemon._app_session = fake_session
+
+    observed: list[tuple[str, object]] = []
+
+    def _on_consent(key: str, val: object) -> None:
+        observed.append((key, val))
+
+    AppSettings.add_observer("AI_CONSENT_GRANTED", _on_consent)
+    try:
+        raw = json.loads(settings_path.read_text(encoding="utf-8"))
+        raw["AI_CONSENT_GRANTED"] = False
+        settings_path.write_text(json.dumps(raw), encoding="utf-8")
+
+        with daemon._settings_reload_lock:
+            daemon._reload_settings_locked()
+
+        assert observed == [("AI_CONSENT_GRANTED", False)]
+        assert settings.AI_CONSENT_GRANTED is False
+        assert registry._models == {}
+        assert registry._cached_settings is settings
+        assert fake_proc.terminate.call_count >= 1
+        assert strategy._gguf_process is None
+        assert strategy._gguf_active is False
+        assert strategy._generator is None
+        assert daemon._app_session is None
+        fake_session.close.assert_called_once()
+    finally:
+        AppSettings.remove_observer("AI_CONSENT_GRANTED", _on_consent)
+        clustering_registry.reset()
+        registry.clear_cached_settings()

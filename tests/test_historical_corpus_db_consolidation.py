@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -15,7 +16,16 @@ from app.core.analyzer_strategies import GenerativeNamingStrategy, InMemoryDBMoc
 from app.core.db import Database
 from app.core.db_conn import clear_connection_cache, get_db_connection
 from app.core.db_worker import DBWorker
+from app.core.model_registry import SharedModelRegistry
 from app.core.semantic_embeddings import ModelProperties, SemanticEmbeddingManager
+
+
+@pytest.fixture(autouse=True)
+def _bind_consented_settings():
+    registry = SharedModelRegistry.get_instance()
+    registry.bind_settings(SimpleNamespace(AI_CONSENT_GRANTED=True, MODEL_THREADS=2))
+    yield
+    registry.clear_cached_settings()
 
 
 @pytest.fixture

@@ -3007,8 +3007,31 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                 return candidate
         return None
 
+    def _is_ai_consent_granted(self) -> bool:
+        """Return True only when active registry settings explicitly grant AI consent."""
+        from app.core.shared_registry import SharedModelRegistry
+
+        return SharedModelRegistry.get_instance()._is_consent_granted()
+
+    def _teardown_for_missing_consent(self) -> None:
+        """Tear down active GGUF workers and clear cached generators when consent is absent."""
+        self._teardown_gguf_worker(
+            clear_session_keys=True,
+            suppressed_exceptions=(OSError, RuntimeError, ValueError, AttributeError),
+            log_failures=True,
+        )
+        self._generator = None
+        self._explicit_generator = False
+        self._model_initialized = False
+
     def _refresh_implicit_model_path(self) -> None:
         """Re-resolve ``self.model_path`` when no explicit ``model_path`` was supplied."""
+        if not self._is_ai_consent_granted():
+            self._teardown_for_missing_consent()
+            if getattr(self, "_explicit_model_path", None) is None:
+                self._implicit_model_path = None
+                self.model_path = None
+            return
         if getattr(self, "_explicit_model_path", None) is not None:
             return
         if getattr(self, "_explicit_generator", False):
@@ -3054,6 +3077,9 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
     @property
     def generator(self):
         """Get or lazily initialize the generative text model generator."""
+        if not self._is_ai_consent_granted():
+            self._teardown_for_missing_consent()
+            return None
         self._refresh_implicit_model_path()
         if self._generator is not None:
             return self._generator
@@ -3337,6 +3363,9 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
             return
 
     def _init_model(self):
+        if not self._is_ai_consent_granted():
+            self._teardown_for_missing_consent()
+            return
         self._model_initialized = True
 
         if not self._gguf_failed and is_gguf_model_dir(self.model_path):
@@ -3802,6 +3831,9 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
         return super()._get_cluster_keywords(documents)
 
     def _init_pytorch_model(self):
+        if not self._is_ai_consent_granted():
+            self._teardown_for_missing_consent()
+            return
         self._model_initialized = True
         if self._generator is not None:
             return
@@ -3877,6 +3909,10 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
         stop_sequences: list[str] | str | None = None,
     ) -> str:
         stop_seqs = stop if stop is not None else stop_sequences
+
+        if not self._is_ai_consent_granted():
+            self._teardown_for_missing_consent()
+            return ""
 
         if is_prompt_dump_enabled():
             dump_file = os.environ.get("PROMPT_DUMP_FILE")
@@ -4884,6 +4920,17 @@ class ClusteringRegistry:
                         f"Error querying PluginRegistry for strategy '{name}': {e}"
                     )
         return self._strategies.get(name)
+
+    def unload_all(self) -> None:
+        """Unload all cached clustering strategies to release model references and workers."""
+        for name, strategy in list(self._strategies.items()):
+            try:
+                strategy.unload()
+            except (OSError, RuntimeError, ValueError, AttributeError):
+                logging.debug(
+                    f"Failed to unload clustering strategy '{name}'",
+                    exc_info=True,
+                )
 
     def reset(self) -> None:
         """Clear all cached clustering strategies."""

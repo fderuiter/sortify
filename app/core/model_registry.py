@@ -982,6 +982,28 @@ class SharedModelRegistry:
                 return "easyocr" in self._models and self._models["easyocr"] is not None
             return False
 
+    def _unload_clustering_generative_strategy(self) -> bool:
+        """Unload any cached generative strategy in clustering_registry without instantiating one."""
+        try:
+            from app.core.analyzer_strategies import clustering_registry
+
+            strategy = clustering_registry._strategies.get("generative")
+            if strategy is None:
+                return False
+            had_active_state = bool(
+                getattr(strategy, "_gguf_active", False)
+                or getattr(strategy, "_gguf_process", None) is not None
+                or getattr(strategy, "_generator", None) is not None
+            )
+            strategy.unload()
+            return had_active_state
+        except (ImportError, OSError, RuntimeError, ValueError, AttributeError):
+            logging.debug(
+                "Unloading cached generative clustering strategy failed",
+                exc_info=True,
+            )
+            return False
+
     def unload_model(self, model_id: str) -> bool:
         """Explicitly unload a specific machine learning model from active memory in a thread-safe manner.
 
@@ -1031,6 +1053,12 @@ class SharedModelRegistry:
                                 f"Unloading model '{lock_key}' failed", exc_info=True
                             )
 
+        if model_id == "generative_naming":
+            with self._lock:
+                self._generative_model_path = None
+            if self._unload_clustering_generative_strategy():
+                unloaded = True
+
         if unloaded:
             self._free_memory()
 
@@ -1066,5 +1094,15 @@ class SharedModelRegistry:
             self._per_model_locks.clear()
             self._file_hash_cache.clear()
             self._generative_model_path = None
+
+        try:
+            from app.core.analyzer_strategies import clustering_registry
+
+            clustering_registry.unload_all()
+        except (ImportError, OSError, RuntimeError, ValueError, AttributeError):
+            logging.debug(
+                "Unloading clustering strategies during unload_all_models failed",
+                exc_info=True,
+            )
 
         self._free_memory()

@@ -7,6 +7,7 @@ import textwrap
 from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -18,7 +19,16 @@ from app.core.analyzer_strategies import GenerativeNamingStrategy
 from app.core.db import _ENGLISH_STOP_WORDS, Database
 from app.core.db_conn import clear_connection_cache, get_db_connection
 from app.core.db_worker import DBWorker
+from app.core.model_registry import SharedModelRegistry
 from app.core.text_utils import sanitize_text
+
+
+@pytest.fixture(autouse=True)
+def _bind_consented_settings():
+    registry = SharedModelRegistry.get_instance()
+    registry.bind_settings(SimpleNamespace(AI_CONSENT_GRANTED=True, MODEL_THREADS=2))
+    yield
+    registry.clear_cached_settings()
 
 
 @contextmanager
