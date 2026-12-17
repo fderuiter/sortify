@@ -707,6 +707,12 @@ def test_release_workflow_gates_pr_builds_on_packaging_changes():
     """Verify check-packaging-changes gates build-binaries on PRs while preserving release/dispatch runs."""
     workflow = _load_release_workflow()
     triggers = workflow.get("on", workflow.get(True))
+    assert triggers["pull_request"].get("types") == [
+        "opened",
+        "synchronize",
+        "reopened",
+        "closed",
+    ]
     pr_paths = set(triggers["pull_request"]["paths"])
     assert "pyproject.toml" in pr_paths
     assert "uv.lock" in pr_paths
@@ -715,7 +721,10 @@ def test_release_workflow_gates_pr_builds_on_packaging_changes():
     jobs = workflow["jobs"]
     assert "check-packaging-changes" in jobs
     gate_job = jobs["check-packaging-changes"]
-    assert gate_job.get("if") == "github.event_name == 'pull_request'"
+    assert (
+        gate_job.get("if")
+        == "github.event_name == 'pull_request' && github.event.action != 'closed'"
+    )
     assert gate_job.get("permissions") == {"contents": "read"}
     assert gate_job.get("outputs") == {
         "should_build": "${{ steps.check.outputs.should_build }}"
@@ -750,6 +759,7 @@ def _evaluate_gha_expression(
     expr: str,
     *,
     event_name: str,
+    event_action: str = "",
     inputs: dict[str, str],
     needs_results: dict[str, str],
     needs_outputs: dict[str, dict[str, str]],
@@ -862,6 +872,8 @@ def _evaluate_gha_expression(
                 return False
             if name == "github.event_name":
                 return event_name
+            if name == "github.event.action":
+                return event_action
             if name.startswith("inputs."):
                 return inputs.get(name.removeprefix("inputs."), "")
             if name.startswith("needs."):
@@ -883,6 +895,7 @@ def _simulate_workflow_graph(
     workflow: dict[str, object],
     *,
     event_name: str,
+    event_action: str = "",
     inputs: dict[str, str] | None = None,
     job_outcomes: dict[str, str] | None = None,
     job_outputs: dict[str, dict[str, str]] | None = None,
@@ -971,6 +984,7 @@ def _simulate_workflow_graph(
         should_run = _evaluate_gha_expression(
             effective_if,
             event_name=event_name,
+            event_action=event_action,
             inputs=resolved_inputs,
             needs_results=direct_results,
             needs_outputs=direct_outputs,
@@ -1155,6 +1169,17 @@ def test_release_workflow_publish_transitive_skip_graph():
         "check-packaging-changes": "failure",
         "validate-release": "skipped",
         "build-binaries": "success",
+        "publish": "skipped",
+    }
+
+    # 9b. Closed pull request -> all jobs MUST be skipped at zero runner cost.
+    assert _simulate_workflow_graph(
+        workflow,
+        event_name="pull_request",
+        event_action="closed",
+    ) == {
+        "check-packaging-changes": "skipped",
+        "build-binaries": "skipped",
         "publish": "skipped",
     }
 
@@ -1903,6 +1928,7 @@ def test_pypi_workflow_triggers_permissions_pinning_and_oidc_isolation():
     assert triggers.get("release") == {"types": ["published"]}
     assert "workflow_dispatch" in triggers
     pr_trigger = triggers.get("pull_request") or {}
+    assert pr_trigger.get("types") == ["opened", "synchronize", "reopened", "closed"]
     assert pr_trigger.get("branches") == ["main"]
     pr_paths = set(pr_trigger.get("paths") or [])
     for required_path in (
@@ -1930,6 +1956,7 @@ def test_pypi_workflow_triggers_permissions_pinning_and_oidc_isolation():
 
     # 1. Read-only build-pypi job
     build_job = jobs["build-pypi"]
+    assert build_job.get("if") == "github.event.action != 'closed'"
     assert build_job.get("runs-on") == "ubuntu-latest"
     assert build_job.get("timeout-minutes") == 15
     assert build_job.get("permissions") == {"contents": "read"}

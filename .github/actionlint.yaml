@@ -5,8 +5,3 @@ self-hosted-runner:
 
 ignore:
   - 'runtime "node20" is deprecated'
-
-paths:
-  .github/workflows/cancel-closed-pr-*.yml:
-    ignore:
-      - 'constant expression "false" in condition'

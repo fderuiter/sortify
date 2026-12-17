@@ -2,6 +2,7 @@ name: CI Pipeline
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, closed]
     branches: [ main ]
   merge_group:
     branches: [ main ]
@@ -22,6 +23,7 @@ permissions: {}
 jobs:
   changes:
     name: Detect Changes
+    if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -479,7 +481,7 @@ jobs:
   coverage-gate:
     name: Coverage Gate
     needs: [changes, build-and-test]
-    if: needs.changes.outputs.run_tests == 'true' && needs.build-and-test.result == 'success'
+    if: success() && needs.changes.outputs.run_tests == 'true' && needs.build-and-test.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -713,7 +715,7 @@ jobs:
     timeout-minutes: 5
     permissions: {}
     needs: [changes, static-checks, build-and-test, cross-os-smoke, coverage-gate, build-lite-executable, heavy-tests, verify-offline-bundle]
-    if: ${{ always() }}
+    if: ${{ always() && github.event.action != 'closed' }}
     steps:
       - name: Verify Required Gates
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0

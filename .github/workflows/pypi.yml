@@ -6,6 +6,7 @@ on:
   release:
     types: [published]
   pull_request:
+    types: [opened, synchronize, reopened, closed]
     branches: [ main ]
     paths:
       - '.github/actions/setup-python-uv/**'
@@ -30,6 +31,7 @@ permissions: {}
 jobs:
   build-pypi:
     name: Build and Smoke-Test Distributions
+    if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
