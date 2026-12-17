@@ -1,8 +1,90 @@
 {
   "_metadata": {
-    "checksum": "7b36c0c5b521ed7ec09848470d8276edef6f81bda36b47e2a5713c17c1f95ae0"
+    "checksum": "6199d1ca3822335be91c191d4992a2e4fd24cc1d47cf3dd42083aa1ef73d8fcf"
   },
   "classes": [
+    {
+      "class_name": "DesktopNotificationRateLimiter",
+      "decorators": [],
+      "methods": [
+        {
+          "async": false,
+          "decorators": [],
+          "name": "__init__",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "float",
+              "default": "_DESKTOP_NOTIFICATION_RATE_LIMIT_SECONDS",
+              "name": "cooldown_seconds"
+            },
+            {
+              "annotation": "ClockFn | None",
+              "default": "None",
+              "name": "clock"
+            },
+            {
+              "annotation": "int",
+              "default": "_DESKTOP_NOTIFICATION_MAX_TRACKED_KEYS",
+              "name": "max_keys"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "allow",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str | None",
+              "default": null,
+              "name": "folder"
+            },
+            {
+              "annotation": "str | None",
+              "default": null,
+              "name": "event_type"
+            },
+            {
+              "annotation": "float | None",
+              "default": "None",
+              "name": "cooldown_seconds"
+            }
+          ],
+          "returns": "bool"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "reset",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "None"
+        }
+      ]
+    },
+    {
+      "class_name": "DesktopNotificationResult",
+      "decorators": [
+        "@dataclass(frozen=True)"
+      ],
+      "methods": []
+    },
     {
       "class_name": "LaunchResult",
       "decorators": [
@@ -12,6 +94,189 @@
     }
   ],
   "functions": [
+    {
+      "async": false,
+      "decorators": [],
+      "name": "build_linux_notification_command",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "title"
+        },
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "message"
+        },
+        {
+          "annotation": "str",
+          "default": "'info'",
+          "name": "severity"
+        }
+      ],
+      "returns": "list[str]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "build_macos_notification_command",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "title"
+        },
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "message"
+        },
+        {
+          "annotation": "str",
+          "default": "'info'",
+          "name": "severity"
+        }
+      ],
+      "returns": "list[str]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "build_windows_notification_command",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "title"
+        },
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "message"
+        },
+        {
+          "annotation": "str",
+          "default": "'info'",
+          "name": "severity"
+        },
+        {
+          "annotation": "str",
+          "default": "'powershell'",
+          "name": "executable"
+        }
+      ],
+      "returns": "list[str]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "dispatch_desktop_notification",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "title"
+        },
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "message"
+        },
+        {
+          "annotation": "str",
+          "default": "'warning'",
+          "name": "severity"
+        },
+        {
+          "annotation": "Any | None",
+          "default": "None",
+          "name": "settings"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "folder"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "event_type"
+        },
+        {
+          "annotation": "float",
+          "default": "_DESKTOP_NOTIFICATION_TIMEOUT_SECONDS",
+          "name": "timeout"
+        },
+        {
+          "annotation": "bool",
+          "default": "True",
+          "name": "async_dispatch"
+        },
+        {
+          "annotation": "DesktopNotificationRateLimiter | None",
+          "default": "None",
+          "name": "rate_limiter"
+        },
+        {
+          "annotation": "float | None",
+          "default": "None",
+          "name": "cooldown_seconds"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "platform"
+        },
+        {
+          "annotation": "Mapping[str, str] | None",
+          "default": "None",
+          "name": "env"
+        },
+        {
+          "annotation": "WhichFn",
+          "default": "shutil.which",
+          "name": "which_fn"
+        },
+        {
+          "annotation": "RunnerFn | None",
+          "default": "None",
+          "name": "runner"
+        }
+      ],
+      "returns": "DesktopNotificationResult"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "is_desktop_notification_allowed",
+      "parameters": [
+        {
+          "annotation": "Any | None",
+          "default": null,
+          "name": "settings"
+        },
+        {
+          "annotation": "str",
+          "default": "'warning'",
+          "name": "severity"
+        }
+      ],
+      "returns": "tuple[bool, str]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "normalize_notification_severity",
+      "parameters": [
+        {
+          "annotation": "str | None",
+          "default": null,
+          "name": "severity"
+        }
+      ],
+      "returns": "str"
+    },
     {
       "async": false,
       "decorators": [],
@@ -53,6 +318,13 @@
     {
       "async": false,
       "decorators": [],
+      "name": "reset_desktop_notification_rate_limiter",
+      "parameters": [],
+      "returns": "None"
+    },
+    {
+      "async": false,
+      "decorators": [],
       "name": "reveal_path_in_file_manager",
       "parameters": [
         {
@@ -82,6 +354,24 @@
         }
       ],
       "returns": "LaunchResult"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "sanitize_desktop_notification_text",
+      "parameters": [
+        {
+          "annotation": "Any",
+          "default": null,
+          "name": "text"
+        },
+        {
+          "annotation": "int",
+          "default": "_DESKTOP_NOTIFICATION_MAX_BODY_LENGTH",
+          "name": "max_length"
+        }
+      ],
+      "returns": "str"
     }
   ]
 }

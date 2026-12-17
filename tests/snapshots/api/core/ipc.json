@@ -1,8 +1,121 @@
 {
   "_metadata": {
-    "checksum": "6281fa1d2af22107bbb67039c18a93f70c50d883d9dabdcc10a2d8ae4a9dfbd4"
+    "checksum": "02fd449b2b6d365dacf573d9ae4f233f675279f33d1e4c78103fb9f10b367738"
   },
   "classes": [
+    {
+      "class_name": "DaemonActivityJournal",
+      "decorators": [],
+      "methods": [
+        {
+          "async": false,
+          "decorators": [],
+          "name": "__init__",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str",
+              "default": null,
+              "name": "base_dir"
+            },
+            {
+              "annotation": "int",
+              "default": "DAEMON_JOURNAL_MAX_BYTES",
+              "name": "max_bytes"
+            },
+            {
+              "annotation": "int",
+              "default": "DAEMON_JOURNAL_MAX_BACKUPS",
+              "name": "max_backups"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "append",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "dict[str, Any]",
+              "default": null,
+              "name": "entry"
+            }
+          ],
+          "returns": "dict[str, Any]"
+        },
+        {
+          "async": false,
+          "decorators": [
+            "@property"
+          ],
+          "name": "journal_path",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "str"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "read_alerts",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "since_timestamp"
+            },
+            {
+              "annotation": "int",
+              "default": "200",
+              "name": "limit"
+            },
+            {
+              "annotation": "frozenset[str]",
+              "default": "DAEMON_ALERT_OUTCOMES",
+              "name": "alert_outcomes"
+            }
+          ],
+          "returns": "list[dict[str, Any]]"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "read_recent",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "int",
+              "default": "200",
+              "name": "limit"
+            }
+          ],
+          "returns": "list[dict[str, Any]]"
+        }
+      ]
+    },
     {
       "class_name": "DaemonIPCClient",
       "decorators": [],
@@ -129,6 +242,24 @@
           "annotation": "bool",
           "default": "False",
           "name": "create"
+        }
+      ],
+      "returns": "str"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "get_journal_file_path",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "base_dir"
+        },
+        {
+          "annotation": "bool",
+          "default": "False",
+          "name": "create_dir"
         }
       ],
       "returns": "str"

@@ -392,6 +392,19 @@ Periodic interval in seconds (> 0.0 seconds) between background daemon sweeps fo
 
 Maximum execution time in seconds (>= 0.0 seconds) allowed for background extraction, clustering, or forensic quarantine scan workers before timing out.
 
+### `DAEMON_DESKTOP_NOTIFICATIONS_ENABLED`
+- **Type**: `bool`
+- **Default**: `True`
+
+Whether background daemons and scheduled sweeps dispatch native OS desktop alerts on quarantine holds, worker errors, and failed sweeps. Changes take effect without restarting running daemons.
+
+### `DAEMON_DESKTOP_NOTIFICATION_LEVEL`
+- **Type**: `str`
+- **Default**: `'warning'`
+- **Allowed**: `info`, `warning`, `error`
+
+Minimum severity threshold for background OS desktop alerts ('info', 'warning', or 'error'). 'warning' alerts on quarantine holds and errors, 'error' alerts only on errors and failures, and 'info' includes all alerts. Changes take effect without restarting running daemons.
+
 ### `TABULAR_MAX_SHEETS`
 - **Type**: `int`
 - **Default**: `10`

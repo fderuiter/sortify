@@ -1,6 +1,7 @@
 """Unified context-aware notification bus for Textual TUI and CLI runtime environments."""
 
 import logging
+import shutil
 import sys
 import threading
 from collections.abc import Callable
@@ -25,6 +26,7 @@ class NotificationMode(StrEnum):
     AUTO = "auto"
     TUI = "tui"
     CLI = "cli"
+    DESKTOP = "desktop"
 
 
 def _sanitize_notification_text(val: Any) -> str | None:
@@ -175,7 +177,18 @@ class NotificationManager:
                     f"Error in custom notification handler: {e}", exc_info=True
                 )
 
-        if mode == NotificationMode.TUI:
+        if mode == NotificationMode.DESKTOP:
+            desktop_result = self._dispatch_desktop(
+                msg_str,
+                type=type,
+                caption=caption_str,
+                **kwargs,
+            )
+            event["desktop"] = {
+                "dispatched": desktop_result.dispatched,
+                "reason": desktop_result.reason,
+            }
+        elif mode == NotificationMode.TUI:
             self._dispatch_tui(
                 msg_str,
                 type=type,
@@ -184,12 +197,92 @@ class NotificationManager:
                 help_url=help_url,
                 **kwargs,
             )
+            if kwargs.get("desktop"):
+                desktop_result = self._dispatch_desktop(
+                    msg_str,
+                    type=type,
+                    caption=caption_str,
+                    **kwargs,
+                )
+                event["desktop"] = {
+                    "dispatched": desktop_result.dispatched,
+                    "reason": desktop_result.reason,
+                }
         else:
             self._dispatch_cli(
                 msg_str, type=type, caption=caption_str, help_url=help_url, **kwargs
             )
+            if kwargs.get("desktop"):
+                desktop_result = self._dispatch_desktop(
+                    msg_str,
+                    type=type,
+                    caption=caption_str,
+                    **kwargs,
+                )
+                event["desktop"] = {
+                    "dispatched": desktop_result.dispatched,
+                    "reason": desktop_result.reason,
+                }
 
         return event
+
+    def notify_desktop(
+        self,
+        message: Any,
+        *,
+        type: str = "warning",
+        caption: str | None = None,
+        settings: Any | None = None,
+        folder: str | None = None,
+        event_type: str | None = None,
+        async_dispatch: bool = True,
+    ) -> dict[str, Any]:
+        """Dispatch a sanitized OS desktop notification through the unified notification bus."""
+        msg_str = _sanitize_notification_text(message) or ""
+        caption_str = _sanitize_notification_text(caption)
+        result = self._dispatch_desktop(
+            msg_str,
+            type=type,
+            caption=caption_str,
+            settings=settings,
+            folder=folder,
+            event_type=event_type,
+            async_dispatch=async_dispatch,
+        )
+        return {
+            "message": result.message,
+            "type": type,
+            "caption": result.title,
+            "mode": NotificationMode.DESKTOP.value,
+            "dispatched": result.dispatched,
+            "reason": result.reason,
+        }
+
+    def _dispatch_desktop(
+        self,
+        message: str,
+        type: str = "warning",
+        caption: str | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        from app.core.os_launcher import dispatch_desktop_notification
+
+        title = caption or "Sortify"
+        return dispatch_desktop_notification(
+            title,
+            message,
+            severity=type,
+            settings=kwargs.get("settings"),
+            folder=kwargs.get("folder"),
+            event_type=kwargs.get("event_type"),
+            async_dispatch=bool(kwargs.get("async_dispatch", True)),
+            rate_limiter=kwargs.get("rate_limiter"),
+            cooldown_seconds=kwargs.get("cooldown_seconds"),
+            platform=kwargs.get("platform"),
+            env=kwargs.get("env"),
+            which_fn=kwargs.get("which_fn") or shutil.which,
+            runner=kwargs.get("runner"),
+        )
 
     def _dispatch_tui(
         self,

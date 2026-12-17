@@ -9,8 +9,12 @@ import os
 import secrets
 import sys
 import tempfile
+import threading
 import time
 from typing import Any
+
+from app.core.path_utils import scrub_user_home_paths
+from app.core.text_utils import sanitize_secret_patterns
 
 logger = logging.getLogger("app.ipc")
 
@@ -67,6 +71,12 @@ def get_socket_file_path(base_dir: str, *, create_dir: bool = False) -> str:
 def get_registry_file_path(*, create_dir: bool = False) -> str:
     """Return the path to the centralized daemon registry JSON file."""
     return os.path.join(get_daemons_dir(create=create_dir), REGISTRY_FILE_NAME)
+
+
+def get_journal_file_path(base_dir: str, *, create_dir: bool = False) -> str:
+    """Return the centralized persistent JSONL activity journal path for base_dir."""
+    key = get_daemon_key(base_dir)
+    return os.path.join(get_daemons_dir(create=create_dir), f"{key}.journal.jsonl")
 
 
 def read_daemon_registry() -> dict[str, dict[str, Any]]:
@@ -767,3 +777,161 @@ async def _send_batch_ipc_commands(
             return_exceptions=return_exceptions,
         )
     )
+
+
+DAEMON_JOURNAL_MAX_BYTES: int = 256 * 1024
+DAEMON_JOURNAL_MAX_BACKUPS: int = 3
+DAEMON_ALERT_OUTCOMES: frozenset[str] = frozenset({"quarantined", "error", "failed"})
+
+
+class DaemonActivityJournal:
+    """Bounded, rotating per-folder JSONL activity journal under the daemon state directory."""
+
+    def __init__(
+        self,
+        base_dir: str,
+        *,
+        max_bytes: int = DAEMON_JOURNAL_MAX_BYTES,
+        max_backups: int = DAEMON_JOURNAL_MAX_BACKUPS,
+    ) -> None:
+        self.base_dir = normalize_watch_path(base_dir)
+        self.max_bytes = max(256, int(max_bytes))
+        self.max_backups = max(1, int(max_backups))
+        self._lock = threading.RLock()
+
+    @property
+    def journal_path(self) -> str:
+        """Return the active JSONL journal path without performing stat calls."""
+        return get_journal_file_path(self.base_dir, create_dir=False)
+
+    def _backup_path(self, index: int) -> str:
+        return f"{self.journal_path}.{index}"
+
+    @staticmethod
+    def _sanitize_entry(entry: dict[str, Any]) -> dict[str, Any]:
+        clean = dict(entry)
+        raw_reason = clean.get("reason")
+        if raw_reason:
+            scrubbed = sanitize_secret_patterns(scrub_user_home_paths(str(raw_reason)))
+            clean["reason"] = " ".join(scrubbed.replace("\x00", " ").split())
+        else:
+            clean["reason"] = ""
+        clean["timestamp"] = str(clean.get("timestamp") or "")
+        clean["outcome"] = str(clean.get("outcome") or "")
+        clean["file_path"] = str(clean.get("file_path") or "")
+        return clean
+
+    def _rotate_locked(self, active_path: str) -> None:
+        oldest = f"{active_path}.{self.max_backups}"
+        with contextlib.suppress(OSError):
+            os.unlink(oldest)
+        for idx in range(self.max_backups - 1, 0, -1):
+            src = f"{active_path}.{idx}"
+            dst = f"{active_path}.{idx + 1}"
+            with contextlib.suppress(FileNotFoundError, OSError):
+                os.replace(src, dst)
+        with contextlib.suppress(FileNotFoundError, OSError):
+            os.replace(active_path, f"{active_path}.1")
+
+    def append(self, entry: dict[str, Any]) -> dict[str, Any]:
+        """Append one sanitized structured activity entry, rotating when size exceeds max_bytes."""
+        clean_entry = self._sanitize_entry(entry)
+        payload = json.dumps(clean_entry, ensure_ascii=False) + "\n"
+        payload_bytes = len(payload.encode("utf-8"))
+
+        with self._lock:
+            active_path = get_journal_file_path(self.base_dir, create_dir=True)
+            try:
+                current_size = 0
+                try:
+                    with open(active_path, "rb") as existing:
+                        existing.seek(0, os.SEEK_END)
+                        current_size = existing.tell()
+                except (FileNotFoundError, NotADirectoryError):
+                    current_size = 0
+
+                if current_size > 0 and (current_size + payload_bytes) > self.max_bytes:
+                    self._rotate_locked(active_path)
+
+                with open(active_path, "a", encoding="utf-8") as fh:
+                    fh.write(payload)
+                if sys.platform != "win32":
+                    with contextlib.suppress(OSError):
+                        os.chmod(active_path, 0o600)
+            except OSError as exc:
+                logger.debug(
+                    "Failed to append daemon journal entry at %s: %s", active_path, exc
+                )
+        return clean_entry
+
+    def read_recent(self, limit: int = 200) -> list[dict[str, Any]]:
+        """Read up to ``limit`` most recent journal entries in chronological (oldest-first) order.
+
+        Uses direct ``open()`` without pre-open stat calls so idle TUI polling incurs
+        zero filesystem metadata overhead when no journal exists.
+        """
+        if limit <= 0:
+            return []
+
+        base_path = self.journal_path
+        candidate_files = [base_path] + [
+            f"{base_path}.{idx}" for idx in range(1, self.max_backups + 1)
+        ]
+
+        # Read newest files first, collecting chunks until we have >= limit entries.
+        chunks_newest_first: list[list[dict[str, Any]]] = []
+        collected = 0
+        with self._lock:
+            for path in candidate_files:
+                try:
+                    with open(path, encoding="utf-8") as fh:
+                        lines = fh.readlines()
+                except (FileNotFoundError, NotADirectoryError, OSError):
+                    continue
+
+                parsed: list[dict[str, Any]] = []
+                for raw_line in lines:
+                    text = raw_line.strip()
+                    if not text:
+                        continue
+                    try:
+                        obj = json.loads(text)
+                    except ValueError:
+                        continue
+                    if isinstance(obj, dict) and "outcome" in obj:
+                        parsed.append(obj)
+                if parsed:
+                    chunks_newest_first.append(parsed)
+                    collected += len(parsed)
+                    if collected >= limit:
+                        break
+
+        if not chunks_newest_first:
+            return []
+
+        chronological: list[dict[str, Any]] = []
+        for chunk in reversed(chunks_newest_first):
+            chronological.extend(chunk)
+        return chronological[-limit:]
+
+    def read_alerts(
+        self,
+        *,
+        since_timestamp: str | None = None,
+        limit: int = 200,
+        alert_outcomes: frozenset[str] = DAEMON_ALERT_OUTCOMES,
+    ) -> list[dict[str, Any]]:
+        """Return chronological alert entries newer than ``since_timestamp``."""
+        entries = self.read_recent(limit=limit)
+        if not entries:
+            return []
+        alerts: list[dict[str, Any]] = []
+        for entry in entries:
+            outcome = str(entry.get("outcome") or "").lower()
+            if outcome not in alert_outcomes:
+                continue
+            ts = str(entry.get("timestamp") or "")
+            if since_timestamp and ts and ts <= since_timestamp:
+                continue
+            alerts.append(entry)
+        return alerts

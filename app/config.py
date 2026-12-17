@@ -173,6 +173,7 @@ _VisionEngine: TypeAlias = Literal["easyocr", "florence-2"]
 _ConflictPolicy: TypeAlias = Literal["skip", "rename", "overwrite"]
 _MoveErrorPolicy: TypeAlias = Literal["rollback", "partial_commit"]
 _DuplicateAction: TypeAlias = Literal["off", "review", "skip", "stage", "trash"]
+_DaemonNotificationLevel: TypeAlias = Literal["info", "warning", "error"]
 
 _POLICY_RULE_TYPES: tuple[str, ...] = get_args(_PolicyRuleType)
 _DETECT_ORIGINAL_BY_CHOICES: tuple[str, ...] = get_args(_DetectOriginalByMode)
@@ -182,6 +183,7 @@ _VISION_ENGINE_CHOICES: tuple[str, ...] = get_args(_VisionEngine)
 _CONFLICT_POLICY_CHOICES: tuple[str, ...] = get_args(_ConflictPolicy)
 _MOVE_ERROR_POLICY_CHOICES: tuple[str, ...] = get_args(_MoveErrorPolicy)
 _DUPLICATE_ACTION_CHOICES: tuple[str, ...] = get_args(_DuplicateAction)
+_DAEMON_NOTIFICATION_LEVEL_CHOICES: tuple[str, ...] = get_args(_DaemonNotificationLevel)
 
 _SAMPLE_TARGET_PATH_METADATA: dict[str, str] = {
     "date": "2025-01-15",
@@ -1097,6 +1099,28 @@ class Settings(BaseSettings):
         description=(
             "Maximum execution time in seconds (>= 0.0 seconds) allowed for background "
             "extraction, clustering, or forensic quarantine scan workers before timing out."
+        ),
+    )
+    DAEMON_DESKTOP_NOTIFICATIONS_ENABLED: bool = Field(
+        default=True,
+        description=(
+            "Whether background daemons and scheduled sweeps dispatch native OS desktop "
+            "alerts on quarantine holds, worker errors, and failed sweeps. Changes take "
+            "effect without restarting running daemons."
+        ),
+    )
+    DAEMON_DESKTOP_NOTIFICATION_LEVEL: Annotated[
+        _DaemonNotificationLevel,
+        _choice_before_validator(
+            "DAEMON_DESKTOP_NOTIFICATION_LEVEL", _DAEMON_NOTIFICATION_LEVEL_CHOICES
+        ),
+    ] = Field(
+        default="warning",
+        description=(
+            "Minimum severity threshold for background OS desktop alerts ('info', "
+            "'warning', or 'error'). 'warning' alerts on quarantine holds and errors, "
+            "'error' alerts only on errors and failures, and 'info' includes all alerts. "
+            "Changes take effect without restarting running daemons."
         ),
     )
     TABULAR_MAX_SHEETS: int = Field(

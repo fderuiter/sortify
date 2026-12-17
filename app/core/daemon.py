@@ -23,9 +23,11 @@ from watchdog.observers import Observer
 
 from app.config import AppSettings
 from app.core.domain_contracts import validate_quarantine_record
+from app.core.ipc import DaemonActivityJournal
 from app.core.lifecycle import LifecycleTelemetryMixin
 from app.core.mover import is_subpath_or_equal
-from app.core.path_utils import safe_relpath
+from app.core.os_launcher import dispatch_desktop_notification
+from app.core.path_utils import safe_relpath, scrub_user_home_paths
 from app.core.pipeline import (
     DropBatchCoordinator,
     PipelineLifecycleState,
@@ -39,6 +41,7 @@ from app.core.resilient_file_ops import resilient_remove
 from app.core.rule_scopes import resolve_scoped_settings
 from app.core.scanner import SORTIFYIGNORE_FILENAME, get_files_recursively
 from app.core.session import AppSession
+from app.core.text_utils import sanitize_secret_patterns
 
 _DEFAULT_GET_FILES_RECURSIVELY = get_files_recursively
 
@@ -301,8 +304,10 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         self._event_loop: asyncio.AbstractEventLoop | None = None
         self._event_queue: asyncio.PriorityQueue | None = None
         self._recent_events: dict[str, float] = {}
+        self._activity_journal = DaemonActivityJournal(self.base_dir)
         self._activity_log: deque[dict[str, Any]] = deque(
-            maxlen=self.ACTIVITY_BUFFER_CAPACITY
+            self._activity_journal.read_recent(limit=self.ACTIVITY_BUFFER_CAPACITY),
+            maxlen=self.ACTIVITY_BUFFER_CAPACITY,
         )
         self._active_path_locks: dict[str, asyncio.Lock] = {}
         self._active_path_lock_refs: dict[str, int] = {}
@@ -600,8 +605,13 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
     def _record_activity(
         self, outcome: str, file_path: str, reason: str = ""
     ) -> dict[str, Any]:
-        """Record a bounded, structured activity entry without storing file contents."""
-        clean_reason = " ".join(str(reason).split()) if reason else ""
+        """Record a bounded, sanitized activity entry in memory and the persistent JSONL journal."""
+        raw_reason = (
+            sanitize_secret_patterns(scrub_user_home_paths(str(reason)))
+            if reason
+            else ""
+        )
+        clean_reason = " ".join(raw_reason.split()) if raw_reason else ""
         if len(clean_reason) > self.MAX_ACTIVITY_REASON_LENGTH:
             clean_reason = (
                 clean_reason[: self.MAX_ACTIVITY_REASON_LENGTH - 3].rstrip() + "..."
@@ -614,7 +624,28 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         }
         with self._lock:
             self._activity_log.append(entry)
+        journal = getattr(self, "_activity_journal", None)
+        if journal is not None:
+            journal.append(entry)
         return entry
+
+    def _notify_desktop_alert(
+        self,
+        title: str,
+        message: str,
+        *,
+        severity: str = "warning",
+        event_type: str = "daemon_alert",
+    ) -> None:
+        """Dispatch a sanitized, rate-limited OS desktop alert honoring live AppSettings."""
+        dispatch_desktop_notification(
+            title,
+            message,
+            severity=severity,
+            settings=self.settings,
+            folder=self.base_dir,
+            event_type=event_type,
+        )
 
     def get_recent_events(self, limit: int | None = None) -> dict[str, Any]:
         """Return newest-first structured daemon activity entries from the bounded ring buffer."""
@@ -1279,6 +1310,23 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                 )
                 if err is not None:
                     self._record_worker_error(err)
+                    err_text = (
+                        f"{type(err).__name__}: {err}"
+                        if isinstance(err, BaseException)
+                        else str(err)
+                    )
+                    self._record_activity(
+                        "error",
+                        self.base_dir,
+                        f"Worker crash: {err_text}",
+                    )
+                    folder_name = os.path.basename(self.base_dir) or self.base_dir
+                    self._notify_desktop_alert(
+                        "Sortify Daemon Worker Error",
+                        f"{folder_name}: background worker crashed ({err_text})",
+                        severity="error",
+                        event_type="worker_crash",
+                    )
 
             self._worker_tasks = [
                 loop.create_task(self._triage_worker(i))
@@ -1379,6 +1427,13 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                     "error",
                     err_fp,
                     f"Worker {worker_id}: {type(e).__name__}: {e}",
+                )
+                folder_name = os.path.basename(self.base_dir) or self.base_dir
+                self._notify_desktop_alert(
+                    "Sortify Daemon Worker Error",
+                    f"{folder_name}: worker {worker_id} error ({type(e).__name__}: {e})",
+                    severity="error",
+                    event_type="worker_error",
                 )
                 logger.error(
                     f"Worker {worker_id} error processing event {event}: {e}",
@@ -1964,6 +2019,14 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                 abs_path,
                 f"Quarantine staging failed: {type(e).__name__}: {e}",
             )
+            folder_name = os.path.basename(self.base_dir) or self.base_dir
+            file_name = os.path.basename(abs_path) or rel_path
+            self._notify_desktop_alert(
+                "Sortify Quarantine Staging Error",
+                f"{folder_name}: staging failed for '{file_name}' ({type(e).__name__})",
+                severity="error",
+                event_type="staging_error",
+            )
             logger.error(
                 f"Failed to stage incoming file {abs_path} in quarantine: {e}",
                 exc_info=True,
@@ -1992,6 +2055,14 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                 "quarantined",
                 abs_path,
                 f"Quarantine interceptor status: {status}",
+            )
+            folder_name = os.path.basename(self.base_dir) or self.base_dir
+            file_name = os.path.basename(abs_path) or rel_path
+            self._notify_desktop_alert(
+                "Sortify Quarantine Hold",
+                f"{folder_name}: held '{file_name}' ({status})",
+                severity="warning",
+                event_type=f"quarantine:{status.lower()}",
             )
             logger.info(
                 f"Quarantine interceptor completed for {rel_path} with status {status}"
@@ -2170,6 +2241,13 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                         "error",
                         self.base_dir,
                         f"Reconciliation: {type(e).__name__}: {e}",
+                    )
+                    folder_name = os.path.basename(self.base_dir) or self.base_dir
+                    self._notify_desktop_alert(
+                        "Sortify Reconciliation Error",
+                        f"{folder_name}: reconciliation failed ({type(e).__name__}: {e})",
+                        severity="error",
+                        event_type="reconciliation_error",
                     )
                     logger.error(
                         f"Error during periodic background reconciliation: {e}",
@@ -3105,6 +3183,18 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
 
         except Exception as e:
             self._record_worker_error(e)
+            self._record_activity(
+                "error",
+                self.base_dir,
+                f"Watchdog execution failed: {type(e).__name__}: {e}",
+            )
+            folder_name = os.path.basename(self.base_dir) or self.base_dir
+            self._notify_desktop_alert(
+                "Sortify Daemon Worker Error",
+                f"{folder_name}: watchdog execution failed ({type(e).__name__}: {e})",
+                severity="error",
+                event_type="worker_error",
+            )
             logger.error(
                 f"Error during continuous watchdog execution run: {e}", exc_info=True
             )
@@ -3834,7 +3924,24 @@ def run_all_watch_directories(
     skipped = 0
     failed = 0
     partial_progress = 0
+    total_quarantined = 0
     failed_move_session_ids: list[str | None] = []
+
+    def _record_sweep_journal(
+        target_dir: str,
+        outcome: str,
+        reason: str,
+    ) -> None:
+        if dry_run:
+            return
+        DaemonActivityJournal(target_dir).append(
+            {
+                "timestamp": datetime.now(UTC).isoformat(timespec="seconds"),
+                "outcome": outcome,
+                "file_path": target_dir,
+                "reason": reason,
+            }
+        )
 
     for raw_dir in watch_dirs:
         try:
@@ -3847,6 +3954,11 @@ def run_all_watch_directories(
                     "status": "failed",
                     "error": str(err),
                 }
+            )
+            _record_sweep_journal(
+                raw_dir,
+                "failed",
+                f"Scheduled sweep validation failed: {err}",
             )
             continue
 
@@ -3883,6 +3995,11 @@ def run_all_watch_directories(
                             "message": "No files found to organize.",
                         }
                     )
+                    _record_sweep_journal(
+                        validated_dir,
+                        "sweep",
+                        "Scheduled sweep: no files found to organize.",
+                    )
                 else:
                     outcome = pipeline.execute(
                         plan,
@@ -3894,6 +4011,7 @@ def run_all_watch_directories(
                     staged_count = len(outcome.staged)
                     trashed_count = len(outcome.trashed)
                     failed_count = len(outcome.failed)
+                    total_quarantined += quarantined_count
                     session_id = getattr(outcome, "session_id", None) or (
                         (outcome.summary or {}).get("session_id")
                         if isinstance(outcome.summary, dict)
@@ -3911,9 +4029,15 @@ def run_all_watch_directories(
                             partial_progress += 1
                         folder_status = "partial" if has_progress else "failed"
                         failed_move_session_ids.append(session_id)
+                        journal_outcome = "failed"
+                    elif quarantined_count > 0:
+                        succeeded += 1
+                        folder_status = "ok"
+                        journal_outcome = "quarantined"
                     else:
                         succeeded += 1
                         folder_status = "ok"
+                        journal_outcome = "sweep"
                     folder_entry: dict[str, Any] = {
                         "base_dir": validated_dir,
                         "status": folder_status,
@@ -3929,6 +4053,15 @@ def run_all_watch_directories(
                             session_id
                         )
                     results.append(folder_entry)
+                    _record_sweep_journal(
+                        validated_dir,
+                        journal_outcome,
+                        (
+                            f"Scheduled sweep ({folder_status}): "
+                            f"{moved_count} moved, {quarantined_count} quarantined, "
+                            f"{failed_count} failed."
+                        ),
+                    )
         except FolderBusyError as err:
             skipped += 1
             results.append(
@@ -3939,6 +4072,11 @@ def run_all_watch_directories(
                     "error": str(err),
                 }
             )
+            _record_sweep_journal(
+                validated_dir,
+                "skipped",
+                f"Scheduled sweep skipped (folder locked): {err}",
+            )
         except (OSError, RuntimeError, ValueError) as err:
             failed += 1
             results.append(
@@ -3948,9 +4086,33 @@ def run_all_watch_directories(
                     "error": str(err),
                 }
             )
+            _record_sweep_journal(
+                validated_dir,
+                "failed",
+                f"Scheduled sweep error: {type(err).__name__}: {err}",
+            )
         finally:
             if app_session is not None:
                 app_session.close()
+
+    if not dry_run and (failed > 0 or total_quarantined > 0):
+        alert_parts: list[str] = []
+        if failed > 0:
+            alert_parts.append(f"{failed} failed folder(s)")
+        if total_quarantined > 0:
+            alert_parts.append(f"{total_quarantined} quarantined file(s)")
+        summary_msg = (
+            f"Scheduled sweep finished with {', '.join(alert_parts)} "
+            f"across {len(results)} watched folder(s)."
+        )
+        dispatch_desktop_notification(
+            "Sortify Scheduled Sweep Alert",
+            summary_msg,
+            severity="error" if failed > 0 else "warning",
+            settings=settings,
+            folder=None,
+            event_type="scheduled_sweep",
+        )
 
     payload: dict[str, Any] = {
         "action": "run-all",
