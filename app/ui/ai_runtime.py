@@ -22,6 +22,7 @@ def _env_dir_fingerprint() -> tuple[str, ...]:
     """Return lightweight environment variables that can redirect model directories."""
     return (
         os.environ.get("SORTIFY_APP_DIR", ""),
+        os.environ.get("AUTOSORTER_APP_DIR", ""),
         os.environ.get("XDG_DATA_HOME", ""),
         os.environ.get("LOCALAPPDATA", ""),
         os.environ.get("HOME", ""),

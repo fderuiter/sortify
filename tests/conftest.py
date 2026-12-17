@@ -361,6 +361,14 @@ def reset_shared_registry():
             if link_cls is not None:
                 link_cls.clear()
 
+        ai_runtime_mod = sys.modules.get("app.ui.ai_runtime")
+        if ai_runtime_mod is not None:
+            reset_coordinator = getattr(
+                ai_runtime_mod, "reset_model_inspection_coordinator", None
+            )
+            if callable(reset_coordinator):
+                reset_coordinator()
+
         _memory_keyring.clear()
         active_keyring = getattr(keyring.core, "_keyring_backend", None)
         if active_keyring is not _memory_keyring:

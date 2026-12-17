@@ -143,31 +143,62 @@ class DownloadManager(LifecycleTelemetryMixin):
     def get_instance(cls):
         """Retrieve the singleton instance of DownloadManager."""
         with cls._lock:
-            if cls._instance is None:
-                cls._instance = cls()
-            else:
+            instance = cls._instance
+        if instance is None:
+            # Construct outside cls._lock so AppSettings() disk I/O and
+            # observer callbacks never execute while holding the singleton lock.
+            candidate = cls()
+            discarded = None
+            with cls._lock:
+                if cls._instance is None:
+                    cls._instance = candidate
+                    instance = candidate
+                else:
+                    instance = cls._instance
+                    discarded = candidate
+            if discarded is not None:
                 try:
                     from app.config import AppSettings
 
-                    AppSettings.add_observer("PROXY", cls._instance._on_proxy_changed)
+                    if discarded._settings is not None and hasattr(
+                        discarded._settings, "remove_observer"
+                    ):
+                        discarded._settings.remove_observer(
+                            "PROXY", discarded._on_proxy_changed
+                        )
+                    AppSettings.remove_observer("PROXY", discarded._on_proxy_changed)
                 except Exception:
-                    logger.debug("Could not register proxy observer", exc_info=True)
-            return cls._instance
+                    logger.debug(
+                        "Could not detach unused candidate proxy observer",
+                        exc_info=True,
+                    )
+        try:
+            from app.config import AppSettings
+
+            AppSettings.add_observer("PROXY", instance._on_proxy_changed)
+        except Exception:
+            logger.debug("Could not register proxy observer", exc_info=True)
+        return instance
 
     @classmethod
     def reset_instance(cls):
         """Reset the singleton instance of DownloadManager."""
         with cls._lock:
-            if cls._instance is not None:
-                try:
-                    from app.config import AppSettings
+            instance = cls._instance
+            cls._instance = None
+        if instance is not None:
+            try:
+                from app.config import AppSettings
 
-                    AppSettings.remove_observer(
-                        "PROXY", cls._instance._on_proxy_changed
+                if instance._settings is not None and hasattr(
+                    instance._settings, "remove_observer"
+                ):
+                    instance._settings.remove_observer(
+                        "PROXY", instance._on_proxy_changed
                     )
-                except Exception:
-                    logger.debug("Could not remove proxy observer", exc_info=True)
-                cls._instance = None
+                AppSettings.remove_observer("PROXY", instance._on_proxy_changed)
+            except Exception:
+                logger.debug("Could not remove proxy observer", exc_info=True)
         with _RUNTIME_PROBE_LOCK:
             _RUNTIME_PROBE_CACHE.clear()
 

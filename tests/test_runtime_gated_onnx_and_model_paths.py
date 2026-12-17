@@ -109,9 +109,13 @@ def test_wizard_skips_download_without_onnxruntime_and_shows_install_guidance(
                 modal = WizardModal(settings, current_dir=str(workspace))
                 app.push_screen(modal)
                 await pilot.pause(0.05)
+                await app.workers.wait_for_complete()
+                await pilot.pause()
 
                 modal.query_one("#switch-consent", Switch).value = True
                 await pilot.pause(0.05)
+                await app.workers.wait_for_complete()
+                await pilot.pause()
 
                 status_text = str(
                     modal.query_one("#lbl-wizard-model-status", Label).render()
@@ -158,9 +162,13 @@ def test_wizard_passes_settings_to_start_download_when_onnxruntime_present(
                 modal = WizardModal(settings, current_dir=str(workspace))
                 app.push_screen(modal)
                 await pilot.pause(0.05)
+                await app.workers.wait_for_complete()
+                await pilot.pause()
 
                 modal.query_one("#switch-consent", Switch).value = True
                 await pilot.pause(0.05)
+                await app.workers.wait_for_complete()
+                await pilot.pause()
 
                 dm = DownloadManager.get_instance()
                 with (
@@ -511,6 +519,8 @@ def test_model_manager_edits_validates_and_persists_model_paths_in_80x24(
             ):
                 modal.action_save_all_settings()
                 await pilot.pause(0.05)
+                await app.workers.wait_for_complete()
+                await pilot.pause()
 
                 assert "Ready" in str(
                     modal.query_one("#lbl-gguf-status", Label).content
