@@ -732,6 +732,104 @@ jobs:
 
             core.setFailed('Live main branch ruleset enforcement check failed.');
 
+      - name: Close Resolved Drift Triage Issue
+        if: steps.live-audit.outcome == 'success'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          WORKFLOW_REF: ${{ github.ref }}
+          WORKFLOW_SHA: ${{ github.sha }}
+          WORKFLOW_EVENT: ${{ github.event_name }}
+        with:
+          script: |
+            const workflowRef = process.env.WORKFLOW_REF || '';
+            const workflowSha = process.env.WORKFLOW_SHA || '';
+            const workflowEvent = process.env.WORKFLOW_EVENT || '';
+            const isMainRef = workflowRef === 'refs/heads/main';
+
+            if (!isMainRef) {
+              core.info(`Live ruleset audit passed on ${workflowRef || 'unknown ref'}; skipping issue auto-close outside main.`);
+              return;
+            }
+
+            const marker = '<!-- ruleset-drift-triage -->';
+            const title = '[Governance] Main branch ruleset drift detected';
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+
+            const isIssuesDisabledError = (err) =>
+              Boolean(err && (err.status === 410 || (err.response && err.response.status === 410)));
+
+            const emitWarning = (msg) => {
+              if (typeof core.warning === 'function') {
+                core.warning(msg);
+              } else {
+                core.info(`WARNING: ${msg}`);
+              }
+            };
+
+            let issuesEnabled = true;
+            if (github.rest && github.rest.repos && typeof github.rest.repos.get === 'function') {
+              try {
+                const repoResp = await github.rest.repos.get({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                });
+                if (repoResp && repoResp.data && repoResp.data.has_issues === false) {
+                  issuesEnabled = false;
+                  core.info('Live ruleset audit passed; GitHub Issues is disabled so no triage issue auto-close is needed.');
+                }
+              } catch (err) {
+                if (isIssuesDisabledError(err)) {
+                  issuesEnabled = false;
+                } else {
+                  emitWarning(`Unable to query repository has_issues setting: ${err && err.message ? err.message : err}`);
+                }
+              }
+            }
+
+            if (!issuesEnabled) {
+              return;
+            }
+
+            try {
+              const issues = await github.paginate(github.rest.issues.listForRepo, {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                state: 'open',
+                per_page: 100,
+              });
+              const existing = issues.find(
+                (issue) =>
+                  !issue.pull_request &&
+                  (issue.title === title || (issue.body || '').includes(marker)),
+              );
+              if (existing) {
+                await github.rest.issues.createComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: existing.number,
+                  body: [
+                    `Closing automatically: \`scripts/validate_ruleset.py --live\` passed on \`main\` (${workflowSha || 'unknown SHA'}, event \`${workflowEvent}\`).`,
+                    '',
+                    `Workflow run: ${runUrl}`,
+                  ].join('\n'),
+                });
+                await github.rest.issues.update({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: existing.number,
+                  state: 'closed',
+                  state_reason: 'completed',
+                });
+                core.info(`Auto-closed recovered ruleset drift triage issue #${existing.number}.`);
+              }
+            } catch (err) {
+              if (isIssuesDisabledError(err)) {
+                emitWarning('GitHub Issues returned HTTP 410 while checking ruleset drift triage issue; skipping auto-close.');
+              } else {
+                throw err;
+              }
+            }
+
       - name: Upload Ruleset Drift Triage Report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -764,12 +862,38 @@ jobs:
           sync-args: "--group dev"
 
       - name: Apply and Verify Main Branch Ruleset
+        id: apply-ruleset
         env:
           RULESET_SYNC_APP_ID: ${{ secrets.RULESET_SYNC_APP_ID }}
           RULESET_SYNC_APP_PRIVATE_KEY: ${{ secrets.RULESET_SYNC_APP_PRIVATE_KEY }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
+          if [ -z "${RULESET_SYNC_APP_ID}" ] || [ -z "${RULESET_SYNC_APP_PRIVATE_KEY}" ]; then
+            echo "failure_reason=missing_app_secrets" >> "$GITHUB_OUTPUT"
+          else
+            echo "failure_reason=apply_or_token_error" >> "$GITHUB_OUTPUT"
+          fi
           uv run --no-sync python scripts/validate_ruleset.py --apply --require-app-token
+
+      - name: Publish Sync Recovery Guidance
+        if: failure()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          FAILURE_REASON: ${{ steps.apply-ruleset.outputs.failure_reason }}
+        run: |
+          {
+            echo '## Main Branch Ruleset Sync Failed'
+            echo ''
+            if [ "${FAILURE_REASON}" = "missing_app_secrets" ]; then
+              echo '- **Cause**: Missing required GitHub App secrets (`RULESET_SYNC_APP_ID` and/or `RULESET_SYNC_APP_PRIVATE_KEY`).'
+            else
+              echo '- **Cause**: GitHub App token minting or Rulesets API reconciliation failed. Inspect the step logs above for details.'
+            fi
+            echo '- **Documentation**: Configure a GitHub App with `Administration: Read and write` and set `RULESET_SYNC_APP_ID` / `RULESET_SYNC_APP_PRIVATE_KEY` (see `docs/branch_protection.md`).'
+            echo ''
+            uv run --no-sync python scripts/validate_ruleset.py --preflight || true
+          } >> "$GITHUB_STEP_SUMMARY"
 
   metadata-audit:
     name: Audit Live Repository Metadata

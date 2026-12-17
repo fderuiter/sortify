@@ -325,6 +325,12 @@ def fetch_github_rulesets(
     return detailed_rulesets
 
 
+def _http_status_code(exc: BaseException) -> int | None:
+    response = getattr(exc, "response", None)
+    status_code = getattr(response, "status_code", None)
+    return status_code if isinstance(status_code, int) else None
+
+
 def audit_live_rulesets(
     repo: str,
     token: str | None,
@@ -335,19 +341,32 @@ def audit_live_rulesets(
     try:
         rulesets = fetch_github_rulesets(repo, token, session=session)
     except (OSError, ValueError, requests.RequestException) as exc:
+        status_code = _http_status_code(exc)
+        if status_code == 401:
+            return [
+                f"live ruleset audit ({repo}) [permission_error]: HTTP 401 authentication/permission error "
+                f"querying GitHub Rulesets API — verify token is present and valid ({exc})"
+            ]
+        if status_code == 403:
+            return [
+                f"live ruleset audit ({repo}) [permission_error]: HTTP 403 permission or GitHub plan error "
+                f"querying GitHub Rulesets API — verify token has ruleset read permissions and repository plan "
+                f"supports rulesets ({exc})"
+            ]
         return [
-            f"live ruleset audit ({repo}): failed to query GitHub Rulesets API ({exc})"
+            f"live ruleset audit ({repo}) [api_error]: failed to query GitHub Rulesets API ({exc})"
         ]
 
     if not rulesets:
         return [
-            f"live ruleset audit ({repo}): no branch rulesets returned by GitHub API"
+            f"live ruleset audit ({repo}) [missing_ruleset]: no branch rulesets returned by GitHub API — "
+            "provision .github/rulesets/main.json via sync-main-ruleset or GitHub Settings"
         ]
 
     candidate_errors: list[str] = []
     for ruleset in rulesets:
         name = str(ruleset.get("name") or f"id={ruleset.get('id')}")
-        label = f"live ruleset {name!r} ({repo})"
+        label = f"live ruleset drift {name!r} ({repo}) [ruleset_drift]"
         errs = validate_ruleset_payload(ruleset, source_label=label)
         if not errs:
             return []
