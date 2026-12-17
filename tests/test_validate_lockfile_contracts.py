@@ -112,7 +112,7 @@ updates:
       day: "monday"
     cooldown:
       default-days: 7
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 2
     groups:
       actions-minor-patch:
         patterns:
@@ -534,3 +534,104 @@ def test_check_fails_when_schedule_is_daily(tmp_path, capsys, occurrence: int):
     captured = capsys.readouterr()
     assert exit_code == 1
     assert "must not be 'daily'" in captured.err
+
+
+@pytest.mark.parametrize("limit", [3, 5])
+def test_check_fails_when_github_actions_pr_limit_exceeds_cap(
+    tmp_path, capsys, limit: int
+):
+    """Verify --check rejects github-actions open-pull-requests-limit > 2."""
+    mutated = VALID_DEPENDABOT.replace(
+        "open-pull-requests-limit: 2", f"open-pull-requests-limit: {limit}", 1
+    )
+    pyproject, uv_lock, dependabot = _write_fixture(tmp_path, dependabot_text=mutated)
+
+    exit_code = vlc.main(
+        [
+            "--check",
+            "--pyproject",
+            str(pyproject),
+            "--uv-lock",
+            str(uv_lock),
+            "--dependabot",
+            str(dependabot),
+        ]
+    )
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "github-actions" in captured.err
+    assert "open-pull-requests-limit" in captured.err
+    assert "<= 2" in captured.err
+
+
+def test_check_fails_when_uv_pr_limit_exceeds_cap(tmp_path, capsys):
+    """Verify --check rejects uv open-pull-requests-limit > 5."""
+    mutated = VALID_DEPENDABOT.replace(
+        "open-pull-requests-limit: 5", "open-pull-requests-limit: 6", 1
+    )
+    pyproject, uv_lock, dependabot = _write_fixture(tmp_path, dependabot_text=mutated)
+
+    exit_code = vlc.main(
+        [
+            "--check",
+            "--pyproject",
+            str(pyproject),
+            "--uv-lock",
+            str(uv_lock),
+            "--dependabot",
+            str(dependabot),
+        ]
+    )
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "uv" in captured.err
+    assert "open-pull-requests-limit" in captured.err
+    assert "<= 5" in captured.err
+
+
+def test_check_fails_when_open_pr_limit_missing(tmp_path, capsys):
+    """Verify --check rejects Dependabot update entries missing open-pull-requests-limit."""
+    mutated = VALID_DEPENDABOT.replace("    open-pull-requests-limit: 2\n", "", 1)
+    pyproject, uv_lock, dependabot = _write_fixture(tmp_path, dependabot_text=mutated)
+
+    exit_code = vlc.main(
+        [
+            "--check",
+            "--pyproject",
+            str(pyproject),
+            "--uv-lock",
+            str(uv_lock),
+            "--dependabot",
+            str(dependabot),
+        ]
+    )
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "missing required 'open-pull-requests-limit'" in captured.err
+
+
+@pytest.mark.parametrize(
+    "bad_limit",
+    ["0", "-1", "true", "false", '"2"', "2.5"],
+)
+def test_check_fails_on_invalid_open_pr_limit_values(tmp_path, capsys, bad_limit: str):
+    """Verify --check rejects zero, negative, boolean, and non-integer open-pull-requests-limit values."""
+    mutated = VALID_DEPENDABOT.replace(
+        "open-pull-requests-limit: 2", f"open-pull-requests-limit: {bad_limit}", 1
+    )
+    pyproject, uv_lock, dependabot = _write_fixture(tmp_path, dependabot_text=mutated)
+
+    exit_code = vlc.main(
+        [
+            "--check",
+            "--pyproject",
+            str(pyproject),
+            "--uv-lock",
+            str(uv_lock),
+            "--dependabot",
+            str(dependabot),
+        ]
+    )
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "open-pull-requests-limit must be a positive integer" in captured.err
