@@ -953,15 +953,23 @@ jobs:
           FAILURE_REASON: ${{ steps.apply-ruleset.outputs.failure_reason }}
         run: |
           {
-            echo '## Main Branch Ruleset Sync Failed'
-            echo ''
+            cat <<'EOF'
+          ## Main Branch Ruleset Sync Failed
+
+          EOF
             if [ "${FAILURE_REASON}" = "missing_app_secrets" ]; then
-              echo '- **Cause**: Missing required GitHub App secrets (`RULESET_SYNC_APP_ID` and/or `RULESET_SYNC_APP_PRIVATE_KEY`).'
+              cat <<'EOF'
+          - **Cause**: Missing required GitHub App secrets (`RULESET_SYNC_APP_ID` and/or `RULESET_SYNC_APP_PRIVATE_KEY`).
+          EOF
             else
-              echo '- **Cause**: GitHub App token minting or Rulesets API reconciliation failed. Inspect the step logs above for details.'
+              cat <<'EOF'
+          - **Cause**: GitHub App token minting or Rulesets API reconciliation failed. Inspect the step logs above for details.
+          EOF
             fi
-            echo '- **Documentation**: Configure a GitHub App with `Administration: Read and write` and set `RULESET_SYNC_APP_ID` / `RULESET_SYNC_APP_PRIVATE_KEY` (see `docs/branch_protection.md`).'
-            echo ''
+            cat <<'EOF'
+          - **Documentation**: Configure a GitHub App with `Administration: Read and write` and set `RULESET_SYNC_APP_ID` / `RULESET_SYNC_APP_PRIVATE_KEY` (see `docs/branch_protection.md`).
+
+          EOF
             uv run --no-sync python scripts/validate_ruleset.py --preflight || true
           } >> "$GITHUB_STEP_SUMMARY"
 
