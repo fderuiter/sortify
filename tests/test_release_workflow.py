@@ -524,6 +524,20 @@ def test_release_workflow_concurrency_cancels_only_pull_requests():
     )
 
 
+def test_release_workflow_matrix_fail_fast_scoped_to_pull_requests() -> None:
+    """Verify build-binaries fails fast only on pull_request while publish keeps fail-fast disabled."""
+    workflow = _load_release_workflow()
+    jobs = workflow["jobs"]
+
+    build_strategy = jobs["build-binaries"].get("strategy") or {}
+    assert (
+        build_strategy.get("fail-fast") == "${{ github.event_name == 'pull_request' }}"
+    )
+
+    publish_strategy = jobs["publish"].get("strategy") or {}
+    assert publish_strategy.get("fail-fast") is False
+
+
 def test_release_workflow_smoke_test_before_archiving():
     """Verify build-binaries runs --smoke-test across all OSes before packaging release archives."""
     workflow = _load_release_workflow()
