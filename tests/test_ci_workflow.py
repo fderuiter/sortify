@@ -1881,27 +1881,233 @@ def test_ci_and_precommit_isolate_live_link_checks_and_retire_validate_imports()
     assert "scripts/generate_docs.py --check --no-build --local-only" in pr_template
 
 
+def _eval_github_actions_expr(expr: str, context: dict[str, object]) -> object:
+    """Evaluate a subset of GitHub Actions expressions (||, &&, ==, !=, (), literals, dotted lookups)."""
+    import re
+
+    token_re = re.compile(
+        r"\s*(?:(\|\||&&|==|!=|\(|\))|'([^']*)'|([A-Za-z_][A-Za-z0-9_.]*))"
+    )
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    while pos < len(expr):
+        if expr[pos].isspace():
+            pos += 1
+            continue
+        match = token_re.match(expr, pos)
+        if match is None:
+            raise ValueError(f"Unsupported token in expression: {expr[pos:]!r}")
+        op, string_lit, ident = match.groups()
+        if op is not None:
+            tokens.append(("OP", op))
+        elif string_lit is not None:
+            tokens.append(("STR", string_lit))
+        elif ident is not None:
+            tokens.append(("IDENT", ident))
+        pos = match.end()
+
+    index = 0
+
+    def _peek() -> tuple[str, str] | None:
+        return tokens[index] if index < len(tokens) else None
+
+    def _consume() -> tuple[str, str]:
+        nonlocal index
+        tok = tokens[index]
+        index += 1
+        return tok
+
+    def _resolve(dotted: str) -> object:
+        current: object = context
+        for part in dotted.split("."):
+            if isinstance(current, dict) and part in current:
+                current = current[part]
+            else:
+                return ""
+        return current
+
+    def _parse_or() -> object:
+        left = _parse_and()
+        while (tok := _peek()) is not None and tok == ("OP", "||"):
+            _consume()
+            right = _parse_and()
+            left = left if bool(left) else right
+        return left
+
+    def _parse_and() -> object:
+        left = _parse_eq()
+        while (tok := _peek()) is not None and tok == ("OP", "&&"):
+            _consume()
+            right = _parse_eq()
+            left = right if bool(left) else left
+        return left
+
+    def _parse_eq() -> object:
+        left = _parse_primary()
+        while (
+            (tok := _peek()) is not None and tok[0] == "OP" and tok[1] in ("==", "!=")
+        ):
+            _, op = _consume()
+            right = _parse_primary()
+            left = (left == right) if op == "==" else (left != right)
+        return left
+
+    def _parse_primary() -> object:
+        tok = _consume()
+        kind, val = tok
+        if kind == "STR":
+            return val
+        if kind == "IDENT":
+            if val == "true":
+                return True
+            if val == "false":
+                return False
+            if val == "null":
+                return None
+            return _resolve(val)
+        if kind == "OP" and val == "(":
+            inner = _parse_or()
+            closing = _consume()
+            assert closing == ("OP", ")"), f"Expected ')', got {closing!r}"
+            return inner
+        raise ValueError(f"Unexpected token: {tok!r}")
+
+    result = _parse_or()
+    assert index == len(tokens), f"Unconsumed tokens: {tokens[index:]!r}"
+    return result
+
+
+def _eval_github_actions_value(template: str, context: dict[str, object]) -> object:
+    """Evaluate a pure ${{ ... }} expression or interpolate expressions inside a string template."""
+    import re
+
+    stripped = template.strip()
+    exact = re.fullmatch(r"\$\{\{\s*(.*?)\s*\}\}", stripped)
+    if exact is not None:
+        return _eval_github_actions_expr(exact.group(1), context)
+
+    def _replace(match: re.Match[str]) -> str:
+        val = _eval_github_actions_expr(match.group(1), context)
+        return "" if val is None else str(val)
+
+    return re.sub(r"\$\{\{\s*(.*?)\s*\}\}", _replace, template)
+
+
 def test_ci_workflow_branch_concurrency_and_main_protection():
-    """Verify main runs share a stable ci-main queue while feature branches cancel superseded runs."""
+    """Verify ci.yml uses PR-number concurrency matching pypi.yml/release.yml and protects main/non-PR runs."""
     workflow = _load_ci_workflow()
     concurrency = workflow.get("concurrency")
     assert isinstance(concurrency, dict), "Missing top-level concurrency in ci.yml"
 
+    expected_group = (
+        "ci-${{ github.event.pull_request.number "
+        "|| (github.ref == 'refs/heads/main' && 'main') "
+        "|| github.head_ref || github.ref_name }}"
+    )
     group = str(concurrency.get("group", ""))
-    assert group.startswith("ci-${{"), f"Unexpected concurrency group: {group!r}"
-    # Main runs share a stable ci-main group so concurrent dispatches queue instead of running in parallel
-    assert "github.ref == 'refs/heads/main' && 'main'" in group
+    assert group == expected_group, f"Unexpected concurrency group: {group!r}"
     assert "github.run_id" not in group
-    # Pull requests key on pull_request.number so closed/merged PRs reliably cancel and forks cannot collide with base branches
-    assert "github.event.pull_request.number" in group
-    # Non-PR branch runs fall back to github.head_ref / github.ref_name
-    assert "github.head_ref" in group
-    assert "github.ref_name" in group
-
     assert (
         concurrency.get("cancel-in-progress")
-        == "${{ github.ref != 'refs/heads/main' }}"
+        == "${{ github.event_name == 'pull_request' }}"
     )
+
+
+def test_ci_workflow_concurrency_expression_contract():
+    """Verify ci.yml concurrency group and cancel-in-progress evaluate consistently across PR, merge_group, and workflow_dispatch."""
+    workflow = _load_ci_workflow()
+    concurrency = workflow.get("concurrency")
+    assert isinstance(concurrency, dict), "Missing top-level concurrency in ci.yml"
+
+    group_expr = str(concurrency["group"])
+    cancel_expr = str(concurrency["cancel-in-progress"])
+
+    pr_groups: list[object] = []
+    for action in ("opened", "synchronize", "reopened", "closed"):
+        pr_context: dict[str, object] = {
+            "github": {
+                "event_name": "pull_request",
+                "ref": "refs/pull/1585/merge",
+                "head_ref": "fix/ci-concurrency",
+                "ref_name": "1585/merge",
+                "event": {
+                    "action": action,
+                    "pull_request": {"number": 1585},
+                },
+            }
+        }
+        group = _eval_github_actions_value(group_expr, pr_context)
+        cancel = _eval_github_actions_value(cancel_expr, pr_context)
+        assert group == "ci-1585", f"Unexpected PR ({action}) group: {group!r}"
+        assert cancel is True, f"PR ({action}) must set cancel-in-progress=True"
+        pr_groups.append(group)
+
+    assert len(set(pr_groups)) == 1
+
+    # Even if a PR event somehow carries refs/heads/main, pull_request.number takes precedence.
+    pr_main_ref_context: dict[str, object] = {
+        "github": {
+            "event_name": "pull_request",
+            "ref": "refs/heads/main",
+            "head_ref": "fix/ci-concurrency",
+            "ref_name": "main",
+            "event": {
+                "action": "closed",
+                "pull_request": {"number": 1585},
+            },
+        }
+    }
+    assert _eval_github_actions_value(group_expr, pr_main_ref_context) == "ci-1585"
+    assert _eval_github_actions_value(cancel_expr, pr_main_ref_context) is True
+
+    # merge_group resolves to a unique queue ref group without cancelling in-progress runs.
+    merge_group_ref_name = "gh-readonly-queue/main/pr-1585-56f8d8bb"
+    merge_group_context: dict[str, object] = {
+        "github": {
+            "event_name": "merge_group",
+            "ref": f"refs/heads/{merge_group_ref_name}",
+            "head_ref": "",
+            "ref_name": merge_group_ref_name,
+            "event": {
+                "action": "checks_requested",
+                "merge_group": {"head_sha": "56f8d8bb"},
+            },
+        }
+    }
+    assert (
+        _eval_github_actions_value(group_expr, merge_group_context)
+        == f"ci-{merge_group_ref_name}"
+    )
+    assert _eval_github_actions_value(cancel_expr, merge_group_context) is False
+
+    # workflow_dispatch on refs/heads/main queues in ci-main without cancelling in-progress runs.
+    dispatch_main_context: dict[str, object] = {
+        "github": {
+            "event_name": "workflow_dispatch",
+            "ref": "refs/heads/main",
+            "head_ref": "",
+            "ref_name": "main",
+            "event": {},
+        }
+    }
+    assert _eval_github_actions_value(group_expr, dispatch_main_context) == "ci-main"
+    assert _eval_github_actions_value(cancel_expr, dispatch_main_context) is False
+
+    # workflow_dispatch on a feature branch resolves to ci-<ref_name> without cancelling in-progress runs.
+    dispatch_branch_context: dict[str, object] = {
+        "github": {
+            "event_name": "workflow_dispatch",
+            "ref": "refs/heads/feat/manual-run",
+            "head_ref": "",
+            "ref_name": "feat/manual-run",
+            "event": {},
+        }
+    }
+    assert (
+        _eval_github_actions_value(group_expr, dispatch_branch_context)
+        == "ci-feat/manual-run"
+    )
+    assert _eval_github_actions_value(cancel_expr, dispatch_branch_context) is False
 
 
 def test_security_and_audit_scopes_gitleaks_on_workflow_dispatch(tmp_path: Path):
