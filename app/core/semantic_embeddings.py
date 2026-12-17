@@ -220,6 +220,7 @@ class SemanticEmbeddingManager:
     ):
         self.db = db
         self.model_path = model_path
+        self._initial_model_path: str | None = model_path
         self._reconstruction_thread = None
         self._stop_requested = False
         self._lock = threading.Lock()
@@ -341,6 +342,36 @@ class SemanticEmbeddingManager:
             )
         return msg, "RE_DOWNLOAD_MODEL"
 
+    def _should_report_global_onnx_health(self) -> bool:
+        """Return True only when this manager targets the active ONNX bundle path."""
+        candidate = self._initial_model_path or self.model_path
+        if not candidate:
+            return True
+        if str(candidate).lower().endswith(".gguf"):
+            return False
+        if os.path.isdir(candidate):
+            try:
+                entries = os.listdir(candidate)
+            except OSError:
+                entries = []
+            has_gguf = any(fn.lower().endswith(".gguf") for fn in entries)
+            has_onnx = any(fn.lower().endswith(".onnx") for fn in entries)
+            if has_gguf and not has_onnx:
+                return False
+
+        from app.core.downloader import resolve_active_model_dir
+
+        active_dir = resolve_active_model_dir()
+        if active_dir:
+            norm_active = os.path.abspath(os.path.expanduser(active_dir))
+            norm_candidate = os.path.abspath(os.path.expanduser(candidate))
+            if (
+                norm_candidate != norm_active
+                and os.path.dirname(norm_candidate) != norm_active
+            ):
+                return False
+        return True
+
     def _record_degraded_fallback(
         self,
         error: Exception | None = None,
@@ -357,14 +388,15 @@ class SemanticEmbeddingManager:
         self.suggested_recovery_action = recovery_action
         self.validation_error_message = err_msg
 
-        from app.core.shared_registry import SharedModelRegistry
+        if self._should_report_global_onnx_health():
+            from app.core.shared_registry import SharedModelRegistry
 
-        SharedModelRegistry.get_instance().record_model_health(
-            "onnx_embeddings",
-            status="DEGRADED_FALLBACK",
-            failure_reason=err_msg,
-            suggested_recovery_action=recovery_action,
-        )
+            SharedModelRegistry.get_instance().record_model_health(
+                "onnx_embeddings",
+                status="DEGRADED_FALLBACK",
+                failure_reason=err_msg,
+                suggested_recovery_action=recovery_action,
+            )
         return err_msg, recovery_action
 
     @property

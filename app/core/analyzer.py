@@ -2818,6 +2818,8 @@ class IncrementalAnalyzer:
 
                 strategy = clustering_registry.get_strategy(active_strategy_name)
                 if strategy:
+                    if hasattr(strategy, "embedding_model_path") and self.model_path:
+                        cast(Any, strategy).embedding_model_path = self.model_path
                     if hasattr(strategy, "set_db_context"):
                         cast(Any, strategy).set_db_context(self.db, base_dir)
                     else:
@@ -2903,31 +2905,18 @@ class IncrementalAnalyzer:
                                 and not getattr(strategy, "_gguf_active", False)
                                 and not is_prompt_dump_enabled()
                             ):
-                                m_path = getattr(strategy, "model_path", None)
-                                if not m_path or not os.path.exists(m_path):
-                                    cast(Any, strategy)._record_degraded_fallback(
-                                        f"Model path does not exist: '{m_path}'"
-                                    )
+                                validate_fn = getattr(
+                                    strategy,
+                                    "_validate_generative_runtime_before_plan",
+                                    None,
+                                )
+                                if callable(validate_fn):
+                                    validate_fn()
                                 else:
-                                    try:
-                                        from app.core.exceptions import (
-                                            HashVerificationError,
-                                        )
-                                        from app.core.shared_registry import (
-                                            SharedModelRegistry,
-                                        )
-
-                                        SharedModelRegistry.get_instance().verify_integrity(
-                                            "generative_naming", m_path
-                                        )
-                                    except (
-                                        OSError,
-                                        ValueError,
-                                        RuntimeError,
-                                        HashVerificationError,
-                                    ) as e:
+                                    m_path = getattr(strategy, "model_path", None)
+                                    if not m_path or not os.path.exists(m_path):
                                         cast(Any, strategy)._record_degraded_fallback(
-                                            str(e)
+                                            f"Model path does not exist: '{m_path}'"
                                         )
 
                     # Data Boundary Safeguard: Clear/Garbage collect pre_fetched_corpus decrypted data immediately

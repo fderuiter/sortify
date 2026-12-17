@@ -2939,6 +2939,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
         )
         self._implicit_model_path = None if model_path is not None else resolved_default
         self.model_path = resolved_default
+        self.embedding_model_path: str | None = None
 
         self._model_initialized = False
         self._gguf_active = False
@@ -3000,7 +3001,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
             return env_gen_path
 
         for candidate in GenerativeNamingStrategy._iter_generative_bundle_paths(
-            include_model_bundles=True,
+            include_model_bundles=False,
             use_executable_when_packaged=False,
         ):
             if candidate and os.path.exists(candidate):
@@ -3474,6 +3475,29 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
 
         self._init_pytorch_model()
 
+    def _resolve_embedding_model_path(self) -> str | None:
+        """Resolve the ONNX embedding directory without ever returning a GGUF path."""
+        explicit_embedding = getattr(self, "embedding_model_path", None)
+        if isinstance(explicit_embedding, str) and explicit_embedding.strip():
+            return explicit_embedding
+
+        from app.core.downloader import resolve_active_model_dir
+
+        active_onnx_dir = resolve_active_model_dir()
+        if active_onnx_dir:
+            return active_onnx_dir
+
+        legacy_path = getattr(self, "model_path", None)
+        if (
+            isinstance(legacy_path, str)
+            and legacy_path.strip()
+            and not self._is_custom_generative_path()
+            and not legacy_path.lower().endswith(".gguf")
+            and not is_gguf_model_dir(legacy_path)
+        ):
+            return legacy_path
+        return None
+
     def _create_ready_embedding_manager(
         self,
         db: Any,
@@ -3481,12 +3505,13 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
         error_message: str = "Failed to initialize SemanticEmbeddingManager for strategy",
     ) -> Any | None:
         """Create a SemanticEmbeddingManager if non-mock and not reconstructing."""
+        embedding_path = self._resolve_embedding_model_path()
+        if not embedding_path:
+            return None
         try:
             from app.core.semantic_embeddings import SemanticEmbeddingManager
 
-            embedding_manager = SemanticEmbeddingManager(
-                db, model_path=getattr(self, "model_path", None)
-            )
+            embedding_manager = SemanticEmbeddingManager(db, model_path=embedding_path)
             if (
                 not embedding_manager.is_mock
                 and not embedding_manager.is_reconstruction_active()
@@ -4052,7 +4077,8 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
 
         # Coherence routing & Offline Similarity matching layer
         cached_decrypted_db_rows = None
-        if getattr(self, "model_path", None):
+        resolved_embedding_path = self._resolve_embedding_model_path()
+        if resolved_embedding_path:
             db = getattr(self, "db", None)
             base_dir = getattr(self, "base_dir", None)
             embedding_manager = None
@@ -4061,7 +4087,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
             pre_fetched_corpus = getattr(self, "pre_fetched_corpus", None)
             if pre_fetched_corpus is not None:
                 model_metadata = pre_fetched_corpus.get("model_metadata")
-                if model_metadata and getattr(self, "model_path", None):
+                if model_metadata and resolved_embedding_path:
                     dummy_db = InMemoryDBMock(model_metadata)
                     embedding_manager = self._create_ready_embedding_manager(
                         dummy_db,
@@ -4285,7 +4311,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
         if pre_fetched_corpus is not None:
             # In-memory pre-fetched few-shot logic
             model_metadata = pre_fetched_corpus.get("model_metadata")
-            if model_metadata and getattr(self, "model_path", None):
+            if model_metadata and self._resolve_embedding_model_path():
                 dummy_db = InMemoryDBMock(model_metadata)
                 embedding_manager = self._create_ready_embedding_manager(
                     dummy_db,
