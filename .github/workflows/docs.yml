@@ -52,7 +52,7 @@ jobs:
         env:
           PYTHON_KEYRING_BACKEND: keyring.backends.fail.Keyring
         run: |
-          uv run python scripts/generate_docs.py --check --local-only --build
+          uv run --no-sync python scripts/generate_docs.py --check --local-only --build
 
       - name: Upload Pages Artifact
         if: github.ref == 'refs/heads/main'

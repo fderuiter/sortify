@@ -413,6 +413,10 @@ def test_docs_workflow_triggers_build_and_oidc_pages_deployment():
     assert build_step is not None, (
         "build-docs must run 'scripts/generate_docs.py --check --local-only --build'"
     )
+    assert (
+        "uv run --no-sync python scripts/generate_docs.py --check --local-only --build"
+        in build_step.get("run", "")
+    ), "build-docs must pass --no-sync to uv run so dev packages are not reinstalled"
 
     upload_step = next(
         (
