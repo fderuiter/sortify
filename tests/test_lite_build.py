@@ -33,10 +33,13 @@ def test_xlsx_extractor_fallback():
 
 
 def test_image_extractor_fallback():
+    from types import SimpleNamespace
+
     extractor = ImageExtractor()
+    settings = SimpleNamespace(AI_CONSENT_GRANTED=True)
     with patch("app.core.extractor_strategies.get_ocr_reader", return_value=None):
         with patch("PIL.Image.open", return_value=MagicMock()):
-            res = extractor.extract("dummy.png")
+            res = extractor.extract("dummy.png", settings=settings)
             assert res == "[STATUS:ERROR: Vision Model Offline]"
 
 

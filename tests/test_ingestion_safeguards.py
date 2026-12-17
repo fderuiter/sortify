@@ -73,7 +73,7 @@ def test_image_downscaling_oversized_resolution(caplog):
     mock_image = MagicMock()
     mock_image.size = (3500, 2000)  # Exceeds max dimension of 1000
 
-    settings = Settings(IMAGE_MAX_DIMENSION=1000)
+    settings = Settings(IMAGE_MAX_DIMENSION=1000, AI_CONSENT_GRANTED=True)
 
     mock_reader = MagicMock()
     mock_reader.readtext.return_value = [
@@ -100,7 +100,7 @@ def test_image_downscaling_aspect_ratio():
     # Case 1: Image exceeds max_dimension and is downscaled keeping aspect ratio (e.g., 2000 x 1500 -> 1000 x 750)
     mock_image1 = MagicMock()
     mock_image1.size = (2000, 1500)
-    settings = Settings(IMAGE_MAX_DIMENSION=1000)
+    settings = Settings(IMAGE_MAX_DIMENSION=1000, AI_CONSENT_GRANTED=True)
 
     with (
         patch("app.core.extractor_strategies.get_ocr_reader", return_value=MagicMock()),
@@ -123,7 +123,7 @@ def test_image_downscaling_hard_minimum():
     # Standard scale: 2000 -> 1000, 500 -> 250. But 250 < 400, so height is clamped to 400.
     mock_image2 = MagicMock()
     mock_image2.size = (2000, 500)
-    settings = Settings(IMAGE_MAX_DIMENSION=1000)
+    settings = Settings(IMAGE_MAX_DIMENSION=1000, AI_CONSENT_GRANTED=True)
 
     with (
         patch("app.core.extractor_strategies.get_ocr_reader", return_value=MagicMock()),

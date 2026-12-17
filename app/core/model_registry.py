@@ -13,6 +13,7 @@ import sys
 import threading
 from typing import Any
 
+from app.core.consent import is_ai_consent_granted
 from app.core.network_guard import block_external_network
 from app.core.network_guard import install as apply_global_socket_sandbox
 from app.core.path_utils import scrub_user_home_paths
@@ -390,13 +391,10 @@ class SharedModelRegistry:
             self._cached_settings = settings
 
     def rebind_settings(self, new_settings: Any) -> None:
-        """Rebind cached AppSettings in place and unload active models when AI consent is revoked."""
+        """Rebind cached AppSettings in place and unload active models when AI consent is not granted."""
         self.bind_settings(new_settings)
 
-        if (
-            new_settings is not None
-            and getattr(new_settings, "AI_CONSENT_GRANTED", None) is False
-        ):
+        if not is_ai_consent_granted(new_settings):
             self.unload_all_models()
 
     def clear_cached_settings(self) -> None:
@@ -464,8 +462,14 @@ class SharedModelRegistry:
         except ImportError:
             pass
 
+    def _is_consent_granted(self, settings: Any = None) -> bool:
+        """Return True only when active or explicit settings grant AI consent."""
+        return is_ai_consent_granted(self._resolve_settings(settings))
+
     def get_onnx_session(self, model_path: str, sess_options=None):
         """Lazily load and return an ONNX InferenceSession with configured thread limits."""
+        if not self._is_consent_granted():
+            return None
         model_id = f"onnx_{model_path}"
         if model_id in self._models and self._models[model_id] is not None:
             return self._models[model_id]
@@ -539,6 +543,10 @@ class SharedModelRegistry:
         """
         try:
             sess = self.get_onnx_session(onnx_file)
+            if sess is None:
+                raise PermissionError(
+                    "AI consent is required before loading ONNX models."
+                )
             out = sess.get_outputs()[0]
             if not out.shape or len(out.shape) < 2:
                 raise ValueError(
@@ -678,6 +686,8 @@ class SharedModelRegistry:
         model_id = "easyocr"
 
         active_settings = self._resolve_settings(settings)
+        if not is_ai_consent_granted(active_settings):
+            return None
 
         easyocr_dir = resolve_easyocr_model_dir(settings=active_settings)
         if easyocr_dir is None:
@@ -798,6 +808,8 @@ class SharedModelRegistry:
 
     def get_generative_model(self, model_path: str):
         """Lazily load and return the generative naming model from registry."""
+        if not self._is_consent_granted():
+            return None, None, None
         model_id = "generative_naming"
         normalized_path = (
             os.path.abspath(os.path.expanduser(model_path)) if model_path else ""
@@ -899,6 +911,8 @@ class SharedModelRegistry:
 
     def get_jev_classifier(self):
         """Lazily load and return the cached singleton JevClassifierEngine instance."""
+        if not self._is_consent_granted():
+            return None
         model_id = "jev_classifier"
         if model_id in self._models and self._models[model_id] is not None:
             return self._models[model_id]
@@ -917,6 +931,8 @@ class SharedModelRegistry:
 
     def get_florence_processor(self):
         """Lazily load and return the Florence-2 visual processor wrapper from registry."""
+        if not self._is_consent_granted():
+            return None
         model_id = "florence-2"
         if model_id in self._models and self._models[model_id] is not None:
             return self._models[model_id]

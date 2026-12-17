@@ -704,6 +704,8 @@ class SemanticEmbeddingManager:
 
         # Load/get ONNX session from registry (which applies thread limits)
         session = registry.get_onnx_session(onnx_file)
+        if session is None:
+            raise PermissionError("AI consent is required before loading ONNX models.")
         return tokenizer, session
 
     @staticmethod
