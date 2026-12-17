@@ -4520,3 +4520,75 @@ def test_ci_lychee_runs_offline_for_deterministic_pr_link_and_anchor_checks():
     assert with_cfg.get("token") == "", (
         "Offline PR Lychee step should pass token: '' to avoid exposing GITHUB_TOKEN unnecessarily"
     )
+
+
+@pytest.mark.parametrize(
+    ("cancel_workflow_name", "target_workflow_name"),
+    [
+        ("cancel-closed-pr-ci.yml", "ci.yml"),
+        ("cancel-closed-pr-release.yml", "release.yml"),
+        ("cancel-closed-pr-pypi.yml", "pypi.yml"),
+    ],
+)
+def test_closed_pr_cancel_workflows_match_target_concurrency_and_use_zero_runners(
+    cancel_workflow_name: str,
+    target_workflow_name: str,
+):
+    """Dedicated closed-PR cancel workflows must share exact PR concurrency groups with their targets at zero runner cost."""
+    workflows_dir = Path(".github/workflows")
+    cancel_path = workflows_dir / cancel_workflow_name
+    target_path = workflows_dir / target_workflow_name
+    assert cancel_path.is_file(), f"Missing {cancel_path.as_posix()}"
+
+    cancel_wf = yaml.safe_load(cancel_path.read_text(encoding="utf-8"))
+    target_wf = yaml.safe_load(target_path.read_text(encoding="utf-8"))
+
+    # Listen only to pull_request closed events targeting main, with no paths filter.
+    triggers = cancel_wf.get("on") or cancel_wf.get(True) or {}
+    assert list(triggers.keys()) == ["pull_request"], (
+        f"{cancel_workflow_name} must trigger only on pull_request, got {list(triggers.keys())!r}"
+    )
+    pr_trigger = triggers["pull_request"]
+    assert pr_trigger.get("types") == ["closed"]
+    assert pr_trigger.get("branches") == ["main"]
+    assert "paths" not in pr_trigger, (
+        f"{cancel_workflow_name} must omit paths filters so reverted PRs still cancel earlier runs"
+    )
+    assert "paths-ignore" not in pr_trigger
+
+    # Top-level concurrency must cancel in-progress runs using the exact target group expression.
+    cancel_concurrency = cancel_wf.get("concurrency")
+    target_concurrency = target_wf.get("concurrency")
+    assert isinstance(cancel_concurrency, dict), (
+        f"{cancel_workflow_name} must declare top-level concurrency"
+    )
+    assert isinstance(target_concurrency, dict), (
+        f"{target_workflow_name} must declare top-level concurrency"
+    )
+    assert cancel_concurrency.get("cancel-in-progress") is True
+    assert cancel_concurrency.get("group") == target_concurrency.get("group"), (
+        f"{cancel_workflow_name} concurrency.group drifted from {target_workflow_name}"
+    )
+
+    # Top-level permissions must be empty.
+    assert cancel_wf.get("permissions") == {}
+
+    # Exactly one skipped no-op job with zero runner allocation and no third-party actions.
+    jobs = cancel_wf.get("jobs") or {}
+    assert len(jobs) == 1, (
+        f"{cancel_workflow_name} must define exactly one no-op job, found {list(jobs)!r}"
+    )
+    job_name, job = next(iter(jobs.items()))
+    assert job.get("if") is False, (
+        f"{cancel_workflow_name}:{job_name} must set 'if: false' to allocate zero runners"
+    )
+    assert job.get("runs-on") == "ubuntu-latest"
+    assert job.get("timeout-minutes") == 1
+    assert job.get("permissions") == {}
+
+    steps = job.get("steps") or []
+    assert len(steps) == 1
+    assert "uses" not in steps[0], (
+        f"{cancel_workflow_name}:{job_name} must not invoke third-party actions"
+    )
+    assert steps[0].get("run") == ":"
