@@ -1,0 +1,442 @@
+{
+  "_metadata": {
+    "checksum": "8dbefc12e0a65ed7352ed5eaaf52301bb96060cfcbcc79491be3d2fc9c7100d6"
+  },
+  "classes": [],
+  "cli": [
+    {
+      "args": [
+        "directory"
+      ],
+      "caller": "target_parser",
+      "keywords": {
+        "default": null,
+        "help": "dir_help",
+        "nargs": "?",
+        "type": "str"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--target"
+      ],
+      "caller": "target_parser",
+      "keywords": {
+        "default": null,
+        "help": "target_help",
+        "type": "str"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "daemon"
+      ],
+      "caller": "subparsers",
+      "keywords": {
+        "help": "Launch or control persistent directory-watching daemon",
+        "parents": "[build_global_subparser_parent()]"
+      },
+      "method": "add_parser"
+    },
+    {
+      "args": [
+        "start"
+      ],
+      "caller": "daemon_subparsers",
+      "keywords": {
+        "help": "Start a watchdog daemon for a directory or all WATCH_DIRECTORIES",
+        "parents": "[build_global_subparser_parent(), build_sort_override_parent()]"
+      },
+      "method": "add_parser"
+    },
+    {
+      "args": [
+        "--all"
+      ],
+      "caller": "p_start",
+      "keywords": {
+        "action": "store_true",
+        "help": "Start daemons across all configured WATCH_DIRECTORIES"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--foreground"
+      ],
+      "caller": "p_start",
+      "keywords": {
+        "action": "store_true",
+        "help": "Run daemon in the foreground instead of detaching into the background"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--no-save"
+      ],
+      "caller": "p_start",
+      "keywords": {
+        "action": "store_true",
+        "default": false,
+        "help": "Do not save the started directory to WATCH_DIRECTORIES during 'daemon start'"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "status"
+      ],
+      "caller": "daemon_subparsers",
+      "keywords": {
+        "help": "Inspect runtime status of one or all active watchdog daemons",
+        "parents": "[build_global_subparser_parent()]"
+      },
+      "method": "add_parser"
+    },
+    {
+      "args": [
+        "--watch"
+      ],
+      "caller": "p_status",
+      "keywords": {
+        "action": "store_true",
+        "help": "Continuously monitor status telemetry in real time"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "health"
+      ],
+      "caller": "daemon_subparsers",
+      "keywords": {
+        "help": "Run a health check against one or all active watchdog daemons",
+        "parents": "[build_global_subparser_parent()]"
+      },
+      "method": "add_parser"
+    },
+    {
+      "args": [
+        "metrics"
+      ],
+      "caller": "daemon_subparsers",
+      "keywords": {
+        "help": "Display event and queue metrics for one or all active watchdog daemons",
+        "parents": "[build_global_subparser_parent()]"
+      },
+      "method": "add_parser"
+    },
+    {
+      "args": [
+        "events"
+      ],
+      "caller": "daemon_subparsers",
+      "keywords": {
+        "help": "Display recent daemon triage activity events",
+        "parents": "[build_global_subparser_parent()]"
+      },
+      "method": "add_parser"
+    },
+    {
+      "args": [
+        "--limit"
+      ],
+      "caller": "p_events",
+      "keywords": {
+        "default": null,
+        "help": "Maximum number of recent daemon activity events to return for 'daemon events'",
+        "type": "int"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "list"
+      ],
+      "caller": "daemon_subparsers",
+      "keywords": {
+        "help": "List all currently active watchdog daemons",
+        "parents": "[build_global_subparser_parent()]"
+      },
+      "method": "add_parser"
+    },
+    {
+      "args": [
+        "watch"
+      ],
+      "caller": "daemon_subparsers",
+      "keywords": {
+        "help": "Manage configured WATCH_DIRECTORIES entries",
+        "parents": "[build_global_subparser_parent()]"
+      },
+      "method": "add_parser"
+    },
+    {
+      "args": [
+        "list"
+      ],
+      "caller": "watch_subparsers",
+      "keywords": {
+        "help": "List configured watched directories",
+        "parents": "[build_global_subparser_parent()]"
+      },
+      "method": "add_parser"
+    },
+    {
+      "args": [
+        "add"
+      ],
+      "caller": "watch_subparsers",
+      "keywords": {
+        "help": "Validate and add a directory to WATCH_DIRECTORIES",
+        "parents": "[build_global_subparser_parent()]"
+      },
+      "method": "add_parser"
+    },
+    {
+      "args": [
+        "remove"
+      ],
+      "caller": "watch_subparsers",
+      "keywords": {
+        "help": "Remove a directory from WATCH_DIRECTORIES",
+        "parents": "[build_global_subparser_parent()]"
+      },
+      "method": "add_parser"
+    },
+    {
+      "args": [
+        "run-all"
+      ],
+      "caller": "daemon_subparsers",
+      "keywords": {
+        "help": "Run a one-shot sorting sweep across all configured WATCH_DIRECTORIES",
+        "parents": "[build_global_subparser_parent(), build_sort_override_parent()]"
+      },
+      "method": "add_parser"
+    },
+    {
+      "args": [
+        "--dry-run"
+      ],
+      "caller": "p_run_all",
+      "keywords": {
+        "action": "store_true",
+        "help": "Preview daemon run-all sweep without executing file moves"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--flush-trash"
+      ],
+      "caller": "p_run_all",
+      "keywords": {
+        "action": "store_true",
+        "default": false,
+        "help": "Export staged duplicate copies to OS Trash during daemon run-all"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "autostart"
+      ],
+      "caller": "daemon_subparsers",
+      "keywords": {
+        "help": "Manage OS login autostart registration for the daemon",
+        "parents": "[build_global_subparser_parent()]"
+      },
+      "method": "add_parser"
+    },
+    {
+      "args": [
+        "enable"
+      ],
+      "caller": "autostart_subparsers",
+      "keywords": {
+        "help": "Enable user-level OS login autostart for 'daemon start --all'",
+        "parents": "[build_global_subparser_parent()]"
+      },
+      "method": "add_parser"
+    },
+    {
+      "args": [
+        "--backend"
+      ],
+      "caller": "p_auto_enable",
+      "keywords": {
+        "choices": [
+          "auto",
+          "systemd",
+          "xdg"
+        ],
+        "default": "auto",
+        "help": "Linux autostart backend override (auto, systemd, xdg)",
+        "type": "str"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "disable"
+      ],
+      "caller": "autostart_subparsers",
+      "keywords": {
+        "help": "Disable user-level OS login autostart",
+        "parents": "[build_global_subparser_parent()]"
+      },
+      "method": "add_parser"
+    },
+    {
+      "args": [
+        "status"
+      ],
+      "caller": "autostart_subparsers",
+      "keywords": {
+        "help": "Show current user-level OS login autostart status",
+        "parents": "[build_global_subparser_parent()]"
+      },
+      "method": "add_parser"
+    },
+    {
+      "args": [
+        "schedule"
+      ],
+      "caller": "daemon_subparsers",
+      "keywords": {
+        "help": "Manage OS-scheduled periodic daemon run-all sweeps",
+        "parents": "[build_global_subparser_parent()]"
+      },
+      "method": "add_parser"
+    },
+    {
+      "args": [
+        "set"
+      ],
+      "caller": "schedule_subparsers",
+      "keywords": {
+        "help": "Configure a periodic user-level scheduled sweep",
+        "parents": "[build_global_subparser_parent()]"
+      },
+      "method": "add_parser"
+    },
+    {
+      "args": [
+        "interval"
+      ],
+      "caller": "p_sched_set",
+      "keywords": {
+        "default": null,
+        "help": "Schedule cadence (every-30m, hourly, daily, weekly)",
+        "nargs": "?",
+        "type": "str"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--time"
+      ],
+      "caller": "p_sched_set",
+      "keywords": {
+        "default": "02:00",
+        "help": "24-hour HH:MM time for daily or weekly daemon schedule set (default: 02:00)",
+        "type": "str"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--day"
+      ],
+      "caller": "p_sched_set",
+      "keywords": {
+        "default": "sun",
+        "help": "Weekday (sun..sat) for weekly daemon schedule set (default: sun)",
+        "type": "str"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "clear"
+      ],
+      "caller": "schedule_subparsers",
+      "keywords": {
+        "help": "Remove user-level scheduled daemon sweep",
+        "parents": "[build_global_subparser_parent()]"
+      },
+      "method": "add_parser"
+    },
+    {
+      "args": [
+        "status"
+      ],
+      "caller": "schedule_subparsers",
+      "keywords": {
+        "help": "Show current user-level scheduled daemon sweep status",
+        "parents": "[build_global_subparser_parent()]"
+      },
+      "method": "add_parser"
+    },
+    {
+      "args": [
+        "control_name"
+      ],
+      "caller": "daemon_subparsers",
+      "keywords": {
+        "help": "control_help",
+        "parents": "[build_global_subparser_parent()]"
+      },
+      "method": "add_parser"
+    },
+    {
+      "args": [
+        "--all"
+      ],
+      "caller": "p_ctrl",
+      "keywords": {
+        "action": "store_true",
+        "help": "all_help"
+      },
+      "method": "add_argument"
+    }
+  ],
+  "functions": [
+    {
+      "async": false,
+      "decorators": [],
+      "name": "handle_daemon_command",
+      "parameters": [
+        {
+          "annotation": "argparse.Namespace",
+          "default": null,
+          "name": "args"
+        },
+        {
+          "annotation": "AppSettings",
+          "default": null,
+          "name": "settings"
+        }
+      ],
+      "returns": "bool"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "register_subparser",
+      "parameters": [
+        {
+          "annotation": "argparse._SubParsersAction",
+          "default": null,
+          "name": "subparsers"
+        }
+      ],
+      "returns": "argparse.ArgumentParser"
+    }
+  ]
+}

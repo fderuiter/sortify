@@ -22,17 +22,30 @@ from app.cli.batch_outcome import (
     build_ledger_retry_hint,
     resolve_batch_outcome,
 )
+from app.cli.daemon_cli import (
+    _collect_daemon_forward_args as _collect_daemon_forward_args,
+)
+from app.cli.daemon_cli import (
+    handle_daemon_command as handle_daemon_command,
+)
 from app.cli.error_emitter import emit_cli_error
 from app.cli.settings_args import (
     TUI_SUPPORTED_SUBCOMMANDS,
+    _extract_bool_arg,
     add_settings_source_args,
+    apply_config_overrides,
+    apply_global_cli_flags,
     build_global_subparser_parent,
     build_sort_override_parent,
     build_tui_launch_parent,
-    collect_non_daemon_override_flags,
-    serialize_daemon_override_args,
     should_apply_sort_overrides,
     validate_cross_level_cli_flags,
+)
+from app.cli.settings_args import (
+    serialize_json_payload as _serialize_json_payload,
+)
+from app.cli.settings_args import (
+    validate_headless_duplicate_mode as _validate_headless_duplicate_mode,
 )
 
 if TYPE_CHECKING:
@@ -94,13 +107,6 @@ def _get_app_settings_cls() -> type[AppSettings]:
     from app.config import AppSettings as _AppSettings
 
     return _AppSettings
-
-
-def _serialize_json_payload(obj: Any) -> Any:
-    """Lazily delegate JSON serialization normalization to ``app.core.domain_contracts``."""
-    from app.core.domain_contracts import _make_json_serializable
-
-    return _make_json_serializable(obj)
 
 
 def _prepare_frozen_windows_runtime() -> None:
@@ -467,131 +473,6 @@ def run_smoke_test():
             resilient_rmtree(temp_dir, ignore_errors=True)
         except Exception:
             pass
-
-
-def _extract_bool_arg(
-    args: argparse.Namespace, attr: str, default: bool = False
-) -> bool:
-    """Read a boolean flag from the CLI args namespace, defaulting when absent."""
-    return bool(getattr(args, attr, default))
-
-
-def _persist_settings_sync(settings: AppSettings) -> None:
-    """Flush pending debounced save timer and persist settings synchronously."""
-    timer = getattr(settings, "_save_timer", None)
-    if timer is not None:
-        try:
-            timer.cancel()
-        except Exception:
-            pass
-    if hasattr(settings, "_save"):
-        settings._save()
-
-
-def apply_global_cli_flags(settings: AppSettings, args: argparse.Namespace) -> None:
-    """Apply global AI consent, wizard-bypass, and non-interactive CLI/env flags."""
-    accept_consent = _extract_bool_arg(args, "accept_ai_consent")
-    decline_consent = _extract_bool_arg(args, "decline_ai_consent")
-    skip_wizard = _extract_bool_arg(args, "skip_wizard")
-    non_interactive_flag = _extract_bool_arg(args, "non_interactive")
-
-    env_consent = os.environ.get("SORTIFY_AI_CONSENT")
-    env_non_interactive = os.environ.get("NON_INTERACTIVE")
-
-    # CLI consent flags persist to user settings and take precedence over env vars
-    if accept_consent:
-        settings.AI_CONSENT_GRANTED = True
-        _persist_settings_sync(settings)
-    elif decline_consent:
-        from app.core.consent import revoke_ai_consent_core
-
-        revoke_ai_consent_core(
-            settings,
-            persist_settings=lambda: _persist_settings_sync(settings),
-            async_purge=False,
-        )
-    elif env_consent is not None:
-        env_consent_clean = env_consent.strip().lower()
-        if env_consent_clean in ("1", "true", "yes", "on"):
-            settings.override("AI_CONSENT_GRANTED", True)
-        elif env_consent_clean in ("0", "false", "no", "off"):
-            settings.override("AI_CONSENT_GRANTED", False)
-
-    # Bypass TUI onboarding wizard when consent or skip flags are provided,
-    # while only enabling non-interactive mode when explicitly requested.
-    is_non_interactive_env = bool(
-        env_non_interactive
-        and env_non_interactive.strip().lower() in ("1", "true", "yes", "on")
-    )
-    if (
-        skip_wizard
-        or non_interactive_flag
-        or is_non_interactive_env
-        or accept_consent
-        or decline_consent
-    ):
-        object.__setattr__(settings, "_skip_wizard", True)
-        if settings.AI_CONSENT_GRANTED is None:
-            settings.override("AI_CONSENT_GRANTED", False)
-
-    if non_interactive_flag or is_non_interactive_env:
-        object.__setattr__(settings, "_non_interactive", True)
-
-
-def apply_config_overrides(settings: AppSettings, args: argparse.Namespace):
-    """Apply command-line argument overrides and persist explicit CLI consent flags."""
-    max_folders = getattr(args, "max_folders", None)
-    if max_folders is not None:
-        settings.override("MAX_FOLDERS", max_folders)
-
-    strategy = getattr(args, "strategy", None)
-    if strategy is not None:
-        settings.override("SORTING_STRATEGY", strategy)
-
-    conflict_policy = getattr(args, "conflict_policy", None)
-    if conflict_policy is not None:
-        settings.override("CONFLICT_POLICY", conflict_policy)
-
-    contextual_renaming = getattr(args, "contextual_renaming", None)
-    if contextual_renaming is not None:
-        settings.override("CONTEXTUAL_RENAMING", contextual_renaming)
-
-    duplicates = getattr(args, "duplicates", None)
-    if duplicates is not None:
-        settings.override("DUPLICATE_ACTION", duplicates)
-
-    detect_original_by = getattr(args, "detect_original_by", None)
-    if detect_original_by is not None:
-        settings.override("DETECT_ORIGINAL_BY", detect_original_by)
-
-    preserve_hierarchy = getattr(args, "preserve_hierarchy", None)
-    if preserve_hierarchy is not None:
-        settings.override("PRESERVE_HIERARCHY", preserve_hierarchy)
-
-    max_depth = getattr(args, "max_depth", None)
-    has_recursive = _extract_bool_arg(args, "recursive")
-    has_no_recursive = _extract_bool_arg(args, "no_recursive")
-    explicit_depth_flag = max_depth is not None or has_recursive or has_no_recursive
-    if max_depth is not None:
-        settings.override("SCAN_MAX_DEPTH", max_depth)
-    elif has_recursive:
-        settings.override("SCAN_MAX_DEPTH", 20)
-    elif has_no_recursive:
-        settings.override("SCAN_MAX_DEPTH", 0)
-
-    if getattr(settings, "PRESERVE_HIERARCHY", False):
-        current_depth = getattr(settings, "SCAN_MAX_DEPTH", 0)
-        if current_depth == 0:
-            if preserve_hierarchy is True and not explicit_depth_flag:
-                settings.override("SCAN_MAX_DEPTH", 5)
-            elif not getattr(args, "quiet", False):
-                print(
-                    "Warning: Preserve Folder Hierarchy is enabled while Max Scan Depth is 0; "
-                    "no nested subfolders will be scanned. Pass --max-depth 5 to include subfolders.",
-                    file=sys.stderr,
-                )
-
-    apply_global_cli_flags(settings, args)
 
 
 def _maybe_provision_model_for_cli_consent(
@@ -978,24 +859,6 @@ def _print_plan_for_humans(
     print("\n".join(lines))
     if simulation is not None:
         _emit_simulation_warnings_stderr(simulation.get("warnings"))
-
-
-def _validate_headless_duplicate_mode(
-    args: argparse.Namespace, settings: AppSettings
-) -> None:
-    """Reject ``--duplicates review`` (or configured ``review``) in headless CLI execution."""
-    from app.core.plan_format import validate_duplicate_mode_for_headless
-
-    err_msg = validate_duplicate_mode_for_headless(
-        getattr(settings, "DUPLICATE_ACTION", "off"),
-        is_tui=False,
-    )
-    if err_msg:
-        emit_cli_error(
-            err_msg,
-            json_mode=bool(getattr(args, "json", False)),
-            exit_code=2,
-        )
 
 
 def _maybe_launch_tui(
@@ -1687,867 +1550,6 @@ def handle_config_command(args: argparse.Namespace, settings: AppSettings):
     sys.exit(0)
 
 
-def _collect_daemon_forward_args(args: argparse.Namespace) -> list[str]:
-    """Build CLI override flags to forward to a detached daemon child process."""
-    return serialize_daemon_override_args(args)
-
-
-def _print_daemon_control_result(action: str, res: dict[str, Any]) -> None:
-    """Print human-readable output for a single daemon control RPC response."""
-    import json
-
-    if action == "status":
-        print(f"Daemon Status (PID: {res.get('pid')}):")
-        print(f"  Status: {str(res.get('status', '')).upper()}")
-        print(f"  Base Directory: {res.get('base_dir')}")
-        print(f"  Uptime: {res.get('uptime_seconds')}s")
-        print(
-            f"  Queue Depth: {res.get('queue_depth')} / {res.get('max_queue_capacity')}"
-        )
-        print(f"  Active Workers: {res.get('active_workers')}")
-        print(f"  Relocating Files: {res.get('is_moving')}")
-        print(f"  Active Triage Paths: {res.get('active_triage_paths') or 'None'}")
-    elif action == "health":
-        print("Daemon Health Check:")
-        print(f"  Health Status: {str(res.get('status', '')).upper()}")
-        print(f"  PID: {res.get('pid')}")
-        print(f"  Queue Depth: {res.get('queue_depth')}")
-        print(f"  Queue Full: {res.get('queue_full')}")
-        print(f"  Uptime: {res.get('uptime_seconds')}s")
-        last_error = res.get("last_error")
-        if last_error:
-            print(f"  Last Error: {last_error}")
-    elif action == "metrics":
-        print("Daemon Metrics:")
-        print(f"  Events Enqueued: {res.get('events_enqueued')}")
-        print(f"  Events Processed: {res.get('events_processed')}")
-        print(f"  Queue Depth: {res.get('queue_depth')}")
-        print(f"  Active Workers: {res.get('active_workers')}")
-        print(f"  Uptime: {res.get('uptime_seconds')}s")
-    elif action == "events":
-        events = res.get("events") or []
-        if not events:
-            print("No recent daemon events.")
-            return
-        total_buffered = res.get("total_buffered", len(events))
-        print(f"Recent Daemon Events ({len(events)} of {total_buffered} buffered):")
-        for entry in events:
-            if not isinstance(entry, dict):
-                continue
-            ts = str(entry.get("timestamp", "") or "")
-            outcome = str(entry.get("outcome", "unknown") or "unknown").upper()
-            fp = str(entry.get("file_path", "") or "")
-            reason = str(entry.get("reason", "") or "")
-            parts = [f"[{ts}] {outcome}" if ts else outcome]
-            if fp:
-                parts.append(fp)
-            if reason:
-                parts.append(reason)
-            print(f"  {' | '.join(parts)}")
-    elif action == "pause":
-        print(f"Daemon paused successfully ({res.get('message')}).")
-    elif action == "resume":
-        print(f"Daemon resumed successfully ({res.get('message')}).")
-    elif action == "stop":
-        print(f"Daemon shutdown initiated ({res.get('message')}).")
-    else:
-        print(json.dumps(_serialize_json_payload(res), indent=2))
-
-
-def _print_daemon_batch_result(result: dict[str, Any]) -> None:
-    """Print human-readable per-folder output for batch daemon commands."""
-    action = str(result.get("action", "daemon"))
-    total = int(result.get("total", 0))
-    succeeded = int(result.get("succeeded", 0))
-    skipped = int(result.get("skipped", 0))
-    failed = int(result.get("failed", 0))
-    items = result.get("results") or []
-
-    if total == 0:
-        if action in {"start", "run-all"}:
-            print("No watched directories configured in WATCH_DIRECTORIES.")
-        else:
-            print("No active or configured watchdog daemons found.")
-        return
-
-    print(
-        f"Daemon {action} --all summary: {succeeded} succeeded, {skipped} skipped, {failed} failed (total {total}):"
-    )
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        folder = item.get("base_dir", "")
-        status = str(item.get("status", "unknown")).upper()
-        pid = item.get("pid")
-        reason = item.get("reason")
-        error = item.get("error")
-        details: list[str] = []
-        if pid is not None:
-            details.append(f"PID {pid}")
-        if action == "run-all" and "moved_count" in item:
-            details.append(f"moved={item.get('moved_count', 0)}")
-        if reason:
-            details.append(str(reason))
-        if error:
-            details.append(f"error: {error}")
-        suffix = f" ({', '.join(details)})" if details else ""
-        print(f"  [{status}] {folder}{suffix}")
-    recovery_hint = result.get("recovery_hint")
-    if isinstance(recovery_hint, str) and recovery_hint:
-        print(f"Hint: {recovery_hint}", file=sys.stderr)
-
-
-def _emit_daemon_batch_result(
-    batch_res: dict[str, Any],
-    *,
-    json_output: bool,
-) -> None:
-    """Emit a daemon batch result payload and exit according to the shared batch outcome contract."""
-    succeeded = max(0, int(batch_res.get("succeeded", 0) or 0))
-    skipped = max(0, int(batch_res.get("skipped", 0) or 0))
-    failed = max(0, int(batch_res.get("failed", 0) or 0))
-    items = batch_res.get("results") or []
-    partial_folders = sum(
-        1
-        for item in items
-        if isinstance(item, dict)
-        and (
-            item.get("status") == "partial"
-            or (
-                int(item.get("failed_count", 0) or 0) > 0
-                and (
-                    int(item.get("moved_count", 0) or 0)
-                    + int(item.get("quarantined_count", 0) or 0)
-                    + int(item.get("staged_count", 0) or 0)
-                    + int(item.get("trashed_count", 0) or 0)
-                )
-                > 0
-            )
-        )
-    )
-    batch_outcome = resolve_batch_outcome(
-        succeeded_count=succeeded + skipped + partial_folders,
-        failed_count=failed,
-    )
-    payload = dict(batch_res)
-    payload["status"] = batch_outcome.status
-    if json_output:
-        sys.stdout.write(json.dumps(_serialize_json_payload(payload), indent=2) + "\n")
-        sys.stdout.flush()
-    else:
-        _print_daemon_batch_result(payload)
-    if batch_outcome.exit_code != EXIT_SUCCESS:
-        sys.exit(batch_outcome.exit_code)
-
-
-def _print_autostart_result(subaction: str, res: dict[str, Any]) -> None:
-    """Print human-readable output for daemon autostart commands."""
-    enabled = bool(res.get("enabled", False))
-    backend = res.get("backend", "unknown")
-    path = res.get("path")
-    failed = subaction == "enable" and (
-        res.get("status") == "failed" or res.get("registered") is False
-    )
-    if subaction == "status":
-        state = "ENABLED" if enabled else "DISABLED"
-        print(f"Daemon Login Autostart: {state} (backend: {backend})")
-        if enabled and path:
-            print(f"  Definition: {path}")
-        if enabled and res.get("command"):
-            print(f"  Command: {' '.join(str(x) for x in res['command'])}")
-    elif subaction == "enable":
-        if failed:
-            print(
-                f"Failed to enable user-level daemon login autostart ({backend}).",
-                file=sys.stderr,
-            )
-        else:
-            print(f"Enabled user-level daemon login autostart ({backend}).")
-            if path:
-                print(f"  Definition: {path}")
-    else:
-        print(f"Disabled user-level daemon login autostart ({backend}).")
-    for warn in res.get("warnings") or []:
-        print(f"  Warning: {warn}", file=sys.stderr)
-
-
-def _print_schedule_result(subaction: str, res: dict[str, Any]) -> None:
-    """Print human-readable output for daemon schedule commands."""
-    enabled = bool(res.get("enabled", False))
-    backend = res.get("backend", "unknown")
-    path = res.get("path")
-    failed = subaction == "set" and (
-        res.get("status") == "failed" or res.get("registered") is False
-    )
-    if subaction == "status":
-        state = "ENABLED" if enabled else "DISABLED"
-        print(f"Daemon Scheduled Sweep: {state} (backend: {backend})")
-        if enabled:
-            print(
-                f"  Cadence: {res.get('interval')} (time: {res.get('time')}, day: {res.get('day')})"
-            )
-            if path:
-                print(f"  Definition: {path}")
-    elif subaction == "set":
-        if failed:
-            print(
-                f"Failed to schedule user-level daemon sweep ({backend}).",
-                file=sys.stderr,
-            )
-        else:
-            print(
-                f"Scheduled user-level daemon sweep: {res.get('interval')} "
-                f"(time: {res.get('time')}, day: {res.get('day')}, backend: {backend})."
-            )
-            if path:
-                print(f"  Definition: {path}")
-    else:
-        print(f"Cleared user-level daemon scheduled sweep ({backend}).")
-    for warn in res.get("warnings") or []:
-        print(f"  Warning: {warn}", file=sys.stderr)
-
-
-def _persist_watch_directory_entry(
-    validated_dir: str,
-    settings: AppSettings,
-) -> tuple[bool, list[str]]:
-    """Add validated_dir to settings.WATCH_DIRECTORIES deduplicated and flush if changed."""
-    from app.core.daemon import resolve_watch_directories
-    from app.core.ipc import normalize_watch_path
-
-    norm_dir = normalize_watch_path(validated_dir)
-    norm_key = os.path.normcase(norm_dir)
-    current = resolve_watch_directories(settings)
-    if any(os.path.normcase(p) == norm_key for p in current):
-        return False, current
-    updated = [*current, norm_dir]
-    settings.WATCH_DIRECTORIES = updated
-    if hasattr(settings, "flush") and callable(settings.flush):
-        settings.flush()
-    return True, updated
-
-
-def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
-    """Launch or send control commands to persistent directory-watching daemon."""
-    import asyncio
-    import json
-    import time
-    from pathlib import Path
-
-    apply_config_overrides(settings, args)
-    json_output = bool(getattr(args, "json", False))
-
-    known_actions = (
-        "start",
-        "stop",
-        "status",
-        "pause",
-        "resume",
-        "health",
-        "metrics",
-        "events",
-        "list",
-        "watch",
-        "run-all",
-        "autostart",
-        "schedule",
-    )
-    known_action_set = set(known_actions)
-
-    first_arg = getattr(args, "action", None)
-    positional_dir = getattr(args, "directory", None)
-    extra_value = getattr(args, "value", None)
-    target_flag = getattr(args, "target", None)
-    use_all = bool(getattr(args, "all", False))
-
-    if not first_arg:
-        emit_cli_error(
-            f"Error: Missing daemon action. Expected one of: {', '.join(known_actions)}.",
-            json_mode=json_output,
-            exit_code=1,
-        )
-        return
-
-    if first_arg not in known_action_set:
-        emit_cli_error(
-            f"Error: Unknown daemon action '{first_arg}'. Expected one of: {', '.join(known_actions)}.",
-            json_mode=json_output,
-            exit_code=1,
-        )
-        return
-
-    action = str(first_arg)
-
-    if action == "watch":
-        subaction = str(positional_dir or "").strip().lower()
-        if subaction not in {"list", "add", "remove"}:
-            emit_cli_error(
-                "Error: 'daemon watch' requires one of: list, add, remove.",
-                json_mode=json_output,
-                exit_code=1,
-            )
-            return
-        from app.core.daemon import (
-            resolve_watch_directories,
-            validate_watch_directory,
-        )
-        from app.core.ipc import normalize_watch_path
-
-        if subaction == "list":
-            watch_dirs = resolve_watch_directories(settings)
-            if json_output:
-                sys.stdout.write(
-                    json.dumps(
-                        _serialize_json_payload(
-                            {
-                                "action": "watch",
-                                "subaction": "list",
-                                "watch_directories": watch_dirs,
-                                "count": len(watch_dirs),
-                            }
-                        ),
-                        indent=2,
-                    )
-                    + "\n"
-                )
-                sys.stdout.flush()
-                return
-            if not watch_dirs:
-                print("No watched directories configured in WATCH_DIRECTORIES.")
-                return
-            print(f"Configured Watched Directories ({len(watch_dirs)}):")
-            for entry in watch_dirs:
-                print(f"  {entry}")
-            return
-
-        raw_dir = str(extra_value or target_flag or "").strip()
-        if not raw_dir:
-            emit_cli_error(
-                f"Error: 'daemon watch {subaction}' requires a target directory.",
-                json_mode=json_output,
-                exit_code=1,
-            )
-            return
-
-        if subaction == "add":
-            try:
-                validated_dir = validate_watch_directory(raw_dir, settings)
-                added, updated = _persist_watch_directory_entry(validated_dir, settings)
-            except (ValueError, OSError, RuntimeError) as err:
-                emit_cli_error(f"Error: {err}", json_mode=json_output, exit_code=1)
-                return
-            norm_dir = normalize_watch_path(validated_dir)
-            if json_output:
-                sys.stdout.write(
-                    json.dumps(
-                        _serialize_json_payload(
-                            {
-                                "action": "watch",
-                                "subaction": "add",
-                                "directory": norm_dir,
-                                "added": added,
-                                "watch_directories": updated,
-                                "count": len(updated),
-                            }
-                        ),
-                        indent=2,
-                    )
-                    + "\n"
-                )
-                sys.stdout.flush()
-                return
-            if added:
-                print(f"Added watched directory: {norm_dir}")
-            else:
-                print(f"Watched directory already configured: {norm_dir}")
-            return
-
-        # subaction == "remove"
-        norm_dir = normalize_watch_path(raw_dir)
-        norm_key = os.path.normcase(norm_dir)
-        current = resolve_watch_directories(settings)
-        updated = [p for p in current if os.path.normcase(p) != norm_key]
-        removed = len(updated) != len(current)
-        if removed:
-            try:
-                settings.WATCH_DIRECTORIES = updated
-                if hasattr(settings, "flush") and callable(settings.flush):
-                    settings.flush()
-            except (ValueError, OSError, RuntimeError) as err:
-                emit_cli_error(f"Error: {err}", json_mode=json_output, exit_code=1)
-                return
-        if json_output:
-            sys.stdout.write(
-                json.dumps(
-                    _serialize_json_payload(
-                        {
-                            "action": "watch",
-                            "subaction": "remove",
-                            "directory": norm_dir,
-                            "removed": removed,
-                            "watch_directories": updated,
-                            "count": len(updated),
-                        }
-                    ),
-                    indent=2,
-                )
-                + "\n"
-            )
-            sys.stdout.flush()
-            return
-        if removed:
-            print(f"Removed watched directory: {norm_dir}")
-        else:
-            print(f"Watched directory not configured: {norm_dir}")
-        return
-
-    if action == "autostart":
-        subaction = str(positional_dir or "").strip().lower()
-        if subaction not in {"enable", "disable", "status"}:
-            emit_cli_error(
-                "Error: 'daemon autostart' requires one of: enable, disable, status.",
-                json_mode=json_output,
-                exit_code=1,
-            )
-            return
-        from app.core.os_scheduler import (
-            disable_autostart,
-            enable_autostart,
-            get_autostart_status,
-        )
-
-        backend = str(getattr(args, "backend", "auto") or "auto")
-        settings_file = getattr(args, "settings_file", None)
-        try:
-            if subaction == "enable":
-                res = enable_autostart(
-                    settings,
-                    settings_file=settings_file,
-                    backend=backend,
-                )
-            elif subaction == "disable":
-                res = disable_autostart()
-            else:
-                res = get_autostart_status()
-        except (OSError, ValueError, RuntimeError) as err:
-            emit_cli_error(f"Error: {err}", json_mode=json_output, exit_code=1)
-            return
-        failed = subaction == "enable" and (
-            res.get("status") == "failed" or res.get("registered") is False
-        )
-        if json_output:
-            sys.stdout.write(json.dumps(_serialize_json_payload(res), indent=2) + "\n")
-            sys.stdout.flush()
-            if failed:
-                sys.exit(1)
-            return
-        _print_autostart_result(subaction, res)
-        if failed:
-            sys.exit(1)
-        return
-
-    if action == "schedule":
-        subaction = str(positional_dir or "").strip().lower()
-        if subaction not in {"set", "clear", "status"}:
-            emit_cli_error(
-                "Error: 'daemon schedule' requires one of: set, clear, status.",
-                json_mode=json_output,
-                exit_code=1,
-            )
-            return
-        from app.core.os_scheduler import (
-            clear_schedule,
-            get_schedule_status,
-            set_schedule,
-        )
-
-        settings_file = getattr(args, "settings_file", None)
-        try:
-            if subaction == "set":
-                interval = str(extra_value or "").strip()
-                if not interval:
-                    emit_cli_error(
-                        "Error: 'daemon schedule set' requires an interval (every-30m, hourly, daily, weekly).",
-                        json_mode=json_output,
-                        exit_code=1,
-                    )
-                    return
-                res = set_schedule(
-                    interval,
-                    settings,
-                    time_str=str(getattr(args, "time", "02:00") or "02:00"),
-                    day=str(getattr(args, "day", "sun") or "sun"),
-                    settings_file=settings_file,
-                )
-            elif subaction == "clear":
-                res = clear_schedule()
-            else:
-                res = get_schedule_status()
-        except (OSError, ValueError, RuntimeError) as err:
-            emit_cli_error(f"Error: {err}", json_mode=json_output, exit_code=1)
-            return
-        failed = subaction == "set" and (
-            res.get("status") == "failed" or res.get("registered") is False
-        )
-        if json_output:
-            sys.stdout.write(json.dumps(_serialize_json_payload(res), indent=2) + "\n")
-            sys.stdout.flush()
-            if failed:
-                sys.exit(1)
-            return
-        _print_schedule_result(subaction, res)
-        if failed:
-            sys.exit(1)
-        return
-
-    if action == "run-all":
-        _validate_headless_duplicate_mode(args, settings)
-        from app.core.daemon import run_all_watch_directories
-
-        dry_run = bool(getattr(args, "dry_run", False))
-        flush_trash = bool(getattr(args, "flush_trash", False))
-        batch_res = run_all_watch_directories(
-            settings,
-            dry_run=dry_run,
-            flush_trash=flush_trash,
-        )
-        _emit_daemon_batch_result(batch_res, json_output=json_output)
-        return
-
-    explicit_dir: str | None = None
-    if target_flag and positional_dir:
-        resolved_flag = Path(os.path.expanduser(str(target_flag))).resolve()
-        resolved_pos = Path(os.path.expanduser(str(positional_dir))).resolve()
-        if resolved_flag != resolved_pos:
-            emit_cli_error(
-                f"Error: Conflicting target directories '{positional_dir}' and '--target {target_flag}'.",
-                json_mode=json_output,
-                exit_code=1,
-            )
-            return
-        explicit_dir = str(resolved_flag)
-    elif target_flag:
-        explicit_dir = str(target_flag)
-    elif positional_dir:
-        explicit_dir = str(positional_dir)
-
-    if use_all:
-        if explicit_dir:
-            emit_cli_error(
-                "Error: Cannot combine '--all' with an explicit target directory.",
-                json_mode=json_output,
-                exit_code=1,
-            )
-            return
-        if action == "start":
-            _validate_headless_duplicate_mode(args, settings)
-            if bool(getattr(args, "foreground", False)):
-                emit_cli_error(
-                    "Error: '--foreground' cannot be used with 'daemon start --all'.",
-                    json_mode=json_output,
-                    exit_code=1,
-                )
-                return
-            ignored_flags = collect_non_daemon_override_flags(args)
-            if ignored_flags:
-                joined = ", ".join(ignored_flags)
-                verb = "has" if len(ignored_flags) == 1 else "have"
-                print(
-                    f"Warning: {joined} {verb} no effect with 'daemon start' and will be ignored.",
-                    file=sys.stderr,
-                )
-            forwarded = _collect_daemon_forward_args(args)
-            from app.core.daemon import start_all_daemons
-
-            batch_res = start_all_daemons(settings, extra_args=forwarded)
-            _emit_daemon_batch_result(batch_res, json_output=json_output)
-            return
-        if action in {"stop", "pause", "resume"}:
-            from app.core.daemon import control_all_daemons
-
-            batch_res = control_all_daemons(action, settings)
-            _emit_daemon_batch_result(batch_res, json_output=json_output)
-            return
-        emit_cli_error(
-            f"Error: '--all' is only supported with start, stop, pause, or resume (not '{action}').",
-            json_mode=json_output,
-            exit_code=1,
-        )
-        return
-
-    if action == "list":
-        from app.core.ipc import list_active_daemons
-
-        active = list_active_daemons(prune_stale=True)
-        if json_output:
-            sys.stdout.write(
-                json.dumps(
-                    _serialize_json_payload({"daemons": active, "count": len(active)}),
-                    indent=2,
-                )
-                + "\n"
-            )
-            sys.stdout.flush()
-            return
-        if not active:
-            print("No active watchdog daemons running.")
-            return
-        print(f"Active Watchdog Daemons ({len(active)}):")
-        for entry in active:
-            print(f"  PID {entry.get('pid')} | {entry.get('base_dir')}")
-        return
-
-    if action == "start":
-        _validate_headless_duplicate_mode(args, settings)
-        if not explicit_dir:
-            emit_cli_error(
-                "Error: 'daemon start' requires an explicit target directory (e.g. 'smart-autosorter daemon start ~/Downloads' or '--target ~/Downloads').",
-                json_mode=json_output,
-                exit_code=1,
-            )
-            return
-        from app.core.daemon import (
-            spawn_detached_daemon,
-            start_daemon,
-            validate_watch_directory,
-        )
-
-        try:
-            validated_dir = validate_watch_directory(explicit_dir, settings)
-        except ValueError as err:
-            emit_cli_error(
-                f"Error: {err}",
-                json_mode=json_output,
-                exit_code=1,
-            )
-            return
-
-        if not bool(getattr(args, "no_save", False)):
-            try:
-                _persist_watch_directory_entry(validated_dir, settings)
-            except (ValueError, OSError, RuntimeError) as err:
-                emit_cli_error(
-                    f"Error: Failed to persist watched directory: {err}",
-                    json_mode=json_output,
-                    exit_code=1,
-                )
-                return
-
-        ignored_flags = collect_non_daemon_override_flags(args)
-        if ignored_flags:
-            joined = ", ".join(ignored_flags)
-            verb = "has" if len(ignored_flags) == 1 else "have"
-            print(
-                f"Warning: {joined} {verb} no effect with 'daemon start' and will be ignored.",
-                file=sys.stderr,
-            )
-
-        if bool(getattr(args, "foreground", False)):
-            if json_output:
-                sys.stdout.write(
-                    json.dumps(
-                        _serialize_json_payload(
-                            {
-                                "status": "starting",
-                                "mode": "foreground",
-                                "pid": os.getpid(),
-                                "base_dir": validated_dir,
-                            }
-                        ),
-                        indent=2,
-                    )
-                    + "\n"
-                )
-                sys.stdout.flush()
-            else:
-                print(
-                    f"Daemon starting in foreground (PID: {os.getpid()}) watching '{validated_dir}'.",
-                    flush=True,
-                )
-            try:
-                start_daemon(settings, validated_dir)
-            except (ValueError, RuntimeError, OSError) as err:
-                emit_cli_error(
-                    f"Error: {err}",
-                    json_mode=json_output,
-                    exit_code=1,
-                )
-            return
-
-        try:
-            forwarded = _collect_daemon_forward_args(args)
-            if "--no-save" not in forwarded:
-                forwarded = [*forwarded, "--no-save"]
-            started_info = spawn_detached_daemon(
-                validated_dir, settings, extra_args=forwarded
-            )
-        except (ValueError, RuntimeError, OSError) as err:
-            emit_cli_error(
-                f"Error: {err}",
-                json_mode=json_output,
-                exit_code=1,
-            )
-            return
-
-        if json_output:
-            sys.stdout.write(
-                json.dumps(_serialize_json_payload(started_info), indent=2) + "\n"
-            )
-            sys.stdout.flush()
-        else:
-            print(
-                f"Daemon started (PID: {started_info.get('pid')}) watching '{started_info.get('base_dir')}'."
-            )
-        return
-
-    is_watch = bool(getattr(args, "watch", False))
-
-    events_limit: int | None = None
-    if action == "events":
-        raw_limit = getattr(args, "limit", None)
-        if raw_limit is not None:
-            if (
-                isinstance(raw_limit, bool)
-                or not isinstance(raw_limit, int)
-                or raw_limit < 0
-            ):
-                emit_cli_error(
-                    "Error: '--limit' must be a non-negative integer.",
-                    json_mode=json_output,
-                    exit_code=1,
-                )
-                return
-            events_limit = raw_limit
-
-    from app.core.ipc import (
-        DaemonIPCClient,
-        _apply_prefetched_pid_info,
-        _send_batch_ipc_commands,
-        list_active_daemons,
-    )
-
-    active_records: list[dict[str, Any] | None]
-    if explicit_dir:
-        target_paths = [Path(os.path.expanduser(explicit_dir)).resolve()]
-        active_records = [None]
-    else:
-        active = list_active_daemons(prune_stale=True)
-        if not active:
-            emit_cli_error(
-                "No active watchdog daemons found.",
-                json_mode=json_output,
-                exit_code=1,
-            )
-            return
-        if len(active) == 1:
-            target_paths = [Path(str(active[0]["base_dir"]))]
-            active_records = [active[0]]
-        elif action in {"status", "health", "metrics", "events"} and not is_watch:
-            target_paths = [Path(str(entry["base_dir"])) for entry in active]
-            active_records = list(active)
-        else:
-            active_dirs = ", ".join(str(entry["base_dir"]) for entry in active)
-            emit_cli_error(
-                f"Multiple active watchdog daemons found ({active_dirs}). Specify one with --target <directory>.",
-                json_mode=json_output,
-                exit_code=1,
-            )
-            return
-
-    if action == "status" and is_watch:
-        target_path = target_paths[0]
-        client = DaemonIPCClient(str(target_path))
-        if not json_output:
-            print(
-                f"Monitoring daemon status telemetry for '{target_path}' (Press Ctrl+C to exit)..."
-            )
-        try:
-            while True:
-                try:
-                    res = asyncio.run(client.send_command("status"))
-                    if json_output:
-                        sys.stdout.write(
-                            json.dumps(_serialize_json_payload(res)) + "\n"
-                        )
-                        sys.stdout.flush()
-                    else:
-                        status_str = str(res.get("status", "unknown")).upper()
-                        pid = res.get("pid", "unknown")
-                        qd = res.get("queue_depth", 0)
-                        max_cap = res.get("max_queue_capacity", 1000)
-                        workers = res.get("active_workers", 0)
-                        uptime = res.get("uptime_seconds", 0)
-                        triages = res.get("active_triage_paths", [])
-                        print(
-                            f"[{time.strftime('%H:%M:%S')}] Status: {status_str} (PID {pid}) | Queue: {qd}/{max_cap} | Workers: {workers} | Uptime: {uptime}s | Active Triage: {len(triages)}"
-                        )
-                except Exception as err:
-                    print(f"Error querying daemon status: {err}", file=sys.stderr)
-                time.sleep(1.0)
-        except KeyboardInterrupt:
-            if not json_output:
-                print("\nStopped watch monitoring.")
-            sys.exit(0)
-
-    rpc_method = "recent_events" if action == "events" else action
-    rpc_params: dict[str, Any] | None = (
-        {"limit": events_limit}
-        if action == "events" and events_limit is not None
-        else None
-    )
-
-    try:
-        if len(target_paths) == 1:
-            client = DaemonIPCClient(str(target_paths[0]))
-            _apply_prefetched_pid_info(client, active_records[0])
-            res = asyncio.run(
-                client.send_command(rpc_method, params=rpc_params)
-                if rpc_params is not None
-                else client.send_command(rpc_method)
-            )
-            if json_output:
-                sys.stdout.write(
-                    json.dumps(_serialize_json_payload(res), indent=2) + "\n"
-                )
-                sys.stdout.flush()
-                return
-            _print_daemon_control_result(action, res)
-        else:
-            batch_targets = [
-                (str(tp), record)
-                for tp, record in zip(target_paths, active_records, strict=True)
-            ]
-            results: list[dict[str, Any]] = asyncio.run(
-                _send_batch_ipc_commands(
-                    batch_targets,
-                    rpc_method,
-                    params=rpc_params,
-                )
-            )
-            if json_output:
-                sys.stdout.write(
-                    json.dumps(
-                        _serialize_json_payload(
-                            {"daemons": results, "count": len(results)}
-                        ),
-                        indent=2,
-                    )
-                    + "\n"
-                )
-                sys.stdout.flush()
-                return
-            for idx, item in enumerate(results):
-                if idx > 0:
-                    print()
-                _print_daemon_control_result(action, item)
-    except Exception as e:
-        emit_cli_error(
-            str(e),
-            json_mode=json_output,
-            exit_code=1,
-        )
-
-
 def handle_undo_command(args: argparse.Namespace, settings: AppSettings):
     """Execute undo subcommand for session rollback or listing history records."""
     from app.cli.undo_cli import execute_undo_command
@@ -3163,94 +2165,6 @@ def build_parser(prog: str | None = "smart-autosorter") -> argparse.ArgumentPars
         help="List available named configuration profiles under ~/.autosorter/profiles/",
     )
 
-    # Subcommand: daemon
-    parser_daemon = subparsers.add_parser(
-        "daemon",
-        parents=[build_global_subparser_parent(), build_sort_override_parent()],
-        help="Launch or control persistent directory-watching daemon",
-    )
-    parser_daemon.add_argument(
-        "action",
-        nargs="?",
-        default=None,
-        help="Action (start, stop, status, pause, resume, health, metrics, events, list, watch, run-all, autostart, schedule)",
-    )
-    parser_daemon.add_argument(
-        "directory",
-        nargs="?",
-        default=None,
-        help="Directory to watch/control, or subaction for watch (list|add|remove) / autostart (enable|disable|status) / schedule (set|clear|status)",
-    )
-    parser_daemon.add_argument(
-        "value",
-        nargs="?",
-        default=None,
-        help="Optional subcommand value (e.g., target directory for watch add/remove, or schedule interval: every-30m, hourly, daily, weekly)",
-    )
-    parser_daemon.add_argument(
-        "--target",
-        type=str,
-        default=None,
-        help="Target directory to watch or control",
-    )
-    parser_daemon.add_argument(
-        "--all",
-        action="store_true",
-        help="Apply start, stop, pause, or resume across all WATCH_DIRECTORIES / active daemons",
-    )
-    parser_daemon.add_argument(
-        "--foreground",
-        action="store_true",
-        help="Run daemon in the foreground instead of detaching into the background",
-    )
-    parser_daemon.add_argument(
-        "--no-save",
-        action="store_true",
-        default=False,
-        help="Do not save the started directory to WATCH_DIRECTORIES during 'daemon start'",
-    )
-    parser_daemon.add_argument(
-        "--limit",
-        type=int,
-        default=None,
-        help="Maximum number of recent daemon activity events to return for 'daemon events'",
-    )
-    parser_daemon.add_argument(
-        "--watch",
-        action="store_true",
-        help="Continuously monitor status telemetry in real time",
-    )
-    parser_daemon.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Preview daemon run-all sweep without executing file moves",
-    )
-    parser_daemon.add_argument(
-        "--flush-trash",
-        action="store_true",
-        default=False,
-        help="Export staged duplicate copies to OS Trash during daemon run-all",
-    )
-    parser_daemon.add_argument(
-        "--time",
-        type=str,
-        default="02:00",
-        help="24-hour HH:MM time for daily or weekly daemon schedule set (default: 02:00)",
-    )
-    parser_daemon.add_argument(
-        "--day",
-        type=str,
-        default="sun",
-        help="Weekday (sun..sat) for weekly daemon schedule set (default: sun)",
-    )
-    parser_daemon.add_argument(
-        "--backend",
-        type=str,
-        choices=["auto", "systemd", "xdg"],
-        default="auto",
-        help="Linux autostart backend override (auto, systemd, xdg)",
-    )
-
     # Subcommand: undo (consolidated in app.cli.undo_cli; global flags only)
     from app.cli.undo_cli import register_subparser as register_undo_subparser
 
@@ -3308,6 +2222,35 @@ def build_parser(prog: str | None = "smart-autosorter") -> argparse.ArgumentPars
     return parser
 
 
+def _looks_like_legacy_directory_token(token: str) -> bool:
+    """Return ``True`` if ``token`` looks like a filesystem path rather than a subcommand typo."""
+    if not token:
+        return False
+    if "/" in token or "\\" in token or token.startswith((".", "~")):
+        return True
+    return os.path.exists(os.path.expanduser(token))
+
+
+def _has_following_positional_token(
+    argv_tail: list[str], value_flags: set[str]
+) -> bool:
+    """Return ``True`` when another non-flag positional token appears in ``argv_tail``."""
+    skip_next = False
+    for idx, tok in enumerate(argv_tail):
+        if skip_next:
+            skip_next = False
+            continue
+        if tok == "--":
+            return idx + 1 < len(argv_tail)
+        if tok in value_flags:
+            skip_next = True
+            continue
+        if tok.startswith("-"):
+            continue
+        return True
+    return False
+
+
 def _main_impl():
     """Execute the internal application GUI, CLI, or Demo routing logic."""
     import sys
@@ -3338,7 +2281,9 @@ def _main_impl():
     )
     # `smart-autosorter [flags] DIR`: a directory with no subcommand. Skip
     # values belonging to top-level options so flag arguments are not mistaken
-    # for the legacy positional directory.
+    # for the legacy positional directory, and avoid popping subcommand typos
+    # (such as `sortt /tmp`) by requiring no following positional token plus a
+    # path-like or existing filesystem token.
     top_level_value_flags = {
         "--settings-file",
         "--profile",
@@ -3359,7 +2304,10 @@ def _main_impl():
         if arg.startswith("-"):
             continue
         if arg not in known_subcommands:
-            legacy_directory = sys.argv.pop(index)
+            if not _has_following_positional_token(
+                sys.argv[index + 1 :], top_level_value_flags
+            ) and _looks_like_legacy_directory_token(arg):
+                legacy_directory = sys.argv.pop(index)
         break
 
     args = parser.parse_args()
@@ -3467,9 +2415,6 @@ def _run_configured_main(args: Any, parser: Any, settings: AppSettings) -> None:
         handle_scan_command(args, settings)
     elif getattr(args, "subcommand", None) == "config":
         handle_config_command(args, settings)
-    elif getattr(args, "subcommand", None) == "daemon":
-        handle_daemon_command(args, settings)
-        return
     elif getattr(args, "subcommand", None) == "undo":
         handle_undo_command(args, settings)
     elif getattr(args, "subcommand", None) == "drop":

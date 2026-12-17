@@ -315,7 +315,7 @@ show_missing = true
 "app/core/ledger.py" = { BLE001 = 1, S110 = 1, SIM105 = 1 }
 "app/core/mover.py" = { BLE001 = 24, S110 = 10, SIM105 = 2 }
 "app/core/resilient_file_ops.py" = { BLE001 = 9, S110 = 6, SIM105 = 6 }
-"app/main.py" = { BLE001 = 19, S110 = 6, SIM105 = 6 }
+"app/main.py" = { BLE001 = 16, S110 = 5, SIM105 = 5 }
 "app/ui/a11y.py" = { BLE001 = 18, S110 = 9, SIM105 = 4 }
 "app/ui/mixins/pipeline.py" = { BLE001 = 9, S110 = 4, SIM105 = 2 }
 "app/ui/mixins/selection.py" = { BLE001 = 1, S110 = 1 }

@@ -135,7 +135,7 @@ def test_global_flags_preserved_before_between_and_after_all_subcommands(
     after_ns = parser.parse_args([*cmd_tokens, *flag_tokens])
     assert getattr(after_ns, attr) == expected
 
-    if cmd_tokens[0] in ("ledger", "quarantine", "model", "rules"):
+    if cmd_tokens[0] in ("daemon", "ledger", "quarantine", "model", "rules"):
         mid_ns = parser.parse_args([cmd_tokens[0], *flag_tokens, *cmd_tokens[1:]])
         assert getattr(mid_ns, attr) == expected
 

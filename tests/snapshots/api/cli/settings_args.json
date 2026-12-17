@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "4d71d737fcb9237a1ce648e45dafa10f8bf55686d36227225a796234c4595a33"
+    "checksum": "2f50a3e8d1dc9566f01e8bf42e110d7ed9bf4ac0e354c86ab7e9b1167a09af4f"
   },
   "classes": [
     {
@@ -406,6 +406,42 @@
     {
       "async": false,
       "decorators": [],
+      "name": "apply_config_overrides",
+      "parameters": [
+        {
+          "annotation": "AppSettings",
+          "default": null,
+          "name": "settings"
+        },
+        {
+          "annotation": "argparse.Namespace",
+          "default": null,
+          "name": "args"
+        }
+      ],
+      "returns": "None"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "apply_global_cli_flags",
+      "parameters": [
+        {
+          "annotation": "AppSettings",
+          "default": null,
+          "name": "settings"
+        },
+        {
+          "annotation": "argparse.Namespace",
+          "default": null,
+          "name": "args"
+        }
+      ],
+      "returns": "None"
+    },
+    {
+      "async": false,
+      "decorators": [],
       "name": "build_global_subparser_parent",
       "parameters": [
         {
@@ -459,6 +495,19 @@
     {
       "async": false,
       "decorators": [],
+      "name": "serialize_json_payload",
+      "parameters": [
+        {
+          "annotation": "Any",
+          "default": null,
+          "name": "obj"
+        }
+      ],
+      "returns": "Any"
+    },
+    {
+      "async": false,
+      "decorators": [],
       "name": "should_apply_sort_overrides",
       "parameters": [
         {
@@ -483,6 +532,24 @@
           "annotation": "argparse.Namespace",
           "default": null,
           "name": "ns"
+        }
+      ],
+      "returns": "None"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "validate_headless_duplicate_mode",
+      "parameters": [
+        {
+          "annotation": "argparse.Namespace",
+          "default": null,
+          "name": "args"
+        },
+        {
+          "annotation": "AppSettings",
+          "default": null,
+          "name": "settings"
         }
       ],
       "returns": "None"
