@@ -457,3 +457,87 @@ def test_auto_merge_controller_isolates_readonly_check_queue_from_write_merge_jo
     assert run_step is not None
     assert run_step.get("run", "").strip() == "python -m scripts.auto_merge_controller"
     assert "uv" not in yaml.safe_dump(merge_steps)
+
+
+STATUS_CHECK_FUNCTION_RE = re.compile(
+    r"\b(?:always|success|failure|cancelled)\s*\(\s*\)"
+)
+
+
+def _normalize_job_needs(needs: object) -> list[str]:
+    if needs is None:
+        return []
+    if isinstance(needs, str):
+        return [needs]
+    if isinstance(needs, list):
+        return [str(item) for item in needs]
+    return []
+
+
+def _jobs_missing_status_check_for_conditional_transitive_ancestors(
+    workflow: dict[str, object],
+) -> list[tuple[str, list[str]]]:
+    """Return jobs that depend transitively on a conditional ancestor without an explicit status check function."""
+    raw_jobs = workflow.get("jobs")
+    if not isinstance(raw_jobs, dict):
+        return []
+    jobs: dict[str, dict[str, object]] = {
+        str(name): job for name, job in raw_jobs.items() if isinstance(job, dict)
+    }
+
+    violations: list[tuple[str, list[str]]] = []
+    for job_name, job in jobs.items():
+        direct_needs = _normalize_job_needs(job.get("needs"))
+        transitive_ancestors: set[str] = set()
+        stack: list[str] = []
+        for parent in direct_needs:
+            if parent in jobs:
+                stack.extend(_normalize_job_needs(jobs[parent].get("needs")))
+        while stack:
+            anc = stack.pop()
+            if anc in transitive_ancestors:
+                continue
+            transitive_ancestors.add(anc)
+            if anc in jobs:
+                stack.extend(_normalize_job_needs(jobs[anc].get("needs")))
+
+        conditional_transitive = sorted(
+            anc
+            for anc in transitive_ancestors
+            if anc in jobs
+            and jobs[anc].get("if") is not None
+            and str(jobs[anc].get("if")).strip()
+        )
+        if not conditional_transitive:
+            continue
+
+        job_if = str(job.get("if") or "")
+        if not STATUS_CHECK_FUNCTION_RE.search(job_if):
+            violations.append((job_name, conditional_transitive))
+
+    return violations
+
+
+@pytest.mark.parametrize("path", WORKFLOWS, ids=lambda p: p.name)
+def test_jobs_with_conditional_transitive_ancestors_declare_status_check_function(path):
+    """Any job chaining behind a conditional transitive ancestor must declare always(), success(), failure(), or cancelled()."""
+    workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+    violations = _jobs_missing_status_check_for_conditional_transitive_ancestors(
+        workflow
+    )
+    assert not violations, (
+        f"{path.name}: jobs with conditional transitive ancestors must declare an explicit "
+        f"status check function (always(), success(), failure(), or cancelled()) so skipped "
+        f"ancestors do not trigger implicit success() skips: {violations}"
+    )
+
+
+def test_conditional_transitive_ancestor_guard_flags_unprotected_release_publish():
+    """Reverting release.yml jobs.publish.if to omit a status check function must fail the static guard."""
+    release_path = Path(".github/workflows/release.yml")
+    workflow = yaml.safe_load(release_path.read_text(encoding="utf-8"))
+    workflow["jobs"]["publish"]["if"] = "github.event_name == 'release'"
+    violations = _jobs_missing_status_check_for_conditional_transitive_ancestors(
+        workflow
+    )
+    assert violations == [("publish", ["check-packaging-changes"])]
