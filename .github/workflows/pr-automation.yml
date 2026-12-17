@@ -14,7 +14,7 @@ on:
     workflows: ["CI Pipeline"]
     types: [completed]
   schedule:
-    - cron: '0 */4 * * *'
+    - cron: '0 */6 * * *'
   workflow_dispatch:
 
 # Least privilege: deny all permissions at workflow level; each job requests only what it needs.
@@ -29,7 +29,11 @@ jobs:
       (
         github.event_name == 'pull_request' &&
         github.event.pull_request.base.ref == 'main' &&
-        github.event.pull_request.head.repo.full_name == github.repository
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        (
+          (github.event.action != 'labeled' && github.event.action != 'unlabeled') ||
+          contains(fromJSON('["automerge","disable-automerge","security","dependencies"]'), github.event.label.name)
+        )
       ) || (
         github.event_name == 'pull_request_review' &&
         github.event.pull_request.base.ref == 'main' &&
@@ -371,7 +375,10 @@ jobs:
       (
         github.event_name == 'workflow_run' &&
         github.event.workflow_run.conclusion == 'success' &&
-        !(github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main')
+        (
+          github.event.workflow_run.event == 'pull_request' ||
+          github.event.workflow_run.event == 'merge_group'
+        )
       ) || (
         github.event_name == 'pull_request_review' &&
         github.event.pull_request.base.ref == 'main' &&

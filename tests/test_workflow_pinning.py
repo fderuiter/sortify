@@ -289,6 +289,12 @@ def test_classify_pr_workflow_filters_main_scopes_permissions_and_checks_out_mai
     assert (
         "github.event.pull_request.head.repo.full_name == github.repository" in job_if
     )
+    assert "github.event.action != 'labeled'" in job_if
+    assert "github.event.action != 'unlabeled'" in job_if
+    assert (
+        'contains(fromJSON(\'["automerge","disable-automerge","security","dependencies"]\'), github.event.label.name)'
+        in job_if
+    )
     assert classify_job.get("permissions") == {
         "contents": "read",
         "issues": "write",
@@ -395,8 +401,10 @@ def test_auto_merge_controller_isolates_readonly_check_queue_from_write_merge_jo
         "cancel-in-progress": True,
     }
     check_if = str(check_job.get("if") or "")
-    assert "github.event.workflow_run.event == 'push'" in check_if
-    assert "github.event.workflow_run.head_branch == 'main'" in check_if
+    assert "github.event.workflow_run.conclusion == 'success'" in check_if
+    assert "github.event.workflow_run.event == 'pull_request'" in check_if
+    assert "github.event.workflow_run.event == 'merge_group'" in check_if
+    assert "github.event.workflow_run.event == 'push'" not in check_if
     assert check_job.get("outputs") == {
         "has_eligible": "${{ steps.check-queue.outputs.has_eligible }}"
     }
