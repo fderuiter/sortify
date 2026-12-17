@@ -49,6 +49,25 @@ def test_setup_uv_pins_an_exact_uv_version(path):
             )
 
 
+@pytest.mark.parametrize(
+    "path", WORKFLOWS_AND_ACTIONS, ids=lambda p: p.relative_to(".github").as_posix()
+)
+def test_setup_python_pins_to_python_version_file(path):
+    """Every actions/setup-python step must pin Python via .python-version rather than a floating version."""
+    workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+    for step in _steps(workflow):
+        if "actions/setup-python@" in step.get("uses", ""):
+            step_with = step.get("with") or {}
+            assert step_with.get("python-version-file") == ".python-version", (
+                f"{path.as_posix()}: {step.get('name')!r} must set python-version-file: .python-version, "
+                f"got {step_with!r}"
+            )
+            assert "python-version" not in step_with, (
+                f"{path.as_posix()}: {step.get('name')!r} must not hardcode python-version, "
+                f"got {step_with!r}"
+            )
+
+
 def test_setup_python_uv_composite_action_centralizes_setup_uv():
     """All uv workflows must delegate to ./.github/actions/setup-python-uv with pinned toolchain versions."""
     action_path = Path(".github/actions/setup-python-uv/action.yml")
@@ -430,7 +449,9 @@ def test_auto_merge_controller_isolates_readonly_check_queue_from_write_merge_jo
         (s for s in check_steps if "actions/setup-python@" in s.get("uses", "")), None
     )
     assert check_setup_py is not None
-    assert (check_setup_py.get("with") or {}).get("python-version") == "3.12"
+    check_setup_py_with = check_setup_py.get("with") or {}
+    assert check_setup_py_with.get("python-version-file") == ".python-version"
+    assert "python-version" not in check_setup_py_with
     check_run_step = next(
         (s for s in check_steps if s.get("id") == "check-queue"), None
     )
@@ -466,7 +487,9 @@ def test_auto_merge_controller_isolates_readonly_check_queue_from_write_merge_jo
         (s for s in merge_steps if "actions/setup-python@" in s.get("uses", "")), None
     )
     assert setup_py is not None
-    assert (setup_py.get("with") or {}).get("python-version") == "3.12"
+    setup_py_with = setup_py.get("with") or {}
+    assert setup_py_with.get("python-version-file") == ".python-version"
+    assert "python-version" not in setup_py_with
 
     run_step = next(
         (s for s in merge_steps if s.get("name") == "Run Auto-Merge Controller"), None

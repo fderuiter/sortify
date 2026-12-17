@@ -622,7 +622,9 @@ def test_release_workflow_smoke_test_before_archiving():
 def test_release_workflow_builds_with_cpu_flag():
     """Verify release.yml syncs frozen ml+build dependencies and runs scripts/build.py --cpu."""
     workflow = _load_release_workflow()
-    build_steps = workflow["jobs"]["build-binaries"]["steps"]
+    build_job = workflow["jobs"]["build-binaries"]
+    assert (build_job.get("env") or {}).get("UV_NO_SYNC") == "1"
+    build_steps = build_job["steps"]
 
     setup_steps = [
         s for s in build_steps if s.get("uses") == "./.github/actions/setup-python-uv"
@@ -1250,7 +1252,9 @@ def test_release_workflow_validate_release_job_contract():
 
     setup_py_steps = _steps_using(steps, "actions/setup-python@")
     assert len(setup_py_steps) == 1
-    assert (setup_py_steps[0].get("with") or {}).get("python-version") == "3.12"
+    setup_py_with = setup_py_steps[0].get("with") or {}
+    assert setup_py_with.get("python-version-file") == ".python-version"
+    assert "python-version" not in setup_py_with
 
     version_step = next(
         (s for s in steps if "pyproject.toml" in s.get("run", "")),
