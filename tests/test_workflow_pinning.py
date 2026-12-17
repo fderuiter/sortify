@@ -102,16 +102,17 @@ def test_setup_python_uv_composite_action_centralizes_setup_uv():
         == "${{ inputs.cache-dependency-glob }}"
     )
 
-    setup_py = next(
-        (s for s in steps if "actions/setup-python@" in s.get("uses", "")), None
+    assert not any("actions/setup-python@" in s.get("uses", "") for s in steps), (
+        "setup-python-uv must provision Python via uv rather than actions/setup-python "
+        "(actions/python-versions lacks macOS/Windows binaries for Python 3.12.11+)"
     )
-    assert setup_py is not None, "Composite action missing actions/setup-python step"
-    assert FULL_SHA.match(setup_py["uses"])
-    setup_py_with = setup_py.get("with") or {}
-    assert setup_py_with.get("python-version-file") == ".python-version"
-    assert "python-version" not in setup_py_with
-    assert steps.index(setup_py) < steps.index(setup_uv), (
-        "actions/setup-python must run before astral-sh/setup-uv so setup-uv detects the pinned Python version"
+    setup_py = next((s for s in steps if s.get("name") == "Set up Python"), None)
+    assert setup_py is not None, "Composite action missing Set up Python step"
+    setup_py_run = setup_py.get("run") or ""
+    assert "uv python install --managed-python" in setup_py_run
+    assert "GITHUB_PATH" in setup_py_run
+    assert steps.index(setup_uv) < steps.index(setup_py), (
+        "astral-sh/setup-uv must run before Set up Python so uv installs the pinned .python-version"
     )
 
     caller_count = 0
