@@ -1223,7 +1223,7 @@ def test_auto_merge_controller_workflow_uses_job_level_concurrency_and_permissio
     workflow_run_cfg = triggers.get("workflow_run") or {}
     assert workflow_run_cfg.get("workflows") == ["CI Pipeline"]
     assert workflow_run_cfg.get("types") == ["completed"]
-    assert triggers.get("schedule") == [{"cron": "0 */4 * * *"}]
+    assert triggers.get("schedule") == [{"cron": "0 */6 * * *"}]
 
     check_job = workflow["jobs"]["check-queue"]
     assert check_job["concurrency"] == {
@@ -1232,8 +1232,9 @@ def test_auto_merge_controller_workflow_uses_job_level_concurrency_and_permissio
     }
     check_if = str(check_job.get("if") or "")
     assert "github.event.workflow_run.conclusion == 'success'" in check_if
-    assert "github.event.workflow_run.event == 'push'" in check_if
-    assert "github.event.workflow_run.head_branch == 'main'" in check_if
+    assert "github.event.workflow_run.event == 'pull_request'" in check_if
+    assert "github.event.workflow_run.event == 'merge_group'" in check_if
+    assert "github.event.workflow_run.event == 'push'" not in check_if
     assert check_job["timeout-minutes"] == 5
     assert check_job["permissions"] == {
         "contents": "read",

@@ -1033,7 +1033,15 @@ def test_classify_pr_workflow_verifies_maintainer_and_fetches_manifests_via_api(
         / "pr-automation.yml"
     )
     workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
-    steps = workflow["jobs"]["classify"]["steps"]
+    classify_job = workflow["jobs"]["classify"]
+    classify_if = str(classify_job.get("if") or "")
+    assert "github.event.action != 'labeled'" in classify_if
+    assert "github.event.action != 'unlabeled'" in classify_if
+    assert (
+        'contains(fromJSON(\'["automerge","disable-automerge","security","dependencies"]\'), github.event.label.name)'
+        in classify_if
+    )
+    steps = classify_job["steps"]
 
     checkout_step = next(s for s in steps if "actions/checkout@" in s.get("uses", ""))
     assert checkout_step["with"]["ref"] == "refs/heads/main"
