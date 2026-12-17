@@ -253,6 +253,7 @@ def test_plan_preview_displays_quarantine_folder_and_subsequent_scans_skip_it(
     )
 
     settings = Settings()
+    settings.AI_CONSENT_GRANTED = True
     settings.AUTO_QUARANTINE_RATINGS = ["CRITICAL", "HIGH"]
     settings.KEYWORD_RULES = {"invoice": "Invoices", "readme": "Documentation"}
 
@@ -416,6 +417,7 @@ def test_release_records_content_hash_exemption_for_mover_and_reevaluates_on_edi
     )
 
     settings = Settings()
+    settings.AI_CONSENT_GRANTED = True
     settings.AUTO_QUARANTINE_RATINGS = ["CRITICAL", "HIGH"]
     settings.KEYWORD_RULES = {"invoice": "Invoices"}
 

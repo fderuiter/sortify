@@ -172,6 +172,7 @@ class SortPipelineMixin:
         return getattr(self, "_active_operation_kind", None) in (
             "scan",
             "scan_subfolders",
+            "preflight",
             "execute",
         )
 
@@ -201,6 +202,9 @@ class SortPipelineMixin:
         if state == PipelineLifecycleState.EXECUTING or op_kind == "execute":
             status_msg = "Cancelling file moves..."
             announce_msg = "Cancelling file move execution..."
+        elif op_kind == "preflight":
+            status_msg = "Cancelling pre-flight checks..."
+            announce_msg = "Cancelling pre-flight checks..."
         else:
             status_msg = "Cancelling scan..."
             announce_msg = "Cancelling directory scan..."
@@ -250,6 +254,15 @@ class SortPipelineMixin:
             self.action_scan_subfolders(from_character=False)
         elif op_kind == "scan":
             self.action_scan_directory()
+        elif op_kind == "preflight":
+            if self._announce_if_busy("execute the plan"):
+                return
+            if not self.plan or not self.app_session:
+                self.announce("No plan available to execute. Run [Ctrl+S] Scan first.")
+                return
+            SortPipelineMixin._continue_execute_sort(
+                self, visible_only=bool(retry_kwargs.get("visible_only", False))
+            )
         elif op_kind == "execute":
             if self._announce_if_busy("execute the plan"):
                 return
@@ -273,6 +286,7 @@ class SortPipelineMixin:
         op_titles = {
             "scan": "Scan Failed",
             "scan_subfolders": "Subfolder Scan Failed",
+            "preflight": "Pre-flight Checks Failed",
             "execute": "Execution Failed",
         }
         caption = op_titles.get(operation_kind, "Operation Failed")
@@ -327,6 +341,7 @@ class SortPipelineMixin:
         op_labels = {
             "scan": "Scan",
             "scan_subfolders": "Subfolder scan",
+            "preflight": "Pre-flight checks",
             "execute": "Execution",
         }
         label = op_labels.get(operation_kind, "Operation")
@@ -342,6 +357,8 @@ class SortPipelineMixin:
 
     def _running_pipeline_worker(self: TUIHostProtocol) -> str | None:
         """Return the name of a running scan or execute worker, if any."""
+        if getattr(self, "_active_operation_kind", None) == "preflight":
+            return "run_preflight_worker"
         pipeline = getattr(self, "pipeline", None)
         if pipeline is not None and hasattr(pipeline, "state"):
             from app.core.pipeline import PipelineLifecycleState
@@ -399,6 +416,14 @@ class SortPipelineMixin:
                 msg = f"Files are currently being rolled back. Wait for it to finish before you {action}."
                 self.announce(msg, priority="assertive")
                 return True
+
+        if getattr(self, "_active_operation_kind", None) == "preflight":
+            msg = (
+                f"Pre-flight checks are still running. Press Escape or click Cancel to stop, "
+                f"or wait for them to finish before you {action}."
+            )
+            self.announce(msg, priority="assertive")
+            return True
 
         if getattr(self, "_daemon_is_moving", False):
             msg = f"Watchdog daemon is currently moving files. Wait for it to finish or pause monitoring before you {action}."
@@ -778,44 +803,7 @@ class SortPipelineMixin:
         self: TUIHostProtocol, *, visible_only: bool = False
     ) -> None:
         """Continue plan execution after optional filtered-plan confirmation."""
-        from app.core.path_utils import collect_empty_plan_folders
-        from app.core.plan_format import count_plan_actions, normalize_duplicate_mode
-        from app.core.verifier import VerificationEngine
-
-        exec_plan = self._get_executable_plan(visible_only=visible_only)
-        base_dir: str = (
-            (self.app_session.base_dir if self.app_session else None)
-            or self.base_dir
-            or "."
-        )
-        if visible_only:
-            conflict_policy = str(
-                getattr(self.settings, "CONFLICT_POLICY", "rename")
-            ).lower()
-            normalized_subset = self._normalize_plan_for_verification(
-                exec_plan, base_dir
-            )
-            subset_v_res = VerificationEngine.verify_plan_integrity(
-                base_dir, normalized_subset, conflict_policy=conflict_policy
-            )
-            subset_collisions = subset_v_res.get("collisions") or []
-            subset_structural = any(
-                c.get("type") in ("parent_directory_collision", "target_is_directory")
-                for c in subset_collisions
-            )
-            subset_blocking = bool(
-                subset_v_res.get("circular_renames")
-                or subset_v_res.get("invalid_renames")
-                or subset_v_res.get("long_paths")
-                or subset_v_res.get("escaping_paths")
-                or subset_structural
-            )
-            if subset_blocking:
-                self.announce(
-                    "Cannot execute visible plan: Critical validation errors exist in visible files (see Alert Banner)."
-                )
-                return
-        elif getattr(self, "has_critical_errors", False):
+        if not visible_only and getattr(self, "has_critical_errors", False):
             v_res = getattr(self, "verification_result", None) or {}
             collisions_list = v_res.get("collisions") or []
             has_structural_collision = any(
@@ -837,23 +825,75 @@ class SortPipelineMixin:
                 return
 
         self._pending_flush_trash = False
+        self.run_preflight_worker(visible_only=visible_only, stage="initial")
 
-        detect_original_by = str(
-            getattr(self.settings, "DETECT_ORIGINAL_BY", "first_seen") or "first_seen"
-        )
-        dup_mode = normalize_duplicate_mode(
-            getattr(self.settings, "DUPLICATE_ACTION", "off")
-        )
+    @work(exclusive=True, thread=True, group="preflight")
+    def run_preflight_worker(
+        self: TUIHostProtocol,
+        *,
+        visible_only: bool = False,
+        stage: str = "initial",
+        precomputed_raw_hashes: dict[str, str] | None = None,
+    ) -> None:
+        """Run pre-flight integrity, duplicate, and collision checks off the UI thread."""
+        from app.core.path_utils import collect_empty_plan_folders
+        from app.core.plan_format import count_plan_actions, normalize_duplicate_mode
+        from app.core.verifier import VerificationEngine
 
-        def _continue_with_collision_check() -> None:
-            refreshed_exec = self._get_executable_plan(visible_only=visible_only)
-            if not self._has_file_nodes(
-                refreshed_exec
-            ) and not collect_empty_plan_folders(refreshed_exec):
-                self.announce("No remaining checked files to execute after review.")
+        epoch = int(getattr(self, "_preflight_epoch", 0)) + 1
+        setattr(self, "_preflight_epoch", epoch)
+        self._active_operation_kind = "preflight"
+        cancel_event = self._reset_cancel_event()
+        retry_kwargs: dict[str, Any] = {"visible_only": visible_only}
+        raw_hash_cache: dict[str, str] = (
+            precomputed_raw_hashes if precomputed_raw_hashes is not None else {}
+        )
+        progress_cleaned = False
+
+        def _cleanup_preflight_ui() -> None:
+            nonlocal progress_cleaned
+            if progress_cleaned:
                 return
-            normalized_refreshed = self._normalize_plan_for_verification(
-                refreshed_exec, base_dir
+            progress_cleaned = True
+            if getattr(self, "_active_operation_kind", None) == "preflight":
+                self._active_operation_kind = None
+            self.call_from_thread(self.reset_progress_bar)
+
+        def _is_stale_or_cancelled() -> bool:
+            return (
+                cancel_event.is_set()
+                or int(getattr(self, "_preflight_epoch", 0)) != epoch
+            )
+
+        def _report_preflight_progress(
+            progress: float, label: str, *, unit_count: int | None = None
+        ) -> None:
+            if _is_stale_or_cancelled():
+                return
+            self.call_from_thread(
+                self._handle_progress_update,
+                progress,
+                label,
+                unit_count=unit_count,
+                unit_type="files" if unit_count is not None else None,
+            )
+
+        def _finish_cancelled() -> None:
+            _cleanup_preflight_ui()
+            if int(getattr(self, "_preflight_epoch", 0)) != epoch:
+                return
+            cancel_msg = "Pre-flight checks cancelled. No files were moved."
+            self.call_from_thread(self.update_status, cancel_msg)
+            self.call_from_thread(self.announce, cancel_msg, priority="assertive")
+
+        self.call_from_thread(self._clear_runtime_error_banner, restore_validation=True)
+        self.call_from_thread(self._show_progress_row, cancellable=True)
+
+        try:
+            base_dir: str = (
+                (self.app_session.base_dir if self.app_session else None)
+                or self.base_dir
+                or "."
             )
             raw_conflict_policy = (
                 str(getattr(self.settings, "CONFLICT_POLICY", "rename") or "rename")
@@ -865,127 +905,269 @@ class SortPipelineMixin:
                 if raw_conflict_policy in ("skip", "rename", "overwrite")
                 else "rename"
             )
+            detect_original_by = str(
+                getattr(self.settings, "DETECT_ORIGINAL_BY", "first_seen")
+                or "first_seen"
+            )
+            dup_mode = normalize_duplicate_mode(
+                getattr(self.settings, "DUPLICATE_ACTION", "off")
+            )
+
+            if stage == "initial":
+                exec_plan = self.call_from_thread(
+                    self._get_executable_plan, visible_only=visible_only
+                )
+                if _is_stale_or_cancelled():
+                    _finish_cancelled()
+                    return
+
+                if visible_only:
+                    _report_preflight_progress(
+                        0.1, "Verifying visible plan integrity..."
+                    )
+                    normalized_subset = self._normalize_plan_for_verification(
+                        exec_plan, base_dir
+                    )
+                    subset_v_res = VerificationEngine.verify_plan_integrity(
+                        base_dir, normalized_subset, conflict_policy=conflict_policy
+                    )
+                    if _is_stale_or_cancelled():
+                        _finish_cancelled()
+                        return
+                    subset_collisions = subset_v_res.get("collisions") or []
+                    subset_structural = any(
+                        c.get("type")
+                        in ("parent_directory_collision", "target_is_directory")
+                        for c in subset_collisions
+                    )
+                    subset_blocking = bool(
+                        subset_v_res.get("circular_renames")
+                        or subset_v_res.get("invalid_renames")
+                        or subset_v_res.get("long_paths")
+                        or subset_v_res.get("escaping_paths")
+                        or subset_structural
+                    )
+                    if subset_blocking:
+                        _cleanup_preflight_ui()
+                        self.call_from_thread(
+                            self.announce,
+                            "Cannot execute visible plan: Critical validation errors exist in visible files (see Alert Banner).",
+                        )
+                        return
+
+                if dup_mode == "review":
+                    _report_preflight_progress(0.25, "Checking for duplicate files...")
+                    normalized_exec_plan = self._normalize_plan_for_verification(
+                        exec_plan, base_dir
+                    )
+
+                    def _on_dup_progress(done: int, total: int) -> None:
+                        frac = 0.25 + (0.4 * (done / total)) if total > 0 else 0.5
+                        _report_preflight_progress(
+                            frac,
+                            f"Checking for duplicate files ({done}/{total})...",
+                            unit_count=done,
+                        )
+
+                    duplicate_groups = VerificationEngine.get_duplicate_groups(
+                        base_dir,
+                        normalized_exec_plan,
+                        detect_original_by=detect_original_by,
+                        cancel_check=_is_stale_or_cancelled,
+                        progress_callback=_on_dup_progress,
+                        precomputed_raw_hashes=raw_hash_cache,
+                    )
+                    if _is_stale_or_cancelled():
+                        _finish_cancelled()
+                        return
+                    if duplicate_groups:
+
+                        def _open_duplicate_review() -> None:
+                            if int(getattr(self, "_preflight_epoch", 0)) != epoch:
+                                return
+
+                            def handle_duplicate_modal_result(
+                                selections: dict[str, Any] | None,
+                            ) -> None:
+                                if selections is None:
+                                    self.announce(
+                                        "Move execution cancelled during duplicate review."
+                                    )
+                                    return
+
+                                action_map, primary_overrides = (
+                                    VerificationEngine.extract_selection_payload(
+                                        selections
+                                    )
+                                )
+                                if any(val == "trash" for val in action_map.values()):
+                                    self._pending_flush_trash = True
+
+                                VerificationEngine.apply_deduplication_selections(
+                                    base_dir,
+                                    self.plan,
+                                    action_map,
+                                    groups=duplicate_groups,
+                                    detect_original_by=detect_original_by,
+                                    primary_overrides=primary_overrides or None,
+                                )
+                                self.run_preflight_worker(
+                                    visible_only=visible_only,
+                                    stage="collisions",
+                                    precomputed_raw_hashes=raw_hash_cache,
+                                )
+
+                            from app.ui.modals.edit import DuplicateReviewModal
+
+                            self.push_screen(
+                                DuplicateReviewModal(duplicate_groups=duplicate_groups),
+                                handle_duplicate_modal_result,
+                            )
+
+                        _cleanup_preflight_ui()
+                        self.call_from_thread(_open_duplicate_review)
+                        return
+
+                elif dup_mode in ("skip", "stage", "trash"):
+                    _report_preflight_progress(0.25, "Checking for duplicate files...")
+                    normalized_exec_plan = self._normalize_plan_for_verification(
+                        exec_plan, base_dir
+                    )
+
+                    def _on_auto_dup_progress(done: int, total: int) -> None:
+                        frac = 0.25 + (0.4 * (done / total)) if total > 0 else 0.5
+                        _report_preflight_progress(
+                            frac,
+                            f"Checking for duplicate files ({done}/{total})...",
+                            unit_count=done,
+                        )
+
+                    unresolved_groups = VerificationEngine.get_duplicate_groups(
+                        base_dir,
+                        normalized_exec_plan,
+                        detect_original_by=detect_original_by,
+                        cancel_check=_is_stale_or_cancelled,
+                        progress_callback=_on_auto_dup_progress,
+                        precomputed_raw_hashes=raw_hash_cache,
+                    )
+                    if _is_stale_or_cancelled():
+                        _finish_cancelled()
+                        return
+                    if unresolved_groups:
+                        auto_choice = "keep" if dup_mode == "skip" else dup_mode
+                        auto_selections = {
+                            g["group_id"]: auto_choice for g in unresolved_groups
+                        }
+                        self.call_from_thread(
+                            VerificationEngine.apply_deduplication_selections,
+                            base_dir,
+                            self.plan,
+                            auto_selections,
+                            groups=unresolved_groups,
+                            detect_original_by=detect_original_by,
+                        )
+                    if dup_mode == "trash":
+                        updated_exec = self.call_from_thread(
+                            self._get_executable_plan, visible_only=visible_only
+                        )
+                        if count_plan_actions(updated_exec)["trashed"] > 0:
+                            self._pending_flush_trash = True
+
+            # Stage: collision checks (also runs directly after initial duplicate pass)
+            refreshed_exec = self.call_from_thread(
+                self._get_executable_plan, visible_only=visible_only
+            )
+            if _is_stale_or_cancelled():
+                _finish_cancelled()
+                return
+            if not self._has_file_nodes(
+                refreshed_exec
+            ) and not collect_empty_plan_folders(refreshed_exec):
+                _cleanup_preflight_ui()
+                self.call_from_thread(
+                    self.announce,
+                    "No remaining checked files to execute after review.",
+                )
+                return
+
+            _report_preflight_progress(0.7, "Checking for destination collisions...")
+            normalized_refreshed = self._normalize_plan_for_verification(
+                refreshed_exec, base_dir
+            )
+
+            def _on_col_progress(done: int, total: int) -> None:
+                frac = 0.7 + (0.25 * (done / total)) if total > 0 else 0.85
+                _report_preflight_progress(
+                    frac,
+                    f"Checking for destination collisions ({done}/{total})...",
+                    unit_count=done,
+                )
+
             collision_groups = VerificationEngine.get_collision_groups(
                 base_dir,
                 normalized_refreshed,
                 conflict_policy=conflict_policy,
+                cancel_check=_is_stale_or_cancelled,
+                progress_callback=_on_col_progress,
+                precomputed_raw_hashes=raw_hash_cache,
             )
-            if collision_groups:
+            if _is_stale_or_cancelled():
+                _finish_cancelled()
+                return
 
-                def handle_collision_modal_result(
-                    col_selections: dict[str, Any] | None,
-                ) -> None:
-                    if col_selections is None:
-                        self.announce(
-                            "Move execution cancelled during collision resolution."
+            def _finalize_preflight() -> None:
+                if int(getattr(self, "_preflight_epoch", 0)) != epoch:
+                    return
+                if collision_groups:
+
+                    def handle_collision_modal_result(
+                        col_selections: dict[str, Any] | None,
+                    ) -> None:
+                        if col_selections is None:
+                            self.announce(
+                                "Move execution cancelled during collision resolution."
+                            )
+                            return
+
+                        VerificationEngine.apply_collision_selections(
+                            base_dir,
+                            self.plan,
+                            col_selections,
+                            groups=collision_groups,
                         )
-                        return
+                        final_plan = self._get_executable_plan(
+                            visible_only=visible_only
+                        )
+                        self.announce(
+                            "Executing file moves according to plan with collision resolution applied..."
+                        )
+                        self.run_execute_worker(
+                            exec_plan_override=final_plan if visible_only else None,
+                            clear_manual_edits=not visible_only,
+                        )
 
-                    VerificationEngine.apply_collision_selections(
-                        base_dir,
-                        self.plan,
-                        col_selections,
-                        groups=collision_groups,
+                    from app.ui.modals.edit import InteractiveCollisionResolverModal
+
+                    self.push_screen(
+                        InteractiveCollisionResolverModal(
+                            collision_groups=collision_groups,
+                            conflict_policy=conflict_policy,
+                        ),
+                        handle_collision_modal_result,
                     )
-                    final_plan = self._get_executable_plan(visible_only=visible_only)
-                    self.announce(
-                        "Executing file moves according to plan with collision resolution applied..."
-                    )
+                else:
+                    self.announce("Executing file moves according to plan...")
                     self.run_execute_worker(
-                        exec_plan_override=final_plan if visible_only else None,
+                        exec_plan_override=refreshed_exec if visible_only else None,
                         clear_manual_edits=not visible_only,
                     )
 
-                from app.ui.modals.edit import InteractiveCollisionResolverModal
-
-                self.push_screen(
-                    InteractiveCollisionResolverModal(
-                        collision_groups=collision_groups,
-                        conflict_policy=conflict_policy,
-                    ),
-                    handle_collision_modal_result,
-                )
-            else:
-                self.announce("Executing file moves according to plan...")
-                self.run_execute_worker(
-                    exec_plan_override=refreshed_exec if visible_only else None,
-                    clear_manual_edits=not visible_only,
-                )
-
-        if dup_mode == "review":
-            normalized_exec_plan = self._normalize_plan_for_verification(
-                exec_plan, base_dir
-            )
-            duplicate_groups = VerificationEngine.get_duplicate_groups(
-                base_dir,
-                normalized_exec_plan,
-                detect_original_by=detect_original_by,
-            )
-            if duplicate_groups:
-
-                def handle_duplicate_modal_result(
-                    selections: dict[str, Any] | None,
-                ) -> None:
-                    if selections is None:
-                        self.announce(
-                            "Move execution cancelled during duplicate review."
-                        )
-                        return
-
-                    action_map, primary_overrides = (
-                        VerificationEngine.extract_selection_payload(selections)
-                    )
-                    if any(val == "trash" for val in action_map.values()):
-                        self._pending_flush_trash = True
-
-                    VerificationEngine.apply_deduplication_selections(
-                        base_dir,
-                        self.plan,
-                        action_map,
-                        groups=duplicate_groups,
-                        detect_original_by=detect_original_by,
-                        primary_overrides=primary_overrides or None,
-                    )
-                    _continue_with_collision_check()
-
-                from app.ui.modals.edit import DuplicateReviewModal
-
-                self.push_screen(
-                    DuplicateReviewModal(duplicate_groups=duplicate_groups),
-                    handle_duplicate_modal_result,
-                )
-                return
-        elif dup_mode in ("skip", "stage", "trash"):
-            normalized_exec_plan = self._normalize_plan_for_verification(
-                exec_plan, base_dir
-            )
-            unresolved_groups = VerificationEngine.get_duplicate_groups(
-                base_dir,
-                normalized_exec_plan,
-                detect_original_by=detect_original_by,
-            )
-            if unresolved_groups:
-                auto_choice = "keep" if dup_mode == "skip" else dup_mode
-                auto_selections = {
-                    g["group_id"]: auto_choice for g in unresolved_groups
-                }
-                VerificationEngine.apply_deduplication_selections(
-                    base_dir,
-                    self.plan,
-                    auto_selections,
-                    groups=unresolved_groups,
-                    detect_original_by=detect_original_by,
-                )
-            if (
-                dup_mode == "trash"
-                and count_plan_actions(
-                    self._get_executable_plan(visible_only=visible_only)
-                )["trashed"]
-                > 0
-            ):
-                self._pending_flush_trash = True
-
-        _continue_with_collision_check()
+            _cleanup_preflight_ui()
+            self.call_from_thread(_finalize_preflight)
+        except Exception as e:
+            self._handle_worker_failure("preflight", e, retry_kwargs=retry_kwargs)
+        finally:
+            _cleanup_preflight_ui()
 
     def _normalize_plan_for_verification(
         self: TUIHostProtocol, plan_dict: dict[str, Any], base_dir: str

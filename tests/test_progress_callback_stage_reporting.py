@@ -58,8 +58,13 @@ def test_extract_text_from_image_emits_stages(tmp_path):
         mock_reader.readtext.return_value = [([], "Sample Text", 0.9)]
         mock_get_ocr.return_value = mock_reader
 
+        from types import SimpleNamespace
+
         result = extract_text_from_image(
-            img, file_path=img_path, progress_callback=progress_cb
+            img,
+            settings=SimpleNamespace(AI_CONSENT_GRANTED=True),
+            file_path=img_path,
+            progress_callback=progress_cb,
         )
         assert result == "Sample Text"
 
@@ -77,6 +82,7 @@ def test_extract_text_from_image_florence2_stages(tmp_path):
         progress_calls.append((pct, stage))
 
     mock_settings = MagicMock()
+    mock_settings.AI_CONSENT_GRANTED = True
     mock_settings.VISION_ENGINE = "florence-2"
 
     mock_proc = MagicMock()
@@ -115,7 +121,13 @@ def test_image_extractor_passes_progress_callback(tmp_path):
     ) as mock_extract_img:
         mock_extract_img.return_value = "Image Text"
 
-        res = extractor.extract(img_path, progress_callback=progress_cb)
+        from types import SimpleNamespace
+
+        res = extractor.extract(
+            img_path,
+            settings=SimpleNamespace(AI_CONSENT_GRANTED=True),
+            progress_callback=progress_cb,
+        )
         assert res == "Image Text"
 
         mock_extract_img.assert_called_once()
@@ -167,7 +179,13 @@ def test_pdf_extractor_ocr_fallback_stages(tmp_path):
             with patch("PIL.Image.open") as mock_pil_open:
                 mock_pil_open.return_value = Image.new("RGB", (100, 100))
 
-                res = pdf_extractor.extract(pdf_path, progress_callback=progress_cb)
+                from types import SimpleNamespace
+
+                res = pdf_extractor.extract(
+                    pdf_path,
+                    settings=SimpleNamespace(AI_CONSENT_GRANTED=True),
+                    progress_callback=progress_cb,
+                )
                 assert res == "Extracted Fallback OCR Text"
 
                 mock_extract_img.assert_called()
