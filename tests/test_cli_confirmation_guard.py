@@ -1046,3 +1046,94 @@ def test_quarantine_dismiss_dry_run_validates_missing_mixed_and_released(
     finally:
         worker.stop(stop_embeddings=False)
         clear_connection_cache(only_current_and_inactive=False)
+
+
+def test_model_remove_dry_run_and_unconfirmed_do_not_scrub_vectors(
+    tmp_path, monkeypatch, capsys
+):
+    """model remove --dry-run and unconfirmed runs must not call Database.scrub_all_vectors."""
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    settings = AppSettings()
+    parser = build_parser()
+    model_dir = str(tmp_path / "model_bundle")
+
+    fake_bundle = {
+        "model_dir": model_dir,
+        "size_bytes": 4096,
+        "disk_bundle_status": "ready",
+        "files": {"model.onnx": 4096},
+    }
+    scrub_mock = mock.MagicMock()
+
+    with (
+        mock.patch(
+            "app.cli.model_cli._resolve_downloader_attr",
+            side_effect=lambda name: (
+                (lambda **_kw: fake_bundle)
+                if name == "inspect_local_model_bundle"
+                else mock.MagicMock(
+                    return_value={
+                        "removed": True,
+                        "model_dir": model_dir,
+                        "freed_bytes": 4096,
+                    }
+                )
+            ),
+        ),
+        mock.patch("app.core.db.Database.scrub_all_vectors", scrub_mock),
+    ):
+        # 1. Dry-run exits 0 and must not scrub vectors
+        args_dry = parser.parse_args(
+            ["model", "remove", "--model-dir", model_dir, "--dry-run", "--json"]
+        )
+        with pytest.raises(SystemExit) as exc_dry:
+            handle_model_command(args_dry, settings)
+        assert exc_dry.value.code == 0
+        dry_data = json.loads(capsys.readouterr().out)
+        assert dry_data["status"] == "success"
+        assert dry_data["dry_run"] is True
+        assert dry_data["freed_bytes"] == 0
+        assert dry_data["estimated_freed_bytes"] == 4096
+        scrub_mock.assert_not_called()
+
+        # 2. Unconfirmed non-interactive exits 2 and must not scrub vectors
+        args_unconfirmed = parser.parse_args(
+            ["model", "remove", "--model-dir", model_dir, "--json"]
+        )
+        with pytest.raises(SystemExit) as exc_unconfirmed:
+            handle_model_command(args_unconfirmed, settings)
+        assert exc_unconfirmed.value.code == 2
+        unconfirmed_data = json.loads(capsys.readouterr().out)
+        assert unconfirmed_data["error_code"] == CONFIRMATION_REQUIRED_CODE
+        scrub_mock.assert_not_called()
+
+
+def test_sort_tui_bypasses_headless_confirmation_guard(tmp_path, monkeypatch):
+    """sort --tui launches the TUI before headless sort confirmation is evaluated."""
+    from app.main import handle_sort_command
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    (tmp_path / "doc.txt").write_text("hello", encoding="utf-8")
+
+    parser = build_parser()
+    args = parser.parse_args(["sort", str(tmp_path), "--tui"])
+    settings = AppSettings()
+
+    launched: list[str | None] = []
+
+    def fake_launch_tui(_args, _settings, initial_dir=None):
+        launched.append(initial_dir)
+        raise SystemExit(0)
+
+    monkeypatch.setattr("app.main._maybe_launch_tui", fake_launch_tui)
+    monkeypatch.setattr(
+        "app.cli.confirmation.require_confirmation",
+        lambda *_a, **_kw: (_ for _ in ()).throw(
+            AssertionError("require_confirmation must not run for sort --tui")
+        ),
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        handle_sort_command(args, settings)
+    assert exc.value.code == 0
+    assert launched == [str(tmp_path.resolve())]

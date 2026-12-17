@@ -452,3 +452,145 @@ def test_cli_no_args_fallback(base_dir):
     assert "usage:" in res.stdout.lower()
     assert "Positional arguments passed by Git: %O %A %B [%P]" in res.stdout
     assert not res.stderr.strip()
+
+
+def test_cli_three_way_merge_honors_deletions_and_in_place_updates(tmp_path):
+    """3-way CLI merge honors deletions without resurrection and updates modified args in place."""
+    base_data = {
+        "_metadata": {"checksum": "base"},
+        "cli": [
+            {
+                "args": ["--dry-run"],
+                "caller": "parser_sort",
+                "keywords": {"action": "store_true"},
+                "method": "add_argument",
+            },
+            {
+                "args": ["paths"],
+                "caller": "parser_drop",
+                "keywords": {"nargs": "+"},
+                "method": "add_argument",
+            },
+        ],
+    }
+
+    # Branch A removes parser_sort --dry-run (moved into shared helper)
+    ours_data = {
+        "_metadata": {"checksum": "ours"},
+        "cli": [
+            {
+                "args": ["paths"],
+                "caller": "parser_drop",
+                "keywords": {"nargs": "+"},
+                "method": "add_argument",
+            },
+        ],
+    }
+
+    # Branch B updates parser_drop paths nargs to '*' and adds a new flag
+    theirs_data = {
+        "_metadata": {"checksum": "theirs"},
+        "cli": [
+            {
+                "args": ["--dry-run"],
+                "caller": "parser_sort",
+                "keywords": {"action": "store_true"},
+                "method": "add_argument",
+            },
+            {
+                "args": ["paths"],
+                "caller": "parser_drop",
+                "keywords": {"default": [], "nargs": "*"},
+                "method": "add_argument",
+            },
+            {
+                "args": ["--tui"],
+                "caller": "parent",
+                "keywords": {"action": "store_true"},
+                "method": "add_argument",
+            },
+        ],
+    }
+
+    f_o = tmp_path / "O.json"
+    f_a = tmp_path / "A.json"
+    f_b = tmp_path / "B.json"
+    f_o.write_text(json.dumps(base_data, indent=2), encoding="utf-8")
+    f_a.write_text(json.dumps(ours_data, indent=2), encoding="utf-8")
+    f_b.write_text(json.dumps(theirs_data, indent=2), encoding="utf-8")
+
+    rc = run_json_merge_driver(str(f_o), str(f_a), str(f_b), "cli/main.json")
+    assert rc == 0
+
+    merged = json.loads(f_a.read_text(encoding="utf-8"))
+    meta, payload = extract_metadata_and_payload(merged)
+    assert payload["cli"] == [
+        {
+            "args": ["paths"],
+            "caller": "parser_drop",
+            "keywords": {"default": [], "nargs": "*"},
+            "method": "add_argument",
+        },
+        {
+            "args": ["--tui"],
+            "caller": "parent",
+            "keywords": {"action": "store_true"},
+            "method": "add_argument",
+        },
+    ]
+    assert meta["checksum"] == compute_payload_checksum(payload)
+
+
+def test_cli_three_way_merge_fails_closed_on_modify_modify_and_modify_delete(tmp_path):
+    """3-way CLI merge emits conflict markers when both branches mutate or delete+modify the same arg."""
+    base_data = {
+        "_metadata": {"checksum": "base"},
+        "cli": [
+            {
+                "args": ["paths"],
+                "caller": "parser_drop",
+                "keywords": {"nargs": "+"},
+                "method": "add_argument",
+            }
+        ],
+    }
+
+    # 1. Modify/modify conflict
+    ours_mod = {
+        "_metadata": {"checksum": "ours"},
+        "cli": [
+            {
+                "args": ["paths"],
+                "caller": "parser_drop",
+                "keywords": {"nargs": "?"},
+                "method": "add_argument",
+            }
+        ],
+    }
+    theirs_mod = {
+        "_metadata": {"checksum": "theirs"},
+        "cli": [
+            {
+                "args": ["paths"],
+                "caller": "parser_drop",
+                "keywords": {"nargs": "*"},
+                "method": "add_argument",
+            }
+        ],
+    }
+
+    f_o = tmp_path / "O.json"
+    f_a = tmp_path / "A.json"
+    f_b = tmp_path / "B.json"
+    f_o.write_text(json.dumps(base_data, indent=2), encoding="utf-8")
+    f_a.write_text(json.dumps(ours_mod, indent=2), encoding="utf-8")
+    f_b.write_text(json.dumps(theirs_mod, indent=2), encoding="utf-8")
+
+    assert run_json_merge_driver(str(f_o), str(f_a), str(f_b), "cli/main.json") == 1
+    assert "<<<<<<<" in f_a.read_text(encoding="utf-8")
+
+    # 2. Modify/delete conflict
+    ours_del = {"_metadata": {"checksum": "ours_del"}, "cli": []}
+    f_a.write_text(json.dumps(ours_del, indent=2), encoding="utf-8")
+    assert run_json_merge_driver(str(f_o), str(f_a), str(f_b), "cli/main.json") == 1
+    assert "<<<<<<<" in f_a.read_text(encoding="utf-8")
