@@ -686,6 +686,12 @@ class SemanticEmbeddingManager:
 
         registry = SharedModelRegistry.get_instance()
 
+        # Load/get ONNX session from registry first so fail-closed AI consent
+        # blocks before importing transformers or loading/caching tokenizer files.
+        session = registry.get_onnx_session(onnx_file)
+        if session is None:
+            raise PermissionError("AI consent is required before loading ONNX models.")
+
         # Cache tokenizer in the shared registry to avoid heavy disk loads per text
         tokenizer_key = f"tokenizer_{tokenizer_path}"
         tokenizer: Any = registry._models.get(tokenizer_key)
@@ -702,10 +708,6 @@ class SemanticEmbeddingManager:
                 )
             registry._models[tokenizer_key] = tokenizer
 
-        # Load/get ONNX session from registry (which applies thread limits)
-        session = registry.get_onnx_session(onnx_file)
-        if session is None:
-            raise PermissionError("AI consent is required before loading ONNX models.")
         return tokenizer, session
 
     @staticmethod

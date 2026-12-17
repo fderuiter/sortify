@@ -1910,3 +1910,68 @@ def test_generate_embeddings_batch_force_validation_raises_on_fatal_error(db, te
             manager.generate_embeddings_batch(["alpha", "beta"])
         assert manager.is_degraded is True
         assert manager.is_model_valid is False
+
+
+@pytest.mark.parametrize("consent_value", [False, None])
+def test_generate_embeddings_batch_enforces_fail_closed_ai_consent_before_tokenizer_load(
+    db, temp_dir, consent_value
+):
+    """Fail-closed AI consent blocks generate_embeddings_batch before loading or caching AutoTokenizer."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock, patch
+
+    from app.core.semantic_embeddings import ModelValidationError
+    from app.core.shared_registry import SharedModelRegistry
+
+    model_dir = temp_dir / f"consent_blocked_model_{consent_value}"
+    model_dir.mkdir()
+    onnx_file = model_dir / "model.onnx"
+    onnx_file.write_text("dummy onnx content")
+
+    registry = SharedModelRegistry.get_instance()
+    registry.unload_all_models()
+    registry.bind_settings(
+        SimpleNamespace(AI_CONSENT_GRANTED=consent_value, MODEL_THREADS=2)
+    )
+
+    mock_transformers = MagicMock()
+    tokenizer_key = f"tokenizer_{model_dir}"
+
+    try:
+        with (
+            patch.dict(sys.modules, {"transformers": mock_transformers}),
+            patch(
+                "app.core.semantic_embeddings.get_active_model_properties",
+                return_value=("consent_sig_hash", 4, "1.0.0"),
+            ),
+        ):
+            # 1. Default mode: degrades cleanly to deterministic fallback without loading tokenizer
+            manager = SemanticEmbeddingManager(
+                db,
+                model_path=str(model_dir),
+                bypass_validation=True,
+                force_validation=False,
+            )
+            vectors = manager.generate_embeddings_batch(["alpha", "beta"])
+            assert len(vectors) == 2
+            assert all(len(v) == 4 for v in vectors)
+            assert manager.is_degraded is True
+            assert manager.is_model_valid is False
+            mock_transformers.AutoTokenizer.from_pretrained.assert_not_called()
+            assert tokenizer_key not in registry._models
+
+            # 2. Strict force_validation mode: raises ModelValidationError chained from PermissionError
+            strict_manager = SemanticEmbeddingManager(
+                db,
+                model_path=str(model_dir),
+                bypass_validation=True,
+                force_validation=True,
+            )
+            with pytest.raises(ModelValidationError) as exc_info:
+                strict_manager.generate_embeddings_batch(["alpha", "beta"])
+            assert isinstance(exc_info.value.__cause__, PermissionError)
+            mock_transformers.AutoTokenizer.from_pretrained.assert_not_called()
+            assert tokenizer_key not in registry._models
+    finally:
+        registry.unload_all_models()
+        registry.clear_cached_settings()
