@@ -4078,7 +4078,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
         # Coherence routing & Offline Similarity matching layer
         cached_decrypted_db_rows = None
         resolved_embedding_path = self._resolve_embedding_model_path()
-        if resolved_embedding_path:
+        if resolved_embedding_path or getattr(self, "model_path", None):
             db = getattr(self, "db", None)
             base_dir = getattr(self, "base_dir", None)
             embedding_manager = None
@@ -4094,7 +4094,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                         error_message="Failed to initialize SemanticEmbeddingManager in child process",
                     )
                     use_semantic = embedding_manager is not None
-            elif db:
+            elif db and resolved_embedding_path:
                 embedding_manager = self._create_ready_embedding_manager(
                     db,
                     error_message="Failed to initialize SemanticEmbeddingManager for strategy",

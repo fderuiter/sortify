@@ -81,10 +81,10 @@ def test_session_dual_path_resolution_no_model(mock_app_session_env):
 def test_strategy_dual_path_resolution_local_priority(mock_app_session_env):
     base_temp, app_temp = mock_app_session_env
 
-    local_model = os.path.join(base_temp, "offline_bundle", "model")
+    local_model = os.path.join(base_temp, "offline_bundle", "generative_naming")
     os.makedirs(local_model)
 
-    user_model = os.path.join(app_temp, "model")
+    user_model = os.path.join(app_temp, "generative_naming")
     os.makedirs(user_model)
 
     with patch("app.config.get_app_dir", return_value=Path(app_temp)):
@@ -96,7 +96,7 @@ def test_strategy_dual_path_resolution_local_priority(mock_app_session_env):
 def test_strategy_dual_path_resolution_user_fallback(mock_app_session_env):
     base_temp, app_temp = mock_app_session_env
 
-    user_model = os.path.join(app_temp, "model")
+    user_model = os.path.join(app_temp, "generative_naming")
     os.makedirs(user_model)
 
     with patch("app.config.get_app_dir", return_value=Path(app_temp)):
