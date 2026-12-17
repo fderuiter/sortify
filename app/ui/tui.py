@@ -1558,9 +1558,11 @@ class AutoSorterTUI(
                         return
                     action = getattr(choice, "action", choice)
                     target_session = getattr(choice, "session", None)
+                    handled = bool(getattr(choice, "handled", False))
                     if isinstance(choice, dict):
                         action = choice.get("action")
                         target_session = choice.get("session")
+                        handled = bool(choice.get("handled", False))
 
                     if action == "clean_all":
                         sessions_to_clean = getattr(choice, "sessions", abandoned)
@@ -1603,7 +1605,7 @@ class AutoSorterTUI(
                                 self._run_batch_recovery_rollback_worker(runnable)
                     elif action == "resume" and target_session:
                         self._do_recovery_resume(target_session)
-                    elif action == "rollback" and target_session:
+                    elif action == "rollback" and target_session and not handled:
                         self._do_recovery_rollback(target_session)
                     elif action == "clean" and target_session:
                         self._do_recovery_clean(target_session)
@@ -3658,13 +3660,7 @@ class AutoSorterTUI(
                 )
 
             if has_mutations:
-                self._clear_manual_plan_edits()
-                if not getattr(self, "source_dirs", None) and self.base_dir:
-                    self.source_dirs = [self.base_dir]
-                if getattr(self, "source_dirs", None) and any(
-                    os.path.isdir(d) for d in self.source_dirs
-                ):
-                    self._start_scan()
+                self._rescan_after_undo_mutation()
 
         self.push_screen(
             modal,
@@ -3959,7 +3955,7 @@ class AutoSorterTUI(
     ) -> None:
         """Execute session rollback restoration asynchronously in background worker thread."""
         try:
-            from app.core.pipeline import SortPipeline
+            from app.core.pipeline import SortPipeline, parse_rollback_outcome
 
             effective_allow_missing = bool(allow_missing or ignore_missing)
             pipeline = self.pipeline
@@ -3979,40 +3975,60 @@ class AutoSorterTUI(
                 allow_missing=effective_allow_missing,
                 selected_step_ids=selected_step_ids,
             )
-            if "error" in undo_result.summary:
-                raise RuntimeError(str(undo_result.summary["error"]))
-            restored_count = int(
-                undo_result.summary.get("restored", len(undo_result.moved))
-            )
-            trashed_remaining = int(
-                undo_result.summary.get("trashed_unrestorable")
-                or len(undo_result.trashed)
-                or 0
-            )
-            missing_count = (
-                0
-                if undo_result.rollback_completed
-                else int(undo_result.summary.get("missing_count") or 0)
-            )
-
-            if hasattr(self, "call_from_thread"):
-                self.call_from_thread(
-                    self._on_undo_success,
-                    session_id,
-                    restored_count,
-                    trashed_remaining,
-                    missing_count,
-                )
+            outcome = parse_rollback_outcome(undo_result)
+            if outcome.succeeded:
+                if hasattr(self, "call_from_thread"):
+                    self.call_from_thread(
+                        self._on_undo_success,
+                        session_id,
+                        outcome.restored_count,
+                        outcome.trashed_remaining,
+                        outcome.missing_count,
+                    )
+                else:
+                    self._on_undo_success(
+                        session_id,
+                        outcome.restored_count,
+                        outcome.trashed_remaining,
+                        outcome.missing_count,
+                    )
             else:
-                self._on_undo_success(
-                    session_id, restored_count, trashed_remaining, missing_count
+                logger.error(
+                    f"Error rolling back session {session_id}: {outcome.error_message}"
                 )
+                if hasattr(self, "call_from_thread"):
+                    self.call_from_thread(self._on_undo_failure, session_id, outcome)
+                else:
+                    self._on_undo_failure(session_id, outcome)
         except Exception as err:
             logger.error(f"Error rolling back session {session_id}: {err}")
+            from app.core.pipeline import RollbackOutcome
+
+            err_outcome = RollbackOutcome(
+                succeeded=False,
+                rollback_completed=False,
+                restored_count=0,
+                failed_count=1,
+                session_status="",
+                disk_mutated=False,
+                missing_count=0,
+                trashed_remaining=0,
+                error_message=str(err),
+            )
             if hasattr(self, "call_from_thread"):
-                self.call_from_thread(self._on_undo_failure, session_id, err)
+                self.call_from_thread(self._on_undo_failure, session_id, err_outcome)
             else:
-                self._on_undo_failure(session_id, err)
+                self._on_undo_failure(session_id, err_outcome)
+
+    def _rescan_after_undo_mutation(self) -> None:
+        """Clear manual plan edits and trigger a workspace scan when files changed on disk."""
+        self._clear_manual_plan_edits()
+        if not getattr(self, "source_dirs", None) and self.base_dir:
+            self.source_dirs = [self.base_dir]
+        if getattr(self, "source_dirs", None) and any(
+            os.path.isdir(d) for d in self.source_dirs
+        ):
+            self._start_scan()
 
     def _on_undo_success(
         self,
@@ -4037,17 +4053,20 @@ class AutoSorterTUI(
             notify(msg, type=notif_type)
         except Exception:
             pass
-        self._clear_manual_plan_edits()
-        if not getattr(self, "source_dirs", None) and self.base_dir:
-            self.source_dirs = [self.base_dir]
-        if getattr(self, "source_dirs", None) and any(
-            os.path.isdir(d) for d in self.source_dirs
-        ):
-            self._start_scan()
+        self._rescan_after_undo_mutation()
 
-    def _on_undo_failure(self, session_id: str, err: Exception) -> None:
+    def _on_undo_failure(self, session_id: str, err: Any) -> None:
         """Handle session undo failure on main thread."""
-        msg = f"Undo failed for session {session_id[:8]}...: {err}"
+        from app.core.pipeline import RollbackOutcome
+
+        if isinstance(err, RollbackOutcome):
+            display_error = err.format_failure_message()
+            disk_mutated = err.disk_mutated
+        else:
+            display_error = str(err)
+            disk_mutated = False
+
+        msg = f"Undo failed for session {session_id[:8]}...: {display_error}"
         self.announce(msg)
         try:
             from app.ui.notifications import notify
@@ -4056,12 +4075,15 @@ class AutoSorterTUI(
         except Exception:
             pass
 
+        if disk_mutated:
+            self._rescan_after_undo_mutation()
+
         from app.ui.modals.session import RollbackErrorModal
 
         self.push_screen(
             RollbackErrorModal(
                 title="Undo Failed",
-                error_message=str(err),
+                error_message=display_error,
                 settings=self.settings,
             )
         )

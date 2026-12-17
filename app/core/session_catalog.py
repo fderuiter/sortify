@@ -58,6 +58,7 @@ class RecoveryRollbackResult:
     conflict_paths: tuple[str, ...] = ()
     missing_targets: tuple[str, ...] = ()
     rollback_completed: bool = False
+    session_status: str = ""
 
     def __bool__(self) -> bool:
         """Return True when the recovery rollback succeeded."""
@@ -706,7 +707,7 @@ def roll_back_abandoned_session(
     import shutil
 
     from app.core.path_utils import scrub_user_home_paths
-    from app.core.pipeline import SortPipeline
+    from app.core.pipeline import SortPipeline, parse_rollback_outcome
     from app.core.session import AppSession
 
     effective_allow_missing = bool(allow_missing or ignore_missing)
@@ -761,22 +762,12 @@ def roll_back_abandoned_session(
         for p in (summary.get("missing_targets") or ())
         if str(p).strip()
     )
-    restored_count = int(
-        summary.get("restored") or len(getattr(result, "moved", ()) or ())
-    )
+    outcome = parse_rollback_outcome(result)
 
-    if not result.ok:
+    if not outcome.succeeded:
         failed_entries = list(getattr(result, "failed", ()) or ())
         logger.error(f"Session rollback left files in place: {failed_entries}")
-        raw_error = str(summary.get("error") or "").strip()
-        if not raw_error and failed_entries:
-            first = failed_entries[0]
-            if isinstance(first, tuple) and len(first) >= 2 and first[1]:
-                raw_error = str(first[1]).strip()
-            else:
-                raw_error = f"Rollback left {len(failed_entries)} file(s) in place."
-        if not raw_error:
-            raw_error = "Rollback could not restore all files."
+        raw_error = outcome.error_message or "Rollback could not restore all files."
         error_kind = _classify_rollback_error_text(
             raw_error,
             has_missing_targets=bool(missing_targets),
@@ -786,7 +777,7 @@ def roll_back_abandoned_session(
             session_id=str(session_id),
             error_kind=error_kind,
             message=scrub_user_home_paths(raw_error),
-            restored_count=restored_count,
+            restored_count=outcome.restored_count,
             conflict_paths=tuple(
                 scrub_user_home_paths(str(p))
                 for p in (session_info.get("conflict_paths") or ())
@@ -794,10 +785,10 @@ def roll_back_abandoned_session(
             ),
             missing_targets=missing_targets,
             rollback_completed=False,
+            session_status=outcome.session_status,
         )
 
-    rollback_completed = bool(getattr(result, "rollback_completed", True))
-    if rollback_completed:
+    if outcome.rollback_completed:
         session_dir = session_info.get("session_dir")
         if session_dir and os.path.exists(session_dir):
             shutil.rmtree(session_dir, ignore_errors=True)
@@ -806,9 +797,10 @@ def roll_back_abandoned_session(
         session_id=str(session_id),
         error_kind="none",
         message=f"Rolled back session '{session_id}'.",
-        restored_count=restored_count,
+        restored_count=outcome.restored_count,
         missing_targets=missing_targets,
-        rollback_completed=rollback_completed,
+        rollback_completed=outcome.rollback_completed,
+        session_status=outcome.session_status,
     )
 
 

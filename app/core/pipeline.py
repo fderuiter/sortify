@@ -653,6 +653,103 @@ class SortResult:
         return f"Cancelled: {line}" if self.cancelled else line
 
 
+@dataclass(frozen=True, slots=True)
+class RollbackOutcome:
+    """Structured outcome parsed from a ``SortPipeline.undo`` :class:`SortResult`."""
+
+    succeeded: bool
+    rollback_completed: bool
+    restored_count: int
+    failed_count: int
+    session_status: str
+    disk_mutated: bool
+    missing_count: int
+    trashed_remaining: int
+    error_message: str | None = None
+
+    @classmethod
+    def from_sort_result(cls, result: Any) -> "RollbackOutcome":
+        """Build a structured :class:`RollbackOutcome` from a ``SortResult``."""
+        raw_summary = getattr(result, "summary", None)
+        summary = raw_summary if isinstance(raw_summary, dict) else {}
+        moved = list(getattr(result, "moved", ()) or ())
+        failed = list(getattr(result, "failed", ()) or ())
+        trashed = list(getattr(result, "trashed", ()) or ())
+
+        raw_error = summary.get("error")
+        error_text = str(raw_error).strip() if raw_error is not None else ""
+        has_explicit_failed = any(
+            not (
+                isinstance(item, tuple)
+                and len(item) >= 2
+                and item[1] == "Not moved back"
+            )
+            for item in failed
+        )
+        clean_restored_return = (
+            not error_text and "restored" in summary and not has_explicit_failed
+        )
+        if not error_text and failed and not clean_restored_return:
+            first = failed[0]
+            if isinstance(first, tuple) and len(first) >= 2 and first[1]:
+                error_text = str(first[1]).strip()
+            else:
+                error_text = f"Rollback left {len(failed)} file(s) in place."
+
+        result_ok = bool(getattr(result, "ok", True))
+        if not error_text and not result_ok and not clean_restored_return:
+            error_text = "Rollback could not restore all files."
+
+        error_message: str | None = error_text or None
+        succeeded = error_message is None and (
+            clean_restored_return or (not failed and result_ok)
+        )
+
+        raw_restored = summary.get("restored")
+        restored_from_summary = int(raw_restored) if raw_restored is not None else 0
+        restored_count = max(restored_from_summary, len(moved))
+        failed_count = 0 if succeeded else (len(failed) if failed else 1)
+        session_status = str(summary.get("session_status") or "").strip()
+
+        raw_missing_count = int(summary.get("missing_count") or 0)
+        raw_rollback_completed = getattr(result, "rollback_completed", None)
+        if raw_rollback_completed is None:
+            rollback_completed = succeeded and raw_missing_count == 0
+        else:
+            rollback_completed = bool(raw_rollback_completed) and succeeded
+
+        missing_count = 0 if rollback_completed else raw_missing_count
+        trashed_remaining = int(
+            summary.get("trashed_unrestorable") or len(trashed) or 0
+        )
+        return cls(
+            succeeded=succeeded,
+            rollback_completed=rollback_completed,
+            restored_count=restored_count,
+            failed_count=failed_count,
+            session_status=session_status,
+            disk_mutated=restored_count > 0,
+            missing_count=missing_count,
+            trashed_remaining=trashed_remaining,
+            error_message=error_message,
+        )
+
+    def format_failure_message(self) -> str:
+        """Return a human-readable error message including partial restoration counts."""
+        base_error = self.error_message or "Rollback did not complete."
+        if self.restored_count > 0:
+            return (
+                f"Partially restored {self.restored_count} file(s); "
+                f"{self.failed_count} failed. {base_error}"
+            )
+        return base_error
+
+
+def parse_rollback_outcome(result: Any) -> RollbackOutcome:
+    """Parse a :class:`SortResult` into a structured :class:`RollbackOutcome`."""
+    return RollbackOutcome.from_sort_result(result)
+
+
 def _apply_trash_report_to_result(
     result: SortResult, trash_report: dict[str, Any]
 ) -> None:

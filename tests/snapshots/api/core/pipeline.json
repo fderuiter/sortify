@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "f0f1298a8686172285db8abec7ca99127ff16dbbd68e58a4ce15c4ad4e8366b7"
+    "checksum": "fb6bfc83cce278287fa0eeccb9ccfc59b450f39870ce4a6f18f069037767f696"
   },
   "classes": [
     {
@@ -278,6 +278,47 @@
             }
           ],
           "returns": "bool"
+        }
+      ]
+    },
+    {
+      "class_name": "RollbackOutcome",
+      "decorators": [
+        "@dataclass(frozen=True, slots=True)"
+      ],
+      "methods": [
+        {
+          "async": false,
+          "decorators": [],
+          "name": "format_failure_message",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "str"
+        },
+        {
+          "async": false,
+          "decorators": [
+            "@classmethod"
+          ],
+          "name": "from_sort_result",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "cls"
+            },
+            {
+              "annotation": "Any",
+              "default": null,
+              "name": "result"
+            }
+          ],
+          "returns": "'RollbackOutcome'"
         }
       ]
     },
@@ -787,6 +828,19 @@
         }
       ],
       "returns": "bool"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "parse_rollback_outcome",
+      "parameters": [
+        {
+          "annotation": "Any",
+          "default": null,
+          "name": "result"
+        }
+      ],
+      "returns": "RollbackOutcome"
     },
     {
       "async": false,
