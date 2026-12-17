@@ -19,6 +19,8 @@ DEFAULT_MARKDOWN_TARGETS = [
     "README.md",
     "CONTRIBUTING.md",
     "SECURITY.md",
+    "ACCESSIBILITY.md",
+    "CODE_OF_CONDUCT.md",
     "docs/index.md",
 ]
 
@@ -216,7 +218,10 @@ def main() -> int:
     parser.add_argument(
         "paths",
         nargs="*",
-        help="Optional explicit files to lint (defaults to README/CONTRIBUTING/SECURITY + docs/assets/*.svg).",
+        help=(
+            "Optional explicit files to lint (defaults to README/CONTRIBUTING/SECURITY/"
+            "ACCESSIBILITY/CODE_OF_CONDUCT/docs/index.md + docs/assets/*.svg)."
+        ),
     )
     args = parser.parse_args()
 

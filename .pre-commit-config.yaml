@@ -94,6 +94,12 @@ repos:
         language: system
         pass_filenames: false
         files: '^(docs/.*|scripts/.*\.py|app/.*\.py|sandbox_cli\.py|app/config_schema\.json|network_rules\.json|pyproject\.toml|uv\.lock|mkdocs\.yml|[^/]+\.[mM][dD])$'
+      - id: lint-readme-editorial
+        name: Lint README Editorial and Asset Rules
+        entry: uv run --no-sync python scripts/lint_readme_editorial.py
+        language: system
+        pass_filenames: false
+        files: '^(README\.md|CONTRIBUTING\.md|SECURITY\.md|ACCESSIBILITY\.md|CODE_OF_CONDUCT\.md|docs/index\.md|docs/assets/[^/]+\.svg|scripts/lint_readme_editorial\.py)$'
       - id: validate-diagram-artifacts
         name: Validate Diagram Artifacts and Mermaid Compilation
         entry: uv run --no-sync python scripts/diagram_toolchain.py --verify
