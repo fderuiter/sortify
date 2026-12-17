@@ -277,6 +277,15 @@ def _make_quarantine_mocks():
     mock_lease = mock.MagicMock()
     mock_lease.db = mock_db
     mock_svc = mock.MagicMock()
+    mock_svc.preview_dismiss_quarantine_batch.return_value = [
+        {
+            "job_id": "job_123",
+            "status": "QUARANTINED",
+            "disposition": "trash",
+            "original_filepath": "/ws/secret.pdf",
+            "staged_filepath": "/vault/job_123_secret.pdf",
+        }
+    ]
     mock_svc.dismiss_quarantine_batch.return_value = [
         {"job_id": "job_123", "status": "DISMISSED", "trashed_path": "/trash/secret"}
     ]
@@ -539,9 +548,12 @@ def test_model_remove_guards_and_dry_run(tmp_path, monkeypatch, capsys):
             handle_model_command(args_dry, AppSettings())
         assert exc.value.code == 0
         dry_payload = json.loads(capsys.readouterr().out)
+        assert dry_payload["status"] == "success"
         assert dry_payload["dry_run"] is True
         assert dry_payload["removed"] is False
         assert dry_payload["size_bytes"] == 5 * 1024 * 1024
+        assert dry_payload["freed_bytes"] == 0
+        assert dry_payload["estimated_freed_bytes"] == 5 * 1024 * 1024
         mock_remove.assert_not_called()
 
         # --non-interactive without --yes exits 2 without input()
@@ -608,7 +620,10 @@ def test_rules_remove_and_disable_all_guards_and_dry_run(tmp_path, monkeypatch, 
     assert exc.value.code == 0
     mock_flush.assert_not_called()
     rm_dry_data = json.loads(capsys.readouterr().out)
+    assert rm_dry_data["status"] == "success"
     assert rm_dry_data["dry_run"] is True
+    assert rm_dry_data["matched_count"] == 1
+    assert len(rm_dry_data["matched"]) == 1
     assert rm_dry_data["removed_count"] == 1
     assert "invoice" in AppSettings(filepath=str(settings_path)).KEYWORD_RULES
 
@@ -660,7 +675,10 @@ def test_rules_remove_and_disable_all_guards_and_dry_run(tmp_path, monkeypatch, 
     assert exc.value.code == 0
     mock_flush.assert_not_called()
     dis_dry_data = json.loads(capsys.readouterr().out)
+    assert dis_dry_data["status"] == "success"
     assert dis_dry_data["dry_run"] is True
+    assert dis_dry_data["matched_count"] >= 2
+    assert len(dis_dry_data["matched"]) >= 2
     assert dis_dry_data["updated_count"] >= 2
     assert "invoice" in AppSettings(filepath=str(settings_path)).KEYWORD_RULES
 
@@ -694,3 +712,428 @@ def test_rules_remove_and_disable_all_guards_and_dry_run(tmp_path, monkeypatch, 
     reloaded = AppSettings(filepath=str(settings_path))
     assert reloaded.KEYWORD_RULES == {}
     assert "invoice" in reloaded.DISABLED_KEYWORD_RULES
+
+
+# ---------------------------------------------------------------------------
+# 7. Shared dry-run helper, sort confirmation, wildcard rules, union ledger, quarantine preview
+# ---------------------------------------------------------------------------
+
+
+def test_build_dry_run_payload_standardizes_status_and_flag():
+    """build_dry_run_payload emits canonical status and dry_run=True across outcomes."""
+    from app.cli.dry_run import build_dry_run_payload
+
+    ok = build_dry_run_payload(matching_count=3)
+    assert ok == {"status": "success", "dry_run": True, "matching_count": 3}
+
+    partial = build_dry_run_payload(succeeded_count=2, failed_count=1, count=3)
+    assert partial == {"status": "partial_success", "dry_run": True, "count": 3}
+
+    failed = build_dry_run_payload(succeeded_count=0, failed_count=2, count=2)
+    assert failed == {"status": "failed", "dry_run": True, "count": 2}
+
+
+def test_sort_confirmation_guard_yes_non_interactive_tty_and_empty_plan(
+    tmp_path, monkeypatch, capsys
+):
+    """sort requires confirmation when planned actions > 0, skips on empty plan, and accepts --yes."""
+    from app.main import handle_sort_command
+
+    app_dir = tmp_path / "app_state"
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
+    monkeypatch.delenv("NON_INTERACTIVE", raising=False)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    (ws / "invoice_2026.txt").write_text("Quarterly invoice total", encoding="utf-8")
+
+    settings_path = tmp_path / "settings.json"
+    seed = AppSettings(filepath=str(settings_path))
+    seed.KEYWORD_RULES = {"invoice": "Invoices"}
+    seed.flush()
+
+    parser = build_parser()
+
+    # 1. --non-interactive without --yes exits 2 with CONFIRMATION_REQUIRED and moves nothing
+    monkeypatch.setattr("builtins.input", _forbid_input)
+    dest_dir = tmp_path / "dest_uncreated"
+    args_ni = parser.parse_args(
+        [
+            "sort",
+            str(ws),
+            "--dest-dir",
+            str(dest_dir),
+            "--settings-file",
+            str(settings_path),
+            "--non-interactive",
+            "--decline-ai-consent",
+        ]
+    )
+    settings_ni = AppSettings(filepath=str(settings_path))
+    apply_global_cli_flags(settings_ni, args_ni)
+    with pytest.raises(SystemExit) as exc:
+        handle_sort_command(args_ni, settings_ni)
+    assert exc.value.code == 2
+    assert CONFIRMATION_REQUIRED_CODE in capsys.readouterr().err
+    assert (ws / "invoice_2026.txt").exists()
+    assert not dest_dir.exists()
+
+    # 2. Interactive TTY decline cancels with exit 1 and leaves file untouched
+    monkeypatch.setattr("builtins.input", lambda _: "n")
+    args_cancel = parser.parse_args(
+        [
+            "sort",
+            str(ws),
+            "--settings-file",
+            str(settings_path),
+            "--decline-ai-consent",
+        ]
+    )
+    with pytest.raises(SystemExit) as exc:
+        handle_sort_command(args_cancel, AppSettings(filepath=str(settings_path)))
+    assert exc.value.code == 1
+    assert "Sort operation cancelled" in capsys.readouterr().err
+    assert (ws / "invoice_2026.txt").exists()
+
+    # 3. --yes succeeds and moves the file
+    monkeypatch.setattr("builtins.input", _forbid_input)
+    args_yes = parser.parse_args(
+        [
+            "sort",
+            str(ws),
+            "--settings-file",
+            str(settings_path),
+            "--yes",
+            "--json",
+            "--decline-ai-consent",
+        ]
+    )
+    with pytest.raises(SystemExit) as exc:
+        handle_sort_command(args_yes, AppSettings(filepath=str(settings_path)))
+    assert exc.value.code == 0
+    yes_payload = json.loads(capsys.readouterr().out)
+    assert yes_payload["status"] == "success"
+    assert yes_payload["moved_count"] == 1
+    assert (ws / "Invoices" / "invoice_2026.txt").exists()
+
+    # 4. Empty / zero-action workspace skips prompting even under --non-interactive
+    empty_ws = tmp_path / "empty_ws"
+    empty_ws.mkdir()
+    args_empty = parser.parse_args(
+        [
+            "sort",
+            str(empty_ws),
+            "--settings-file",
+            str(settings_path),
+            "--non-interactive",
+            "--json",
+            "--decline-ai-consent",
+        ]
+    )
+    settings_empty = AppSettings(filepath=str(settings_path))
+    apply_global_cli_flags(settings_empty, args_empty)
+    with pytest.raises(SystemExit) as exc:
+        handle_sort_command(args_empty, settings_empty)
+    assert exc.value.code == 0
+    empty_payload = json.loads(capsys.readouterr().out)
+    assert empty_payload["status"] == "success"
+    assert empty_payload["moved_count"] == 0
+
+
+def test_rules_disable_wildcard_requires_confirmation(tmp_path, monkeypatch, capsys):
+    """rules disable '*' exits 2 with CONFIRMATION_REQUIRED in non-interactive JSON mode."""
+    settings_path = tmp_path / "settings.json"
+    settings = AppSettings(filepath=str(settings_path))
+    settings.KEYWORD_RULES = {"invoice": "Finance", "receipt": "Finance"}
+    settings.flush()
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.delenv("NON_INTERACTIVE", raising=False)
+    monkeypatch.setattr("builtins.input", _forbid_input)
+    parser = build_parser()
+
+    args_wild = parser.parse_args(
+        [
+            "rules",
+            "disable",
+            "*",
+            "--settings-file",
+            str(settings_path),
+            "--non-interactive",
+            "--json",
+        ]
+    )
+    ni_settings = AppSettings(filepath=str(settings_path))
+    apply_global_cli_flags(ni_settings, args_wild)
+    with pytest.raises(SystemExit) as exc:
+        handle_rules_command(args_wild, ni_settings)
+    assert exc.value.code == 2
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["error_code"] == CONFIRMATION_REQUIRED_CODE
+
+    # All rules remain active on disk
+    reloaded = AppSettings(filepath=str(settings_path))
+    assert set(reloaded.KEYWORD_RULES.keys()) == {"invoice", "receipt"}
+    assert reloaded.DISABLED_KEYWORD_RULES == {}
+
+
+def test_ledger_purge_union_filters_dry_run_and_live(tmp_path, monkeypatch, capsys):
+    """ledger purge --failed --completed evaluates both filters as a union and reports selected_filters."""
+    db_path, ledger = _seed_ledger(tmp_path)
+    # _seed_ledger seeds 1 completed (verified), 1 failed (ERR_IO), and 1 aborted (ABORTED)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.delenv("NON_INTERACTIVE", raising=False)
+    monkeypatch.setattr("builtins.input", _forbid_input)
+    parser = build_parser()
+    settings = AppSettings()
+
+    # 1. --completed --aborted union = 1 completed + 1 aborted = 2 (leaves ERR_IO failed intact)
+    args_comp_aborted = parser.parse_args(
+        [
+            "ledger",
+            "purge",
+            "--ledger-db",
+            db_path,
+            "--completed",
+            "--aborted",
+            "--dry-run",
+            "--json",
+        ]
+    )
+    with pytest.raises(SystemExit) as exc:
+        handle_ledger_command(args_comp_aborted, settings)
+    assert exc.value.code == 0
+    comp_aborted_data = json.loads(capsys.readouterr().out)
+    assert comp_aborted_data["status"] == "success"
+    assert comp_aborted_data["dry_run"] is True
+    assert comp_aborted_data["matching_count"] == 2
+    assert comp_aborted_data["selected_filters"] == ["completed", "aborted"]
+
+    # 2. --failed --completed union = 1 completed + 2 failed (incl. aborted) = 3
+    args_dry = parser.parse_args(
+        [
+            "ledger",
+            "purge",
+            "--ledger-db",
+            db_path,
+            "--failed",
+            "--completed",
+            "--dry-run",
+            "--json",
+        ]
+    )
+    with pytest.raises(SystemExit) as exc:
+        handle_ledger_command(args_dry, settings)
+    assert exc.value.code == 0
+    dry_data = json.loads(capsys.readouterr().out)
+    assert dry_data["status"] == "success"
+    assert dry_data["dry_run"] is True
+    assert dry_data["matching_count"] == 3
+    assert dry_data["selected_filters"] == ["completed", "failed"]
+
+    # 3. Live purge --failed --completed --yes deletes both sets
+    args_live = parser.parse_args(
+        [
+            "ledger",
+            "purge",
+            "--ledger-db",
+            db_path,
+            "--failed",
+            "--completed",
+            "--yes",
+            "--json",
+        ]
+    )
+    with pytest.raises(SystemExit) as exc:
+        handle_ledger_command(args_live, settings)
+    assert exc.value.code == 0
+    live_data = json.loads(capsys.readouterr().out)
+    assert live_data["status"] == "success"
+    assert live_data["purged_count"] == 3
+    assert live_data["selected_filters"] == ["completed", "failed"]
+    assert ledger.count_purge_all() == 0
+
+
+def test_quarantine_dismiss_dry_run_validates_missing_mixed_and_released(
+    tmp_path, monkeypatch, capsys
+):
+    """quarantine dismiss --dry-run exits 1 for missing/RELEASED IDs and 3 for mixed valid+missing."""
+    from app.core.db import Database
+    from app.core.db_conn import clear_connection_cache
+    from app.core.db_worker import DBWorker
+    from app.core.quarantine_interceptor import QuarantineInterceptorService
+
+    db_path = tmp_path / "quarantine_preview.db"
+    worker = DBWorker()
+    db = Database(db_path, worker)
+    try:
+        staged_id = "q_staged_1"
+        db.stage_quarantine_record(
+            job_id=staged_id,
+            base_dir=str(tmp_path),
+            original_filepath="staged.txt",
+            staged_filepath=str(tmp_path / "vault" / "staged.txt"),
+            file_hash="hash_staged",
+        )
+        released_id = "q_released_1"
+        db.stage_quarantine_record(
+            job_id=released_id,
+            base_dir=str(tmp_path),
+            original_filepath="released.txt",
+            staged_filepath=str(tmp_path / "vault" / "released.txt"),
+            file_hash="hash_released",
+        )
+        db.update_quarantine_status(job_id=released_id, status="RELEASED")
+
+        mock_lease = mock.MagicMock()
+        mock_lease.db = db
+        real_svc = QuarantineInterceptorService(db=db, runtime_settings=AppSettings())
+        parser = build_parser()
+
+        with (
+            mock.patch(
+                "app.cli.quarantine_cli._resolve_acquire_services",
+                return_value=lambda **_: mock_lease,
+            ),
+            mock.patch(
+                "app.cli.quarantine_cli._resolve_quarantine_service_cls",
+                return_value=lambda **_: real_svc,
+            ),
+        ):
+            # 1. Missing ID alone -> status "failed", exit 1
+            args_missing = parser.parse_args(
+                ["quarantine", "dismiss", "nonexistent-id", "--dry-run", "--json"]
+            )
+            with pytest.raises(SystemExit) as exc:
+                handle_quarantine_command(args_missing, AppSettings())
+            assert exc.value.code == 1
+            missing_data = json.loads(capsys.readouterr().out)
+            assert missing_data["status"] == "failed"
+            assert missing_data["dry_run"] is True
+            assert missing_data["results"][0]["status"] == "FAILED"
+
+            # 2. Mixed valid + missing IDs -> status "partial_success", exit 3
+            args_mixed = parser.parse_args(
+                [
+                    "quarantine",
+                    "dismiss",
+                    staged_id,
+                    "nonexistent-id",
+                    "--dry-run",
+                    "--json",
+                ]
+            )
+            with pytest.raises(SystemExit) as exc:
+                handle_quarantine_command(args_mixed, AppSettings())
+            assert exc.value.code == 3
+            mixed_data = json.loads(capsys.readouterr().out)
+            assert mixed_data["status"] == "partial_success"
+            assert mixed_data["dry_run"] is True
+            assert [r["status"] for r in mixed_data["results"]] == ["STAGED", "FAILED"]
+
+            # 3. RELEASED ID -> status "failed", exit 1
+            args_released = parser.parse_args(
+                ["quarantine", "dismiss", released_id, "--dry-run", "--json"]
+            )
+            with pytest.raises(SystemExit) as exc:
+                handle_quarantine_command(args_released, AppSettings())
+            assert exc.value.code == 1
+            released_data = json.loads(capsys.readouterr().out)
+            assert released_data["status"] == "failed"
+            assert released_data["dry_run"] is True
+            assert "released" in released_data["results"][0]["error"].lower()
+    finally:
+        worker.stop(stop_embeddings=False)
+        clear_connection_cache(only_current_and_inactive=False)
+
+
+def test_model_remove_dry_run_and_unconfirmed_do_not_scrub_vectors(
+    tmp_path, monkeypatch, capsys
+):
+    """model remove --dry-run and unconfirmed runs must not call Database.scrub_all_vectors."""
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    settings = AppSettings()
+    parser = build_parser()
+    model_dir = str(tmp_path / "model_bundle")
+
+    fake_bundle = {
+        "model_dir": model_dir,
+        "size_bytes": 4096,
+        "disk_bundle_status": "ready",
+        "files": {"model.onnx": 4096},
+    }
+    scrub_mock = mock.MagicMock()
+
+    with (
+        mock.patch(
+            "app.cli.model_cli._resolve_downloader_attr",
+            side_effect=lambda name: (
+                (lambda **_kw: fake_bundle)
+                if name == "inspect_local_model_bundle"
+                else mock.MagicMock(
+                    return_value={
+                        "removed": True,
+                        "model_dir": model_dir,
+                        "freed_bytes": 4096,
+                    }
+                )
+            ),
+        ),
+        mock.patch("app.core.db.Database.scrub_all_vectors", scrub_mock),
+    ):
+        # 1. Dry-run exits 0 and must not scrub vectors
+        args_dry = parser.parse_args(
+            ["model", "remove", "--model-dir", model_dir, "--dry-run", "--json"]
+        )
+        with pytest.raises(SystemExit) as exc_dry:
+            handle_model_command(args_dry, settings)
+        assert exc_dry.value.code == 0
+        dry_data = json.loads(capsys.readouterr().out)
+        assert dry_data["status"] == "success"
+        assert dry_data["dry_run"] is True
+        assert dry_data["freed_bytes"] == 0
+        assert dry_data["estimated_freed_bytes"] == 4096
+        scrub_mock.assert_not_called()
+
+        # 2. Unconfirmed non-interactive exits 2 and must not scrub vectors
+        args_unconfirmed = parser.parse_args(
+            ["model", "remove", "--model-dir", model_dir, "--json"]
+        )
+        with pytest.raises(SystemExit) as exc_unconfirmed:
+            handle_model_command(args_unconfirmed, settings)
+        assert exc_unconfirmed.value.code == 2
+        unconfirmed_data = json.loads(capsys.readouterr().out)
+        assert unconfirmed_data["error_code"] == CONFIRMATION_REQUIRED_CODE
+        scrub_mock.assert_not_called()
+
+
+def test_sort_tui_bypasses_headless_confirmation_guard(tmp_path, monkeypatch):
+    """sort --tui launches the TUI before headless sort confirmation is evaluated."""
+    from app.main import handle_sort_command
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    (tmp_path / "doc.txt").write_text("hello", encoding="utf-8")
+
+    parser = build_parser()
+    args = parser.parse_args(["sort", str(tmp_path), "--tui"])
+    settings = AppSettings()
+
+    launched: list[str | None] = []
+
+    def fake_launch_tui(_args, _settings, initial_dir=None):
+        launched.append(initial_dir)
+        raise SystemExit(0)
+
+    monkeypatch.setattr("app.main._maybe_launch_tui", fake_launch_tui)
+    monkeypatch.setattr(
+        "app.cli.confirmation.require_confirmation",
+        lambda *_a, **_kw: (_ for _ in ()).throw(
+            AssertionError("require_confirmation must not run for sort --tui")
+        ),
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        handle_sort_command(args, settings)
+    assert exc.value.code == 0
+    assert launched == [str(tmp_path.resolve())]

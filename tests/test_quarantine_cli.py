@@ -504,9 +504,15 @@ def test_quarantine_dismiss_preview_uses_bulk_prefetch(tmp_path, monkeypatch, ca
 
         monkeypatch.setattr(Database, "get_quarantine_record", counting_get_record)
 
+        from app.core.quarantine_interceptor import QuarantineInterceptorService
+
+        real_svc = QuarantineInterceptorService(db=db, runtime_settings=AppSettings())
         mock_lease = mock.MagicMock()
         mock_lease.db = db
         mock_svc = mock.MagicMock()
+        mock_svc.preview_dismiss_quarantine_batch.side_effect = (
+            real_svc.preview_dismiss_quarantine_batch
+        )
         mock_svc.dismiss_quarantine_batch.return_value = [
             {"job_id": jid, "status": "DISMISSED", "disposition": "trash"}
             for jid in staged_ids
@@ -523,7 +529,8 @@ def test_quarantine_dismiss_preview_uses_bulk_prefetch(tmp_path, monkeypatch, ca
                 return_value=mock_svc,
             ),
         ):
-            # 1. --dry-run JSON preserves exact ordering, duplicates, and missing formatting
+            # 1. --dry-run JSON preserves exact ordering, deduplicates, uses bulk prefetch,
+            #    and reports FAILED + partial_success (exit 3) when missing IDs are mixed with valid IDs.
             args_dry = argparse.Namespace(
                 subcommand="quarantine",
                 quarantine_command="dismiss",
@@ -541,20 +548,20 @@ def test_quarantine_dismiss_preview_uses_bulk_prefetch(tmp_path, monkeypatch, ca
             )
             with pytest.raises(SystemExit) as exc:
                 handle_quarantine_command(args_dry, AppSettings())
-            assert exc.value.code == 0
+            assert exc.value.code == 3
             assert per_item_calls == 0
 
             dry_out = json.loads(capsys.readouterr().out)
+            assert dry_out["status"] == "partial_success"
             assert dry_out["dry_run"] is True
             assert [r["job_id"] for r in dry_out["results"]] == list(
                 dict.fromkeys(query_ids)
             )
             assert dry_out["results"][0]["status"] == "STAGED"
-            assert dry_out["results"][1] == {
-                "job_id": "missing_job_id",
-                "status": "UNKNOWN",
-                "disposition": "restore",
-            }
+            assert dry_out["results"][1]["job_id"] == "missing_job_id"
+            assert dry_out["results"][1]["status"] == "FAILED"
+            assert dry_out["results"][1]["disposition"] == "restore"
+            assert "not found" in dry_out["results"][1]["error"].lower()
             assert dry_out["results"][2]["original_filepath"] == "doc_0.txt"
 
             # 2. --trash --yes preview also avoids per-item get_quarantine_record loop

@@ -227,7 +227,7 @@ def test_cli_sort_and_undo_latest_succeed_with_active_write_stream(
 
     with open(stream_target, "a+", encoding="utf-8") as open_stream:
         rc_sort, _out_sort, err_sort = _invoke_cli_inproc(
-            ["--decline-ai-consent", "sort", str(ws)],
+            ["--decline-ai-consent", "sort", str(ws), "--yes"],
             cwd=tmp_path,
             app_dir=app_dir,
             keys_dir=keys_dir,

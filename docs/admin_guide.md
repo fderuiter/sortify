@@ -707,7 +707,8 @@ usage: smart-autosorter sort [-h]
                              [--report-format {html,json}] [--tui]
                              [--interactive]
                              [--preset {demo,downloads,documents}]
-                             [--dest-dir DEST_DIR] [--dry-run] [--flush-trash]
+                             [--dest-dir DEST_DIR] [-y] [--dry-run]
+                             [--flush-trash]
                              [directory]
 
 positional arguments:
@@ -776,6 +777,7 @@ options:
                         Use standard workspace preset directory (demo,
                         downloads, documents)
   --dest-dir DEST_DIR   Destination directory for sorted files
+  -y, --yes             Confirm sorting and moving files without prompting
   --dry-run             Perform dry run analysis without executing physical
                         moves
   --flush-trash         Export staged duplicate copies to the OS Trash after

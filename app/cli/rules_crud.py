@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any
 
 from app.cli.confirmation import add_confirmation_args, require_confirmation
+from app.cli.dry_run import build_dry_run_payload
 from app.cli.error_emitter import emit_cli_error
 from app.cli.settings_args import build_global_subparser_parent
 
@@ -1227,14 +1228,14 @@ def handle_rules_crud_subcommand(
         ]
 
         if dry_run:
-            payload = {
-                "status": "removed",
-                "dry_run": True,
-                "scope": scope_label,
-                "pattern": pattern,
-                "removed_count": len(removed_items),
-                "removed": removed_items,
-            }
+            payload = build_dry_run_payload(
+                scope=scope_label,
+                pattern=pattern,
+                matched_count=len(removed_items),
+                matched=removed_items,
+                removed_count=len(removed_items),
+                removed=removed_items,
+            )
             if is_json:
                 sys.stdout.write(json.dumps(payload, indent=2) + "\n")
                 sys.stdout.flush()
@@ -1597,15 +1598,15 @@ def handle_rules_crud_subcommand(
 
         status_verb = "enabled" if enable_mode else "disabled"
         if dry_run:
-            payload = {
-                "status": status_verb,
-                "dry_run": True,
-                "scope": scope_label,
-                "pattern": pattern,
-                "all": match_all,
-                "updated_count": len(updated_items),
-                "updated": updated_items,
-            }
+            payload = build_dry_run_payload(
+                scope=scope_label,
+                pattern=pattern,
+                all=match_all,
+                matched_count=len(updated_items),
+                matched=updated_items,
+                updated_count=len(updated_items),
+                updated=updated_items,
+            )
             if is_json:
                 sys.stdout.write(json.dumps(payload, indent=2) + "\n")
                 sys.stdout.flush()
@@ -1622,11 +1623,12 @@ def handle_rules_crud_subcommand(
                     print(f"  [{item['kind']}] {item['pattern']} -> {item['target']}")
             sys.exit(0)
 
-        if not enable_mode and match_all:
+        if not enable_mode and (match_all or has_wildcard or len(updated_items) > 1):
             preview_lines = [
                 f"  [{item['kind']}] {item['pattern']} -> {item['target']}"
                 for item in updated_items
             ]
+            scope_trigger = "with --all" if match_all else f"matching '{pattern}'"
             require_confirmation(
                 f"Disable {len(updated_items)} active rule(s) (scope: {scope_label})? [y/N]: ",
                 args=args,
@@ -1635,7 +1637,7 @@ def handle_rules_crud_subcommand(
                 is_json=is_json,
                 non_interactive_message=(
                     f"Disabling {len(updated_items)} active rule(s) (scope: {scope_label}) "
-                    "with --all requires confirmation in non-interactive mode."
+                    f"{scope_trigger} requires confirmation in non-interactive mode."
                 ),
                 hint="Re-run with --yes (-y) to confirm, or --dry-run to preview.",
                 cancel_message="Bulk rule disable cancelled.",
@@ -1646,7 +1648,8 @@ def handle_rules_crud_subcommand(
                 quiet=quiet,
                 extra={
                     "scope": scope_label,
-                    "all": True,
+                    "pattern": pattern,
+                    "all": match_all,
                     "updated_count": len(updated_items),
                 },
             )

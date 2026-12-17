@@ -363,6 +363,7 @@ def test_all_ten_cli_subcommands_and_tui_accept_profile_and_settings_file_sharin
         [
             "sort",
             str(ws),
+            "--yes",
             "--profile",
             "work",
             "--decline-ai-consent",

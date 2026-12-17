@@ -90,6 +90,7 @@ def test_sort_subcommand_live_execution():
             [
                 "sort",
                 src_dir,
+                "--yes",
                 "--json",
                 "--dest-dir",
                 dest_dir,
@@ -120,6 +121,7 @@ def test_sort_subcommand_live_execution_high_entropy_tmpdir(tmp_path):
         [
             "sort",
             str(src_dir),
+            "--yes",
             "--json",
             "--dest-dir",
             str(dest_dir),
@@ -435,7 +437,7 @@ def test_headless_explicit_sort_subcommand():
     with tempfile.TemporaryDirectory() as src_dir:
         create_sample_corpus(src_dir)
         with mock_non_interactive_stdin():
-            code, stdout, stderr = run_cli(["sort", src_dir, "-q"])
+            code, stdout, stderr = run_cli(["sort", src_dir, "--yes", "-q"])
             assert code == 0, f"Expected exit code 0, got {code}. Stderr: {stderr}"
             assert "finance_doc.txt" in stdout
             assert not (Path(src_dir) / "finance_doc.txt").exists()
@@ -457,7 +459,7 @@ def test_preset_demo_sorting(tmp_path, monkeypatch):
     create_sample_corpus(demo_dir)
     monkeypatch.chdir(tmp_path)
 
-    code, stdout, stderr = run_cli(["sort", "--preset", "demo", "--json"])
+    code, stdout, stderr = run_cli(["sort", "--preset", "demo", "--yes", "--json"])
     assert code == 0, f"Expected exit code 0, got {code}. Stderr: {stderr}"
     data = json.loads(stdout)
     assert data["status"] == "success"
@@ -598,7 +600,9 @@ def test_undo_subcommand_list_and_rollback(tmp_path, monkeypatch):
     create_sample_corpus(src_dir)
 
     # First, run live sort to create a historical session
-    code_sort, stdout_sort, stderr_sort = run_cli(["sort", str(src_dir), "--json"])
+    code_sort, stdout_sort, stderr_sort = run_cli(
+        ["sort", str(src_dir), "--yes", "--json"]
+    )
     assert code_sort == 0, f"Sort failed: {stderr_sort}"
 
     # Test undo --list --json
@@ -1135,6 +1139,7 @@ def test_sort_conflict_policy_overwrite_displaces_existing_file_and_undo_restore
         [
             "sort",
             str(ws),
+            "--yes",
             "--conflict-policy",
             "overwrite",
             "--no-contextual-renaming",
