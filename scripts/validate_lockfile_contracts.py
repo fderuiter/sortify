@@ -54,6 +54,7 @@ ALLOWED_DEPENDABOT_UPDATE_KEYS = frozenset(
         "directories",
         "exclude-paths",
         "schedule",
+        "cooldown",
         "open-pull-requests-limit",
         "labels",
         "groups",
@@ -61,6 +62,22 @@ ALLOWED_DEPENDABOT_UPDATE_KEYS = frozenset(
         "allow",
     }
 )
+ALLOWED_DEPENDABOT_COOLDOWN_KEYS = frozenset(
+    {
+        "default-days",
+        "semver-major-days",
+        "semver-minor-days",
+        "semver-patch-days",
+        "include",
+        "exclude",
+    }
+)
+_COOLDOWN_OPTIONAL_DAY_KEYS = (
+    "semver-major-days",
+    "semver-minor-days",
+    "semver-patch-days",
+)
+_COOLDOWN_PATTERN_LIST_KEYS = ("include", "exclude")
 ALLOWED_DEPENDABOT_GROUP_KEYS = frozenset(
     {
         "patterns",
@@ -286,6 +303,73 @@ def _validate_dependabot_schema(
             errors.append(
                 f".github/dependabot.yml: updates[{idx}] has unexpected keys: {', '.join(unknown_update_keys)}."
             )
+
+        schedule = entry.get("schedule")
+        if schedule is None:
+            errors.append(
+                f".github/dependabot.yml: updates[{idx}] missing required 'schedule' mapping."
+            )
+        elif not isinstance(schedule, dict):
+            errors.append(
+                f".github/dependabot.yml: updates[{idx}].schedule must be a YAML mapping."
+            )
+        else:
+            interval = schedule.get("interval")
+            if not isinstance(interval, str) or not interval.strip():
+                errors.append(
+                    f".github/dependabot.yml: updates[{idx}].schedule.interval must be a non-empty string."
+                )
+            elif interval.strip().lower() == "daily":
+                errors.append(
+                    f".github/dependabot.yml: updates[{idx}].schedule.interval must not be 'daily'; use 'weekly' or slower."
+                )
+
+        cooldown = entry.get("cooldown")
+        if cooldown is None:
+            errors.append(
+                f".github/dependabot.yml: updates[{idx}] missing required 'cooldown' mapping."
+            )
+        elif not isinstance(cooldown, dict):
+            errors.append(
+                f".github/dependabot.yml: updates[{idx}].cooldown must be a YAML mapping."
+            )
+        else:
+            unknown_cooldown_keys = sorted(
+                set(cooldown.keys()) - ALLOWED_DEPENDABOT_COOLDOWN_KEYS
+            )
+            if unknown_cooldown_keys:
+                errors.append(
+                    f".github/dependabot.yml: updates[{idx}].cooldown has unexpected keys: {', '.join(unknown_cooldown_keys)}."
+                )
+            default_days = cooldown.get("default-days")
+            if (
+                not isinstance(default_days, int)
+                or isinstance(default_days, bool)
+                or default_days <= 0
+            ):
+                errors.append(
+                    f".github/dependabot.yml: updates[{idx}].cooldown.default-days must be a positive integer, got {default_days!r}."
+                )
+            for day_key in _COOLDOWN_OPTIONAL_DAY_KEYS:
+                if day_key in cooldown:
+                    day_val = cooldown[day_key]
+                    if (
+                        not isinstance(day_val, int)
+                        or isinstance(day_val, bool)
+                        or day_val < 0
+                    ):
+                        errors.append(
+                            f".github/dependabot.yml: updates[{idx}].cooldown.{day_key} must be a non-negative integer, got {day_val!r}."
+                        )
+            for list_key in _COOLDOWN_PATTERN_LIST_KEYS:
+                if list_key in cooldown:
+                    list_val = cooldown[list_key]
+                    if not isinstance(list_val, list) or not all(
+                        isinstance(item, str) and item.strip() for item in list_val
+                    ):
+                        errors.append(
+                            f".github/dependabot.yml: updates[{idx}].cooldown.{list_key} must be a list of non-empty strings."
+                        )
         groups = entry.get("groups")
         if groups is not None:
             if not isinstance(groups, dict):

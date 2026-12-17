@@ -80,7 +80,11 @@ updates:
     exclude-paths:
       - "offline_bundle/**"
     schedule:
-      interval: "daily"
+      interval: "weekly"
+      day: "monday"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
     groups:
       python-minor-patch:
         patterns:
@@ -104,7 +108,11 @@ updates:
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "daily"
+      interval: "weekly"
+      day: "monday"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
     groups:
       actions-minor-patch:
         patterns:
@@ -329,6 +337,12 @@ updates:
     directory: "/"
     exclude-paths:
       - "offline_bundle/**"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
     groups:
       python-minor-patch:
         patterns:
@@ -372,3 +386,151 @@ updates:
         ]
     )
     assert check_code == 0
+
+
+def test_check_fails_when_cooldown_missing(tmp_path, capsys):
+    """Verify --check rejects Dependabot update entries missing a cooldown block."""
+    mutated = VALID_DEPENDABOT.replace("    cooldown:\n      default-days: 7\n", "", 1)
+    pyproject, uv_lock, dependabot = _write_fixture(tmp_path, dependabot_text=mutated)
+
+    exit_code = vlc.main(
+        [
+            "--check",
+            "--pyproject",
+            str(pyproject),
+            "--uv-lock",
+            str(uv_lock),
+            "--dependabot",
+            str(dependabot),
+        ]
+    )
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "missing required 'cooldown'" in captured.err
+
+
+def test_check_fails_when_cooldown_has_unknown_key(tmp_path, capsys):
+    """Verify --check rejects unknown keys inside cooldown."""
+    mutated = VALID_DEPENDABOT.replace(
+        "    cooldown:\n      default-days: 7\n",
+        "    cooldown:\n      default-days: 7\n      unknown-days: 3\n",
+        1,
+    )
+    pyproject, uv_lock, dependabot = _write_fixture(tmp_path, dependabot_text=mutated)
+
+    exit_code = vlc.main(
+        [
+            "--check",
+            "--pyproject",
+            str(pyproject),
+            "--uv-lock",
+            str(uv_lock),
+            "--dependabot",
+            str(dependabot),
+        ]
+    )
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "cooldown has unexpected keys: unknown-days" in captured.err
+
+
+@pytest.mark.parametrize(
+    "bad_cooldown",
+    [
+        "    cooldown: 7\n",
+        "    cooldown:\n      default-days: 0\n",
+        "    cooldown:\n      default-days: -3\n",
+        '    cooldown:\n      default-days: "7"\n',
+        "    cooldown:\n      default-days: true\n",
+        "    cooldown:\n      semver-minor-days: 5\n",
+        "    cooldown:\n      default-days: 7\n      semver-major-days: -1\n",
+        "    cooldown:\n      default-days: 7\n      semver-patch-days: false\n",
+        '    cooldown:\n      default-days: 7\n      include: "requests"\n',
+        "    cooldown:\n      default-days: 7\n      exclude:\n        - 123\n",
+    ],
+)
+def test_check_fails_on_invalid_cooldown_values(tmp_path, capsys, bad_cooldown: str):
+    """Verify --check rejects malformed cooldown mappings and invalid field values."""
+    mutated = VALID_DEPENDABOT.replace(
+        "    cooldown:\n      default-days: 7\n", bad_cooldown, 1
+    )
+    pyproject, uv_lock, dependabot = _write_fixture(tmp_path, dependabot_text=mutated)
+
+    exit_code = vlc.main(
+        [
+            "--check",
+            "--pyproject",
+            str(pyproject),
+            "--uv-lock",
+            str(uv_lock),
+            "--dependabot",
+            str(dependabot),
+        ]
+    )
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "cooldown" in captured.err
+
+
+def test_check_accepts_optional_cooldown_keys(tmp_path, capsys):
+    """Verify --check accepts all documented Dependabot cooldown keys with valid values."""
+    extended_cooldown = (
+        "    cooldown:\n"
+        "      default-days: 7\n"
+        "      semver-major-days: 14\n"
+        "      semver-minor-days: 7\n"
+        "      semver-patch-days: 0\n"
+        "      include:\n"
+        '        - "*"\n'
+        "      exclude:\n"
+        '        - "certifi"\n'
+    )
+    mutated = VALID_DEPENDABOT.replace(
+        "    cooldown:\n      default-days: 7\n", extended_cooldown, 1
+    )
+    pyproject, uv_lock, dependabot = _write_fixture(tmp_path, dependabot_text=mutated)
+
+    exit_code = vlc.main(
+        [
+            "--check",
+            "--pyproject",
+            str(pyproject),
+            "--uv-lock",
+            str(uv_lock),
+            "--dependabot",
+            str(dependabot),
+        ]
+    )
+    captured = capsys.readouterr()
+    assert exit_code == 0, captured.err
+
+
+@pytest.mark.parametrize("occurrence", [1, 2])
+def test_check_fails_when_schedule_is_daily(tmp_path, capsys, occurrence: int):
+    """Verify --check rejects daily schedules on both uv and github-actions entries."""
+    parts = VALID_DEPENDABOT.split('interval: "weekly"')
+    assert len(parts) == 3
+    if occurrence == 1:
+        mutated = (
+            parts[0] + 'interval: "daily"' + parts[1] + 'interval: "weekly"' + parts[2]
+        )
+    else:
+        mutated = (
+            parts[0] + 'interval: "weekly"' + parts[1] + 'interval: "daily"' + parts[2]
+        )
+    pyproject, uv_lock, dependabot = _write_fixture(tmp_path, dependabot_text=mutated)
+
+    exit_code = vlc.main(
+        [
+            "--check",
+            "--pyproject",
+            str(pyproject),
+            "--uv-lock",
+            str(uv_lock),
+            "--dependabot",
+            str(dependabot),
+        ]
+    )
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "must not be 'daily'" in captured.err
