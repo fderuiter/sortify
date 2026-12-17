@@ -1852,11 +1852,11 @@ def test_ci_workflow_branch_concurrency_and_main_protection():
     # Main runs share a stable ci-main group so concurrent dispatches queue instead of running in parallel
     assert "github.ref == 'refs/heads/main' && 'main'" in group
     assert "github.run_id" not in group
-    # Feature branches share the branch name across pull_request (github.head_ref) and workflow_dispatch (github.ref_name)
+    # Pull requests key on pull_request.number so closed/merged PRs reliably cancel and forks cannot collide with base branches
+    assert "github.event.pull_request.number" in group
+    # Non-PR branch runs fall back to github.head_ref / github.ref_name
     assert "github.head_ref" in group
     assert "github.ref_name" in group
-    # Fork PRs cannot collide with same-named branches (e.g. 'main') in the base repository
-    assert "github.event.pull_request.head.repo.full_name != github.repository" in group
 
     assert (
         concurrency.get("cancel-in-progress")
