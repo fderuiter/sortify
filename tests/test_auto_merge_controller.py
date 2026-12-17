@@ -1220,10 +1220,21 @@ def test_auto_merge_controller_workflow_uses_job_level_concurrency_and_permissio
     )
     assert workflow.get("permissions") == {}
     triggers = workflow.get("on") or workflow.get(True) or {}
+    pr_trigger_cfg = triggers.get("pull_request") or {}
+    assert "closed" in (pr_trigger_cfg.get("types") or [])
     workflow_run_cfg = triggers.get("workflow_run") or {}
     assert workflow_run_cfg.get("workflows") == ["CI Pipeline"]
     assert workflow_run_cfg.get("types") == ["completed"]
     assert triggers.get("schedule") == [{"cron": "0 */6 * * *"}]
+
+    classify_job = workflow["jobs"]["classify"]
+    assert classify_job["concurrency"] == {
+        "group": "pr-classify-${{ github.event.pull_request.number || github.ref }}",
+        "cancel-in-progress": True,
+    }
+    classify_if = str(classify_job.get("if") or "")
+    assert "github.event.action != 'closed'" in classify_if
+    assert classify_if.count("github.event.pull_request.state == 'open'") >= 2
 
     check_job = workflow["jobs"]["check-queue"]
     assert check_job["concurrency"] == {
@@ -1233,7 +1244,9 @@ def test_auto_merge_controller_workflow_uses_job_level_concurrency_and_permissio
     check_if = str(check_job.get("if") or "")
     assert "github.event.workflow_run.conclusion == 'success'" in check_if
     assert "github.event.workflow_run.event == 'pull_request'" in check_if
+    assert "github.event.workflow_run.pull_requests[0] != null" in check_if
     assert "github.event.workflow_run.event == 'merge_group'" in check_if
+    assert "github.event.pull_request.state == 'open'" in check_if
     assert "github.event.workflow_run.event == 'push'" not in check_if
     assert check_job["timeout-minutes"] == 5
     assert check_job["permissions"] == {
@@ -2210,7 +2223,9 @@ def test_auto_merge_controller_workflow_gates_before_checkout_and_skips_dev_sync
     check_setup_py = next(
         s for s in check_steps if "actions/setup-python@" in s.get("uses", "")
     )
-    assert (check_setup_py.get("with") or {}).get("python-version") == "3.12"
+    check_setup_py_with = check_setup_py.get("with") or {}
+    assert check_setup_py_with.get("python-version-file") == ".python-version"
+    assert "python-version" not in check_setup_py_with
     for step in check_steps:
         assert "uv " not in step.get("run", "")
     check_step = next(s for s in check_steps if s.get("id") == "check-queue")
@@ -2226,7 +2241,9 @@ def test_auto_merge_controller_workflow_gates_before_checkout_and_skips_dev_sync
     assert any("actions/checkout@" in s.get("uses", "") for s in steps)
     assert not any("astral-sh/setup-uv@" in s.get("uses", "") for s in steps)
     setup_py = next(s for s in steps if "actions/setup-python@" in s.get("uses", ""))
-    assert (setup_py.get("with") or {}).get("python-version") == "3.12"
+    setup_py_with = setup_py.get("with") or {}
+    assert setup_py_with.get("python-version-file") == ".python-version"
+    assert "python-version" not in setup_py_with
 
     for step in steps:
         assert "uv " not in step.get("run", "")

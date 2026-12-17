@@ -26,13 +26,16 @@ def test_release_workflow_attestations_and_sbom():
     workflow = _load_release_workflow()
     jobs = workflow.get("jobs", {})
 
-    # 1. Least privilege: workflow defaults to empty permissions; validation and build jobs get read-only.
+    # 1. Least privilege: workflow defaults to empty permissions; validation, build, and verification jobs get read-only.
     assert workflow.get("permissions") == {}
     assert "validate-release" in jobs
     assert "build-binaries" in jobs
     assert "publish" in jobs
+    assert "verify-release-assets" in jobs
     assert jobs["validate-release"].get("permissions") == {"contents": "read"}
     assert jobs["build-binaries"].get("permissions") == {"contents": "read"}
+    assert jobs["verify-release-assets"].get("permissions") == {"contents": "read"}
+    assert jobs["verify-release-assets"].get("needs") == ["validate-release", "publish"]
     publish = jobs["publish"]
     assert publish.get("permissions") == {
         "contents": "write",
@@ -622,7 +625,9 @@ def test_release_workflow_smoke_test_before_archiving():
 def test_release_workflow_builds_with_cpu_flag():
     """Verify release.yml syncs frozen ml+build dependencies and runs scripts/build.py --cpu."""
     workflow = _load_release_workflow()
-    build_steps = workflow["jobs"]["build-binaries"]["steps"]
+    build_job = workflow["jobs"]["build-binaries"]
+    assert (build_job.get("env") or {}).get("UV_NO_SYNC") == "1"
+    build_steps = build_job["steps"]
 
     setup_steps = [
         s for s in build_steps if s.get("uses") == "./.github/actions/setup-python-uv"
@@ -1005,15 +1010,16 @@ def test_release_workflow_publish_transitive_skip_graph():
 
     workflow = _load_release_workflow()
 
-    # 1. Published release: check-packaging-changes is skipped, validate-release & build-binaries succeed -> publish MUST run.
+    # 1. Published release: check-packaging-changes is skipped, validate-release & build-binaries succeed -> publish and verify-release-assets MUST run.
     assert _simulate_workflow_graph(workflow, event_name="release") == {
         "check-packaging-changes": "skipped",
         "validate-release": "success",
         "build-binaries": "success",
         "publish": "success",
+        "verify-release-assets": "success",
     }
 
-    # 1b. Published release where validate-release fails -> build-binaries and publish MUST be skipped.
+    # 1b. Published release where validate-release fails -> build-binaries, publish, and verify-release-assets MUST be skipped.
     assert _simulate_workflow_graph(
         workflow,
         event_name="release",
@@ -1023,9 +1029,10 @@ def test_release_workflow_publish_transitive_skip_graph():
         "validate-release": "failure",
         "build-binaries": "skipped",
         "publish": "skipped",
+        "verify-release-assets": "skipped",
     }
 
-    # 2. Published release where build-binaries fails -> publish MUST be skipped.
+    # 2. Published release where build-binaries fails -> publish and verify-release-assets MUST be skipped.
     assert _simulate_workflow_graph(
         workflow,
         event_name="release",
@@ -1035,9 +1042,10 @@ def test_release_workflow_publish_transitive_skip_graph():
         "validate-release": "success",
         "build-binaries": "failure",
         "publish": "skipped",
+        "verify-release-assets": "skipped",
     }
 
-    # 2b. Published release where build-binaries is skipped -> publish MUST be skipped.
+    # 2b. Published release where build-binaries is skipped -> publish and verify-release-assets MUST be skipped.
     assert _simulate_workflow_graph(
         workflow,
         event_name="release",
@@ -1047,9 +1055,23 @@ def test_release_workflow_publish_transitive_skip_graph():
         "validate-release": "success",
         "build-binaries": "skipped",
         "publish": "skipped",
+        "verify-release-assets": "skipped",
     }
 
-    # 3. Cancelled release run -> publish MUST be skipped.
+    # 2c. Published release where publish fails -> verify-release-assets MUST be skipped.
+    assert _simulate_workflow_graph(
+        workflow,
+        event_name="release",
+        job_outcomes={"publish": "failure"},
+    ) == {
+        "check-packaging-changes": "skipped",
+        "validate-release": "success",
+        "build-binaries": "success",
+        "publish": "failure",
+        "verify-release-assets": "skipped",
+    }
+
+    # 3. Cancelled release run -> publish and verify-release-assets MUST be skipped.
     assert _simulate_workflow_graph(
         workflow,
         event_name="release",
@@ -1059,9 +1081,10 @@ def test_release_workflow_publish_transitive_skip_graph():
         "validate-release": "skipped",
         "build-binaries": "skipped",
         "publish": "skipped",
+        "verify-release-assets": "skipped",
     }
 
-    # 3b. Release cancelled mid-run after build-binaries succeeded -> !cancelled() alone MUST skip publish.
+    # 3b. Release cancelled mid-run after build-binaries succeeded -> !cancelled() alone MUST skip publish and verify-release-assets.
     assert _simulate_workflow_graph(
         workflow,
         event_name="release",
@@ -1071,9 +1094,23 @@ def test_release_workflow_publish_transitive_skip_graph():
         "validate-release": "success",
         "build-binaries": "success",
         "publish": "skipped",
+        "verify-release-assets": "skipped",
     }
 
-    # 4. Manual backfill dispatch with release_tag -> publish MUST run after validate-release and build-binaries succeed.
+    # 3c. Release cancelled mid-run after publish succeeded -> !cancelled() MUST skip verify-release-assets.
+    assert _simulate_workflow_graph(
+        workflow,
+        event_name="release",
+        cancelled_before={"verify-release-assets"},
+    ) == {
+        "check-packaging-changes": "skipped",
+        "validate-release": "success",
+        "build-binaries": "success",
+        "publish": "success",
+        "verify-release-assets": "skipped",
+    }
+
+    # 4. Manual backfill dispatch with release_tag -> publish and verify-release-assets MUST run after validate-release and build-binaries succeed.
     assert _simulate_workflow_graph(
         workflow,
         event_name="workflow_dispatch",
@@ -1083,9 +1120,10 @@ def test_release_workflow_publish_transitive_skip_graph():
         "validate-release": "success",
         "build-binaries": "success",
         "publish": "success",
+        "verify-release-assets": "success",
     }
 
-    # 4b. Manual backfill dispatch where validate-release fails -> build-binaries and publish MUST be skipped.
+    # 4b. Manual backfill dispatch where validate-release fails -> build-binaries, publish, and verify-release-assets MUST be skipped.
     assert _simulate_workflow_graph(
         workflow,
         event_name="workflow_dispatch",
@@ -1096,9 +1134,10 @@ def test_release_workflow_publish_transitive_skip_graph():
         "validate-release": "failure",
         "build-binaries": "skipped",
         "publish": "skipped",
+        "verify-release-assets": "skipped",
     }
 
-    # 5. Manual backfill dispatch where build-binaries fails -> publish MUST be skipped.
+    # 5. Manual backfill dispatch where build-binaries fails -> publish and verify-release-assets MUST be skipped.
     assert _simulate_workflow_graph(
         workflow,
         event_name="workflow_dispatch",
@@ -1109,9 +1148,10 @@ def test_release_workflow_publish_transitive_skip_graph():
         "validate-release": "success",
         "build-binaries": "failure",
         "publish": "skipped",
+        "verify-release-assets": "skipped",
     }
 
-    # 5b. Manual backfill dispatch cancelled mid-run after build-binaries succeeded -> publish MUST be skipped.
+    # 5b. Manual backfill dispatch cancelled mid-run after build-binaries succeeded -> publish and verify-release-assets MUST be skipped.
     assert _simulate_workflow_graph(
         workflow,
         event_name="workflow_dispatch",
@@ -1122,9 +1162,10 @@ def test_release_workflow_publish_transitive_skip_graph():
         "validate-release": "success",
         "build-binaries": "success",
         "publish": "skipped",
+        "verify-release-assets": "skipped",
     }
 
-    # 6. Manual dry-run dispatch with empty release_tag -> validate-release skipped, build runs, publish MUST be skipped.
+    # 6. Manual dry-run dispatch with empty release_tag -> validate-release skipped, build runs, publish and verify-release-assets MUST be skipped.
     assert _simulate_workflow_graph(
         workflow,
         event_name="workflow_dispatch",
@@ -1134,9 +1175,10 @@ def test_release_workflow_publish_transitive_skip_graph():
         "validate-release": "skipped",
         "build-binaries": "success",
         "publish": "skipped",
+        "verify-release-assets": "skipped",
     }
 
-    # 7. Pull request with packaging changes -> validate-release skipped, build runs, publish MUST be skipped.
+    # 7. Pull request with packaging changes -> validate-release skipped, build runs, publish and verify-release-assets MUST be skipped.
     assert _simulate_workflow_graph(
         workflow,
         event_name="pull_request",
@@ -1146,9 +1188,10 @@ def test_release_workflow_publish_transitive_skip_graph():
         "validate-release": "skipped",
         "build-binaries": "success",
         "publish": "skipped",
+        "verify-release-assets": "skipped",
     }
 
-    # 8. Pull request without packaging changes -> validate-release, build, and publish MUST be skipped.
+    # 8. Pull request without packaging changes -> validate-release, build, publish, and verify-release-assets MUST be skipped.
     assert _simulate_workflow_graph(
         workflow,
         event_name="pull_request",
@@ -1158,9 +1201,10 @@ def test_release_workflow_publish_transitive_skip_graph():
         "validate-release": "skipped",
         "build-binaries": "skipped",
         "publish": "skipped",
+        "verify-release-assets": "skipped",
     }
 
-    # 9. Pull request where check-packaging-changes fails (fail-closed) -> build runs, publish MUST be skipped.
+    # 9. Pull request where check-packaging-changes fails (fail-closed) -> build runs, publish and verify-release-assets MUST be skipped.
     assert _simulate_workflow_graph(
         workflow,
         event_name="pull_request",
@@ -1170,6 +1214,7 @@ def test_release_workflow_publish_transitive_skip_graph():
         "validate-release": "skipped",
         "build-binaries": "success",
         "publish": "skipped",
+        "verify-release-assets": "skipped",
     }
 
     # 9b. Closed pull request -> all jobs MUST be skipped at zero runner cost.
@@ -1182,6 +1227,7 @@ def test_release_workflow_publish_transitive_skip_graph():
         "validate-release": "skipped",
         "build-binaries": "skipped",
         "publish": "skipped",
+        "verify-release-assets": "skipped",
     }
 
     # 10. Regression proof: omitting a status check function on publish reproduces the silent transitive skip.
@@ -1192,7 +1238,188 @@ def test_release_workflow_publish_transitive_skip_graph():
         "validate-release": "success",
         "build-binaries": "success",
         "publish": "skipped",
+        "verify-release-assets": "skipped",
     }
+
+    # 10b. Regression proof: omitting a status check function on verify-release-assets reproduces transitive skip.
+    broken_verify_workflow = copy.deepcopy(workflow)
+    broken_verify_workflow["jobs"]["verify-release-assets"]["if"] = (
+        "github.event_name == 'release'"
+    )
+    assert _simulate_workflow_graph(broken_verify_workflow, event_name="release") == {
+        "check-packaging-changes": "skipped",
+        "validate-release": "success",
+        "build-binaries": "success",
+        "publish": "success",
+        "verify-release-assets": "skipped",
+    }
+
+
+def test_release_workflow_verify_release_assets_job_contract():
+    """Verify verify-release-assets enforces read-only permissions, SHA pinning, transitive-skip guard, and env-var safety."""
+    import re
+
+    full_sha_re = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
+    workflow = _load_release_workflow()
+    verify_job = workflow["jobs"]["verify-release-assets"]
+
+    assert verify_job.get("runs-on") == "ubuntu-latest"
+    assert verify_job.get("timeout-minutes") == 5
+    assert verify_job.get("permissions") == {"contents": "read"}
+    assert verify_job.get("needs") == ["validate-release", "publish"]
+
+    verify_if = str(verify_job.get("if", ""))
+    assert "!cancelled()" in verify_if
+    assert "needs.validate-release.result == 'success'" in verify_if
+    assert "needs.publish.result == 'success'" in verify_if
+    assert "github.event_name == 'release'" in verify_if
+    assert "github.event_name == 'workflow_dispatch'" in verify_if
+    assert "inputs.release_tag != ''" in verify_if
+
+    steps = verify_job.get("steps") or []
+    assert not _steps_using(steps, "actions/checkout"), (
+        "verify-release-assets does not need to check out repository code"
+    )
+    for step in steps:
+        if "uses" in step:
+            assert full_sha_re.match(step["uses"]), (
+                f"verify-release-assets action must be pinned to 40-char SHA, got {step['uses']!r}"
+            )
+        if "run" in step:
+            assert "${{" not in step["run"], (
+                f"verify-release-assets step {step.get('name')!r} must pass expressions via env:, not inline run:"
+            )
+
+    verify_step = next(
+        (s for s in steps if "gh" in s.get("run", "") and "assets" in s.get("run", "")),
+        None,
+    )
+    assert verify_step is not None
+    assert verify_step.get("shell") == "python"
+    verify_env = verify_step.get("env") or {}
+    assert (
+        verify_env.get("RELEASE_TAG")
+        == "${{ needs.validate-release.outputs.release_tag }}"
+    )
+    assert verify_env.get("REPO") == "${{ github.repository }}"
+    assert verify_env.get("GH_TOKEN") == "${{ secrets.GITHUB_TOKEN }}"
+
+
+def test_release_workflow_verify_release_assets_script(tmp_path):
+    """Verify verify-release-assets checks all 12 assets for presence and non-zero size and writes GITHUB_STEP_SUMMARY."""
+    import json
+    import stat
+    import subprocess
+    import sys
+
+    workflow = _load_release_workflow()
+    verify_steps = workflow["jobs"]["verify-release-assets"]["steps"]
+    verify_step = next(
+        s
+        for s in verify_steps
+        if "gh" in s.get("run", "") and "assets" in s.get("run", "")
+    )
+    script = verify_step["run"]
+
+    expected_assets = [
+        "smart-autosorter-Windows.zip",
+        "smart-autosorter-Windows.zip.sha256",
+        "smart-autosorter-Windows.zip.sbom.json",
+        "smart-autosorter-Linux.tar.gz",
+        "smart-autosorter-Linux.tar.gz.sha256",
+        "smart-autosorter-Linux.tar.gz.sbom.json",
+        "smart-autosorter-macOS.tar.gz",
+        "smart-autosorter-macOS.tar.gz.sha256",
+        "smart-autosorter-macOS.tar.gz.sbom.json",
+        "smart-autosorter-models.zip",
+        "smart-autosorter-models.zip.sha256",
+        "smart-autosorter-models.zip.sbom.json",
+    ]
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake_gh = bin_dir / "gh"
+    fake_gh.write_text(
+        f"#!{sys.executable}\n"
+        "import os, sys\n"
+        "if os.environ.get('FAKE_GH_FAIL') == '1':\n"
+        "    print('release not found', file=sys.stderr)\n"
+        "    sys.exit(1)\n"
+        "print(os.environ['FAKE_ASSETS_JSON'])\n",
+        encoding="utf-8",
+    )
+    fake_gh.chmod(fake_gh.stat().st_mode | stat.S_IXUSR)
+
+    def _run_verify(assets_payload, *, fail_gh=False):
+        summary_file = tmp_path / "step_summary.md"
+        summary_file.write_text("", encoding="utf-8")
+        env = os.environ.copy()
+        env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+        env["RELEASE_TAG"] = "v0.1.0"
+        env["REPO"] = "fderuiter/sortify"
+        env["GH_TOKEN"] = "test-token"
+        env["GITHUB_STEP_SUMMARY"] = str(summary_file)
+        env["FAKE_GH_FAIL"] = "1" if fail_gh else "0"
+        env["FAKE_ASSETS_JSON"] = json.dumps(assets_payload)
+        res = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return res, summary_file.read_text(encoding="utf-8")
+
+    # 1. All 12 assets present with non-zero sizes -> passes and writes summary table
+    full_payload = {
+        "assets": [
+            {"name": name, "size": 1024 + idx}
+            for idx, name in enumerate(expected_assets)
+        ]
+    }
+    res, summary = _run_verify(full_payload)
+    assert res.returncode == 0, res.stderr or res.stdout
+    for name in expected_assets:
+        assert f"| `{name}` | OK |" in summary
+
+    # 2. Missing assets -> fails explicitly listing missing asset names and updates summary
+    missing_names = {
+        "smart-autosorter-macOS.tar.gz",
+        "smart-autosorter-models.zip.sbom.json",
+    }
+    partial_payload = {
+        "assets": [
+            {"name": name, "size": 2048}
+            for name in expected_assets
+            if name not in missing_names
+        ]
+    }
+    res, summary = _run_verify(partial_payload)
+    assert res.returncode != 0
+    for name in missing_names:
+        assert name in res.stderr
+        assert f"| `{name}` | Missing | 0 |" in summary
+
+    # 3. Zero-byte asset -> fails explicitly listing empty asset name and updates summary
+    zero_payload = {
+        "assets": [
+            {
+                "name": name,
+                "size": 0 if name == "smart-autosorter-Windows.zip.sha256" else 512,
+            }
+            for name in expected_assets
+        ]
+    }
+    res, summary = _run_verify(zero_payload)
+    assert res.returncode != 0
+    assert "smart-autosorter-Windows.zip.sha256" in res.stderr
+    assert "| `smart-autosorter-Windows.zip.sha256` | Empty (0 bytes) | 0 |" in summary
+
+    # 4. gh CLI failure -> fails explicitly
+    res, _ = _run_verify({}, fail_gh=True)
+    assert res.returncode != 0
+    assert "release not found" in res.stderr
 
 
 def test_release_workflow_validate_release_job_contract():
@@ -1251,7 +1478,9 @@ def test_release_workflow_validate_release_job_contract():
 
     setup_py_steps = _steps_using(steps, "actions/setup-python@")
     assert len(setup_py_steps) == 1
-    assert (setup_py_steps[0].get("with") or {}).get("python-version") == "3.12"
+    setup_py_with = setup_py_steps[0].get("with") or {}
+    assert setup_py_with.get("python-version-file") == ".python-version"
+    assert "python-version" not in setup_py_with
 
     version_step = next(
         (s for s in steps if "pyproject.toml" in s.get("run", "")),
@@ -2024,9 +2253,20 @@ def test_pypi_workflow_triggers_permissions_pinning_and_oidc_isolation():
         "PYTHON_KEYRING_BACKEND"
     ) == "keyring.backends.fail.Keyring"
     smoke_run = smoke_step.get("run", "")
-    assert "smart-autosorter" in smoke_run
-    assert "sortify" in smoke_run
-    assert "--help" in smoke_run
+    assert "dist/*.whl" in smoke_run
+    assert "dist/*.tar.gz" in smoke_run
+    assert smoke_run.count("uv venv ") >= 2, (
+        "build-pypi must create separate clean virtual environments for wheel and sdist smoke tests"
+    )
+    assert smoke_run.count("uv pip install ") >= 2, (
+        "build-pypi must install both wheel and sdist distributions"
+    )
+    assert '"$wheel_path"' in smoke_run
+    assert '"$sdist_path"' in smoke_run
+    assert smoke_run.count("smart-autosorter") >= 2
+    assert smoke_run.count("sortify") >= 2
+    assert smoke_run.count("--help") >= 4
+    assert smoke_run.count("sys.prefix") >= 2
 
     upload_steps = _steps_using(build_steps, "actions/upload-artifact@")
     assert len(upload_steps) == 1

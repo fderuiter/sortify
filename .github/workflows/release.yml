@@ -69,7 +69,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version-file: .python-version
 
       - name: Evaluate Packaging Changes
         id: check
@@ -153,7 +153,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version-file: .python-version
 
       - name: Validate release tag matches pyproject.toml version
         shell: python
@@ -203,6 +203,8 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: read
+    env:
+      UV_NO_SYNC: "1"
     strategy:
       fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
@@ -432,3 +434,129 @@ jobs:
             dist/smart-autosorter-models.zip.sbom.json
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  verify-release-assets:
+    name: Verify Release Assets
+    needs: [validate-release, publish]
+    if: ${{ !cancelled() && needs.validate-release.result == 'success' && needs.publish.result == 'success' && (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Verify uploaded release assets
+        shell: python
+        env:
+          RELEASE_TAG: ${{ needs.validate-release.outputs.release_tag }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          import json
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          expected_assets = [
+              "smart-autosorter-Windows.zip",
+              "smart-autosorter-Windows.zip.sha256",
+              "smart-autosorter-Windows.zip.sbom.json",
+              "smart-autosorter-Linux.tar.gz",
+              "smart-autosorter-Linux.tar.gz.sha256",
+              "smart-autosorter-Linux.tar.gz.sbom.json",
+              "smart-autosorter-macOS.tar.gz",
+              "smart-autosorter-macOS.tar.gz.sha256",
+              "smart-autosorter-macOS.tar.gz.sbom.json",
+              "smart-autosorter-models.zip",
+              "smart-autosorter-models.zip.sha256",
+              "smart-autosorter-models.zip.sbom.json",
+          ]
+
+          release_tag = os.environ.get("RELEASE_TAG", "").strip()
+          repo = os.environ.get("REPO", "").strip()
+          if not release_tag or not repo:
+              print("::error::RELEASE_TAG and REPO must be non-empty.", file=sys.stderr)
+              sys.exit(1)
+
+          proc = subprocess.run(
+              ["gh", "release", "view", release_tag, "--repo", repo, "--json", "assets"],
+              capture_output=True,
+              text=True,
+              check=False,
+          )
+          if proc.returncode != 0:
+              err_msg = (proc.stderr or proc.stdout or "unknown error").strip()
+              print(
+                  f"::error::Failed to query GitHub Release {release_tag!r} in {repo!r}: {err_msg}",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          try:
+              payload = json.loads(proc.stdout)
+          except json.JSONDecodeError as exc:
+              print(
+                  f"::error::Invalid JSON returned by gh release view for {release_tag!r}: {exc}",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          raw_assets = payload.get("assets")
+          if not isinstance(raw_assets, list):
+              print(
+                  f"::error::Missing 'assets' list in GitHub Release {release_tag!r} response.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          asset_sizes: dict[str, int] = {}
+          for item in raw_assets:
+              if isinstance(item, dict) and isinstance(item.get("name"), str):
+                  raw_size = item.get("size")
+                  asset_sizes[item["name"]] = (
+                      raw_size if isinstance(raw_size, int) and not isinstance(raw_size, bool) else 0
+                  )
+
+          missing: list[str] = []
+          empty: list[str] = []
+          summary_lines = [
+              f"### Release Asset Verification (`{release_tag}`)",
+              "",
+              "| Asset | Status | Size (bytes) |",
+              "| --- | --- | ---: |",
+          ]
+
+          for name in expected_assets:
+              if name not in asset_sizes:
+                  missing.append(name)
+                  summary_lines.append(f"| `{name}` | Missing | 0 |")
+              elif asset_sizes[name] <= 0:
+                  empty.append(name)
+                  summary_lines.append(f"| `{name}` | Empty (0 bytes) | {asset_sizes[name]} |")
+              else:
+                  summary_lines.append(f"| `{name}` | OK | {asset_sizes[name]} |")
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+          if summary_path:
+              with Path(summary_path).open("a", encoding="utf-8", newline="\n") as fh:
+                  fh.write("\n".join(summary_lines) + "\n")
+
+          errors: list[str] = []
+          if missing:
+              errors.append(f"Missing release assets ({len(missing)}): {', '.join(missing)}")
+          if empty:
+              errors.append(f"Zero-byte release assets ({len(empty)}): {', '.join(empty)}")
+
+          if errors:
+              for msg in errors:
+                  print(f"::error::{msg}", file=sys.stderr)
+              sys.exit(1)
+
+          print(
+              f"Verified all {len(expected_assets)} expected release assets on {release_tag} with non-zero sizes."
+          )

@@ -16,8 +16,8 @@ The canonical ruleset export is stored at `.github/rulesets/main.json` and valid
 - **Required Status Checks:**
   - Require branches to be up to date before merging (`strict_required_status_checks_policy: true`, `do_not_enforce_on_create: false`).
   - Explicit `origin/main` Ancestor Gate: `Static Checks` runs `uv run python scripts/validate_ruleset.py --check-freshness --fetch` so `Static Checks` and `Required CI` fail closed if a pull request branch lacks current `origin/main`.
-  - Required Check Name: `Required CI` (durable aggregate GitHub Actions check run from `.github/workflows/ci.yml`, `integration_id: 15368`, triggered on `pull_request`, `merge_group`, and `workflow_dispatch`).
-  - `workflow_dispatch` Orchestration & Fork Limits: Because `GITHUB_TOKEN` updates and merges do not trigger `pull_request` or `push` workflows, `scripts/auto_merge_controller.py` dispatches `.github/workflows/ci.yml` (`workflow_dispatch`) on updated in-repository PR branches (both unreviewed `automerge:eligible` PRs and owner-approved `automerge:approved` protected PRs) to post `Required CI` on the new head SHA, and after merging always dispatches `.github/workflows/ci.yml` on `main` while dispatching `.github/workflows/docs.yml` on `main` only when the merged PR modifies documentation inputs (skipping `docs.yml` for non-documentation merges such as `tests/**`-only changes) so `main` verification and GitHub Pages documentation deployment run independently without redundant builds (with `ci.yml` isolating `refs/heads/main` runs into unique per-run `ci-main-<run_id>` concurrency groups with `cancel-in-progress: false` so `main` runs execute concurrently without queued cancellations, while PR/feature branches still cancel superseded runs, and `docs.yml` `build-docs` cancelling superseded runs via `cancel-in-progress: true` while `deploy-docs` serializes Pages deployments via `cancel-in-progress: false`). External fork branches that fall behind `main` cannot be dispatched via `workflow_dispatch` and are skipped until the contributor updates or rebases the fork branch.
+  - Required Check Name: `Required CI` (durable aggregate GitHub Actions check run from `.github/workflows/ci.yml`, `integration_id: 15368`, triggered on `push` to `main`, `pull_request`, `merge_group`, and `workflow_dispatch`).
+  - `workflow_dispatch` Orchestration & Fork Limits: Direct pushes to `main` automatically trigger `.github/workflows/ci.yml` under the shared `ci-main` concurrency group with `cancel-in-progress: false` so active `main` runs are never cancelled. Because `GITHUB_TOKEN` updates and merges do not trigger `pull_request` or `push` workflows, `scripts/auto_merge_controller.py` dispatches `.github/workflows/ci.yml` (`workflow_dispatch`) on updated in-repository PR branches (both unreviewed `automerge:eligible` PRs and owner-approved `automerge:approved` protected PRs) to post `Required CI` on the new head SHA, and after merging always dispatches `.github/workflows/ci.yml` on `main` while dispatching `.github/workflows/docs.yml` on `main` only when the merged PR modifies documentation inputs (skipping `docs.yml` for non-documentation merges such as `tests/**`-only changes) so `main` verification and GitHub Pages documentation deployment run independently without redundant builds (with `ci.yml` queuing `refs/heads/main` runs in the stable `ci-main` concurrency group with `cancel-in-progress: false` while PR/feature branches cancel superseded runs, and `docs.yml` `build-docs` cancelling superseded runs via `cancel-in-progress: true` while `deploy-docs` serializes Pages deployments via `cancel-in-progress: false`). External fork branches that fall behind `main` cannot be dispatched via `workflow_dispatch` and are skipped until the contributor updates or rebases the fork branch.
 - **Linear History:** Required (Squash merge strategy).
 
 ### Verification and Reconciliation Commands
@@ -45,6 +45,23 @@ Activating live protection on `main` requires a one-time repository-admin action
 2. Add the App ID and PEM private key as repository secrets named `RULESET_SYNC_APP_ID` and `RULESET_SYNC_APP_PRIVATE_KEY`.
 3. Run an initial **Nightly Maintenance** (`.github/workflows/maintenance.yml`) `workflow_dispatch` on `refs/heads/main` with `task=ruleset-sync` (or `apply_ruleset=true`) to create `Protect Main Branch` and verify live enforcement. Alternatively, import `.github/rulesets/main.json` manually in the GitHub UI (see below).
 4. Confirm `uv run python scripts/validate_ruleset.py --preflight` (or `--live`) exits with code `0`.
+
+### Maintainer CLI Runbook: Preview and Apply Live Ruleset
+
+To apply `.github/rulesets/main.json` directly from a local maintainer shell without waiting for GitHub App provisioning, use a short-lived repository-admin token (`RULESET_ADMIN_TOKEN` with **Administration: Read and write** on `fderuiter/sortify`; never commit tokens or keys to the repository):
+
+```bash
+# 1. Preview the validated create/update payload locally without mutating GitHub
+uv run python scripts/validate_ruleset.py --apply --dry-run
+
+# 2. Apply .github/rulesets/main.json live and immediately re-verify via the Rulesets API
+uv run python scripts/validate_ruleset.py --apply --token "$RULESET_ADMIN_TOKEN"
+
+# 3. Confirm active live enforcement (exits 0 when live rulesets match .github/rulesets/main.json)
+uv run python scripts/validate_ruleset.py --live
+```
+
+Alternatively, configure the `RULESET_SYNC_APP_ID` and `RULESET_SYNC_APP_PRIVATE_KEY` repository secrets and dispatch **Nightly Maintenance** (`.github/workflows/maintenance.yml`) on `main` with `task=ruleset-sync` (or `apply_ruleset=true`) to run `sync-main-ruleset`. Once live enforcement is active, the next `audit-live-ruleset` run verifies compliance and automatically closes the drift triage issue (`#1545`).
 
 ### Issues-Disabled Triage Fallback Behavior
 

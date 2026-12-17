@@ -49,6 +49,25 @@ def test_setup_uv_pins_an_exact_uv_version(path):
             )
 
 
+@pytest.mark.parametrize(
+    "path", WORKFLOWS_AND_ACTIONS, ids=lambda p: p.relative_to(".github").as_posix()
+)
+def test_setup_python_pins_to_python_version_file(path):
+    """Every actions/setup-python step must pin Python via .python-version rather than a floating version."""
+    workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+    for step in _steps(workflow):
+        if "actions/setup-python@" in step.get("uses", ""):
+            step_with = step.get("with") or {}
+            assert step_with.get("python-version-file") == ".python-version", (
+                f"{path.as_posix()}: {step.get('name')!r} must set python-version-file: .python-version, "
+                f"got {step_with!r}"
+            )
+            assert "python-version" not in step_with, (
+                f"{path.as_posix()}: {step.get('name')!r} must not hardcode python-version, "
+                f"got {step_with!r}"
+            )
+
+
 def test_setup_python_uv_composite_action_centralizes_setup_uv():
     """All uv workflows must delegate to ./.github/actions/setup-python-uv with pinned toolchain versions."""
     action_path = Path(".github/actions/setup-python-uv/action.yml")
@@ -286,6 +305,7 @@ def test_classify_pr_workflow_filters_main_scopes_permissions_and_checks_out_mai
     assert "pull_request_target" not in triggers
     pr_trigger = triggers.get("pull_request") or {}
     assert pr_trigger.get("branches") == ["main"]
+    assert "closed" in (pr_trigger.get("types") or [])
     pr_review = triggers.get("pull_request_review") or {}
     assert pr_review.get("types") == ["submitted", "dismissed"]
     assert workflow.get("permissions") == {}
@@ -294,6 +314,8 @@ def test_classify_pr_workflow_filters_main_scopes_permissions_and_checks_out_mai
     assert "classify" in jobs
     classify_job = jobs["classify"]
     job_if = str(classify_job.get("if") or "")
+    assert "github.event.action != 'closed'" in job_if
+    assert job_if.count("github.event.pull_request.state == 'open'") >= 2
     assert "github.event.pull_request.base.ref == 'main'" in job_if
     assert (
         "github.event.pull_request.head.repo.full_name == github.repository" in job_if
@@ -318,6 +340,19 @@ def test_classify_pr_workflow_filters_main_scopes_permissions_and_checks_out_mai
     assert checkout_with.get("ref") == "refs/heads/main"
     assert checkout_with.get("persist-credentials") is False
     assert "pull_request.head" not in str(checkout_with)
+
+    extract_step = next(
+        (s for s in steps if s.get("name") == "Extract PR Metadata"), None
+    )
+    assert extract_step is not None
+    assert extract_step.get("id") == "extract-pr-metadata"
+    for gated_name in ("Run Classifier Script", "Sync PR Labels & Post Status Check"):
+        gated_step = next((s for s in steps if s.get("name") == gated_name), None)
+        assert gated_step is not None
+        assert (
+            gated_step.get("if")
+            == "steps.extract-pr-metadata.outputs.pr_open == 'true'"
+        )
 
 
 @pytest.mark.parametrize(
@@ -412,7 +447,9 @@ def test_auto_merge_controller_isolates_readonly_check_queue_from_write_merge_jo
     check_if = str(check_job.get("if") or "")
     assert "github.event.workflow_run.conclusion == 'success'" in check_if
     assert "github.event.workflow_run.event == 'pull_request'" in check_if
+    assert "github.event.workflow_run.pull_requests[0] != null" in check_if
     assert "github.event.workflow_run.event == 'merge_group'" in check_if
+    assert "github.event.pull_request.state == 'open'" in check_if
     assert "github.event.workflow_run.event == 'push'" not in check_if
     assert check_job.get("outputs") == {
         "has_eligible": "${{ steps.check-queue.outputs.has_eligible }}"
@@ -430,7 +467,9 @@ def test_auto_merge_controller_isolates_readonly_check_queue_from_write_merge_jo
         (s for s in check_steps if "actions/setup-python@" in s.get("uses", "")), None
     )
     assert check_setup_py is not None
-    assert (check_setup_py.get("with") or {}).get("python-version") == "3.12"
+    check_setup_py_with = check_setup_py.get("with") or {}
+    assert check_setup_py_with.get("python-version-file") == ".python-version"
+    assert "python-version" not in check_setup_py_with
     check_run_step = next(
         (s for s in check_steps if s.get("id") == "check-queue"), None
     )
@@ -466,7 +505,9 @@ def test_auto_merge_controller_isolates_readonly_check_queue_from_write_merge_jo
         (s for s in merge_steps if "actions/setup-python@" in s.get("uses", "")), None
     )
     assert setup_py is not None
-    assert (setup_py.get("with") or {}).get("python-version") == "3.12"
+    setup_py_with = setup_py.get("with") or {}
+    assert setup_py_with.get("python-version-file") == ".python-version"
+    assert "python-version" not in setup_py_with
 
     run_step = next(
         (s for s in merge_steps if s.get("name") == "Run Auto-Merge Controller"), None

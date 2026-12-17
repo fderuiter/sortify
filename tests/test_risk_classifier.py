@@ -1035,6 +1035,8 @@ def test_classify_pr_workflow_verifies_maintainer_and_fetches_manifests_via_api(
     workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
     classify_job = workflow["jobs"]["classify"]
     classify_if = str(classify_job.get("if") or "")
+    assert "github.event.action != 'closed'" in classify_if
+    assert classify_if.count("github.event.pull_request.state == 'open'") >= 2
     assert "github.event.action != 'labeled'" in classify_if
     assert "github.event.action != 'unlabeled'" in classify_if
     assert (
@@ -1048,7 +1050,12 @@ def test_classify_pr_workflow_verifies_maintainer_and_fetches_manifests_via_api(
     assert checkout_step["with"]["persist-credentials"] is False
 
     extract_step = next(s for s in steps if s.get("name") == "Extract PR Metadata")
+    assert extract_step.get("id") == "extract-pr-metadata"
     script = extract_step["with"]["script"]
+    assert "github.rest.pulls.get" in script
+    assert "livePr.state !== 'open'" in script
+    assert "core.setOutput('pr_open', 'false')" in script
+    assert "core.setOutput('pr_open', 'true')" in script
     assert "github.rest.issues.listEvents" in script
     assert "github.rest.repos.getCollaboratorPermissionLevel" in script
     assert "maintainerPermissions" in script
@@ -1063,6 +1070,13 @@ def test_classify_pr_workflow_verifies_maintainer_and_fetches_manifests_via_api(
     assert "uv.lock" in script
     assert "context.eventName === 'pull_request_review'" in script
     assert "offline_bundle/requirements.txt" not in script
+
+    run_step = next(s for s in steps if s.get("name") == "Run Classifier Script")
+    assert run_step.get("if") == "steps.extract-pr-metadata.outputs.pr_open == 'true'"
+    sync_step = next(
+        s for s in steps if s.get("name") == "Sync PR Labels & Post Status Check"
+    )
+    assert sync_step.get("if") == "steps.extract-pr-metadata.outputs.pr_open == 'true'"
 
 
 def test_offline_requirements_manifest_always_sensitive_while_uv_lock_security_patch_honors_automerge():
@@ -1520,6 +1534,9 @@ const calls = {
   removedLabels: [],
   addedLabels: [],
   statuses: [],
+  outputs: {},
+  pullGetCalls: 0,
+  listFilesCalls: 0,
   summaryMarkdown: '',
 };
 
@@ -1539,7 +1556,16 @@ const github = {
   },
   rest: {
     pulls: {
+      get: async () => {
+        calls.pullGetCalls += 1;
+        maybeThrow('pulls.get');
+        const livePr = Object.prototype.hasOwnProperty.call(state, 'livePr')
+          ? state.livePr
+          : { state: 'open', ...(state.pr || {}) };
+        return { data: livePr };
+      },
       listFiles: async () => {
+        calls.listFilesCalls += 1;
         maybeThrow('listFiles');
         return { data: state.files || [] };
       },
@@ -1620,6 +1646,9 @@ const context = {
 };
 
 const core = {
+  setOutput: (name, value) => {
+    calls.outputs[name] = String(value);
+  },
   summary: {
     addRaw: (md) => {
       calls.summaryMarkdown += md;
@@ -1630,10 +1659,13 @@ const core = {
 };
 
 (async () => {
+  try {
 """
         + script_body
         + """
-  fs.writeFileSync(outPath, JSON.stringify(calls));
+  } finally {
+    fs.writeFileSync(outPath, JSON.stringify(calls));
+  }
 })().catch((err) => {
   console.error(err && err.stack ? err.stack : String(err));
   process.exit(1);
@@ -2159,3 +2191,86 @@ def test_classify_pr_separates_unreviewed_eligibility_from_owner_approved_queue(
         calls["statuses"][0]["description"]
         == "Approved for serialized merge (sensitive)"
     )
+
+
+def test_classify_workflow_extract_script_skips_closed_pr_via_live_api(
+    tmp_path: Path,
+):
+    """Extract PR Metadata must verify live PR state via pulls.get and skip closed PRs cleanly."""
+    extract_script = _load_classify_workflow_script("Extract PR Metadata")
+    base_pr: dict[str, Any] = {
+        "number": 1585,
+        "state": "open",
+        "title": "fix: already merged while queued",
+        "body": "",
+        "draft": False,
+        "user": {"login": "fderuiter", "type": "User"},
+        "base": {
+            "ref": "main",
+            "sha": "base_sha_1585",
+            "repo": {"id": 1, "full_name": "fderuiter/sortify"},
+        },
+        "head": {
+            "ref": "fix/pr-1585",
+            "sha": "head_sha_1585",
+            "repo": {"id": 1, "full_name": "fderuiter/sortify"},
+        },
+    }
+
+    # 1. Live PR is closed -> exits cleanly, sets pr_open='false', makes zero downstream API calls, no pr_meta.json
+    closed_dir = tmp_path / "closed"
+    closed_dir.mkdir()
+    proc_closed = _run_github_script_in_node(
+        closed_dir,
+        extract_script,
+        {
+            "pr": base_pr,
+            "livePr": {"number": 1585, "state": "closed", "merged": True},
+            "files": [{"filename": "docs/guide.md", "additions": 1, "deletions": 1}],
+        },
+    )
+    assert proc_closed.returncode == 0, proc_closed.stderr
+    closed_calls = json.loads((closed_dir / "out.json").read_text(encoding="utf-8"))
+    assert closed_calls["pullGetCalls"] == 1
+    assert closed_calls["listFilesCalls"] == 0
+    assert closed_calls["outputs"] == {"pr_open": "false"}
+    assert not (closed_dir / "pr_meta.json").exists()
+
+    # 2. Live PR is open -> sets pr_open='true' and extracts pr_meta.json
+    open_dir = tmp_path / "open"
+    open_dir.mkdir()
+    proc_open = _run_github_script_in_node(
+        open_dir,
+        extract_script,
+        {
+            "pr": base_pr,
+            "livePr": {"number": 1585, "state": "open"},
+            "files": [{"filename": "docs/guide.md", "additions": 1, "deletions": 1}],
+            "commits": [],
+            "labels": [],
+        },
+    )
+    assert proc_open.returncode == 0, proc_open.stderr
+    open_calls = json.loads((open_dir / "out.json").read_text(encoding="utf-8"))
+    assert open_calls["pullGetCalls"] == 1
+    assert open_calls["listFilesCalls"] == 1
+    assert open_calls["outputs"] == {"pr_open": "true"}
+    assert (open_dir / "pr_meta.json").exists()
+
+    # 3. pulls.get API failure fails closed (non-zero exit, pr_open not set to 'true')
+    err_dir = tmp_path / "error"
+    err_dir.mkdir()
+    proc_err = _run_github_script_in_node(
+        err_dir,
+        extract_script,
+        {
+            "pr": base_pr,
+            "errors": {
+                "pulls.get": {"status": 500, "message": "Internal Server Error"}
+            },
+        },
+    )
+    assert proc_err.returncode != 0
+    err_calls = json.loads((err_dir / "out.json").read_text(encoding="utf-8"))
+    assert err_calls["outputs"].get("pr_open") != "true"
+    assert not (err_dir / "pr_meta.json").exists()
