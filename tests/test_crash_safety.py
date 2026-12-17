@@ -153,6 +153,7 @@ def test_crash_during_sort_then_undo_restores_every_file(
         str(folder),
         "--accept-ai-consent",
         "--non-interactive",
+        "--yes",
         crash_at=crash_at,
         crash_mode=crash_mode,
     )
@@ -198,6 +199,7 @@ def test_crash_and_undo_never_lose_bytes(seed, crash_mode, crash_at):
             str(folder),
             "--accept-ai-consent",
             "--non-interactive",
+            "--yes",
             crash_at=crash_at,
             crash_mode=crash_mode,
         )
