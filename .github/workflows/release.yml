@@ -30,6 +30,12 @@ on:
       - 'smart-autosorter.spec'
       - 'uv.lock'
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional existing release tag to backfill binaries for (e.g. v0.1.0). Leave empty for a dry-run build."
+        required: false
+        default: ""
+        type: string
 
 # A new push to a PR supersedes the run in progress. Published releases and
 # manual dispatches keep unique groups and never cancel in-progress runs.
@@ -99,6 +105,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || '' }}
 
       # The full build profile (scripts/build.py without --lite) refuses to
       # run unless the ML packages from the `ml` extra are installed.
@@ -229,7 +236,7 @@ jobs:
   publish:
     name: Publish ${{ matrix.os_name }}
     needs: build-binaries
-    if: ${{ !cancelled() && github.event_name == 'release' && needs.build-binaries.result == 'success' }}
+    if: ${{ !cancelled() && needs.build-binaries.result == 'success' && (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -288,6 +295,7 @@ jobs:
       - name: Upload Release Artifacts
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.event.release.tag_name }}
           files: |
             dist/${{ matrix.artifact_name }}
             dist/${{ matrix.artifact_name }}.sha256
@@ -301,6 +309,7 @@ jobs:
         if: matrix.os_name == 'Linux'
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.event.release.tag_name }}
           files: |
             dist/smart-autosorter-models.zip
             dist/smart-autosorter-models.zip.sha256

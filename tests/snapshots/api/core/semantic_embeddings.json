@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "1090cec7b23d2bfb631110046aabc5938e77ecefe2e78d58ba366344bf52aeb8"
+    "checksum": "b7c7555fb5ee84cdf0a680a008c50f36bdfad9d924484faea4032dbbd04eb613"
   },
   "classes": [
     {
@@ -67,6 +67,29 @@
             }
           ],
           "returns": "list[float]"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "generate_embeddings_batch",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "Sequence[str | None]",
+              "default": null,
+              "name": "texts"
+            },
+            {
+              "annotation": "int",
+              "default": "32",
+              "name": "batch_size"
+            }
+          ],
+          "returns": "list[list[float]]"
         },
         {
           "async": false,
