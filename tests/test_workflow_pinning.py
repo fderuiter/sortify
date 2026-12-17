@@ -68,6 +68,90 @@ def test_setup_python_pins_to_python_version_file(path):
             )
 
 
+def _steps_reading_python_version_file_before_checkout(
+    workflow: dict[str, object],
+) -> list[tuple[str, str]]:
+    """Return (job_name, step_label) pairs that read .python-version before actions/checkout@ in the same job."""
+    raw_jobs = workflow.get("jobs")
+    if not isinstance(raw_jobs, dict):
+        return []
+
+    violations: list[tuple[str, str]] = []
+    for job_name, job in raw_jobs.items():
+        if not isinstance(job, dict):
+            continue
+        raw_steps = job.get("steps")
+        if not isinstance(raw_steps, list):
+            continue
+        checked_out = False
+        for step in raw_steps:
+            if not isinstance(step, dict):
+                continue
+            uses = str(step.get("uses") or "")
+            if "actions/checkout@" in uses:
+                checked_out = True
+                continue
+            raw_with = step.get("with")
+            step_with = raw_with if isinstance(raw_with, dict) else {}
+            reads_version_file = (
+                "actions/setup-python@" in uses
+                and bool(step_with.get("python-version-file"))
+            ) or uses == "./.github/actions/setup-python-uv"
+            if reads_version_file and not checked_out:
+                label = str(step.get("name") or uses)
+                violations.append((str(job_name), label))
+    return violations
+
+
+@pytest.mark.parametrize("path", WORKFLOWS, ids=lambda p: p.name)
+def test_python_version_file_setup_follows_checkout(path):
+    """Every workflow step reading .python-version must run after actions/checkout@ in the same job."""
+    workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+    violations = _steps_reading_python_version_file_before_checkout(workflow)
+    assert not violations, (
+        f"{path.name}: steps reading .python-version must follow actions/checkout@ in the same job: {violations}"
+    )
+
+
+def test_checkout_before_python_version_file_guard_catches_missing_checkout():
+    """Omitting or deferring actions/checkout@ before python-version-file setup must fail the guard."""
+    pr_workflow = yaml.safe_load(
+        Path(".github/workflows/pr-automation.yml").read_text(encoding="utf-8")
+    )
+    check_steps = pr_workflow["jobs"]["check-queue"]["steps"]
+    pr_workflow["jobs"]["check-queue"]["steps"] = [
+        step
+        for step in check_steps
+        if "actions/checkout@" not in str(step.get("uses") or "")
+    ]
+    assert _steps_reading_python_version_file_before_checkout(pr_workflow) == [
+        ("check-queue", "Set up Python")
+    ]
+
+    ci_workflow = yaml.safe_load(
+        Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
+    )
+    static_steps = ci_workflow["jobs"]["static-checks"]["steps"]
+    checkout_steps = [
+        step
+        for step in static_steps
+        if "actions/checkout@" in str(step.get("uses") or "")
+    ]
+    non_checkout_steps = [
+        step
+        for step in static_steps
+        if "actions/checkout@" not in str(step.get("uses") or "")
+    ]
+    # Moving checkout after setup-python-uv must also be caught.
+    ci_workflow["jobs"]["static-checks"]["steps"] = [
+        *non_checkout_steps,
+        *checkout_steps,
+    ]
+    assert _steps_reading_python_version_file_before_checkout(ci_workflow) == [
+        ("static-checks", "Set up Python and uv")
+    ]
+
+
 def test_setup_python_uv_composite_action_centralizes_setup_uv():
     """All uv workflows must delegate to ./.github/actions/setup-python-uv with pinned toolchain versions."""
     action_path = Path(".github/actions/setup-python-uv/action.yml")

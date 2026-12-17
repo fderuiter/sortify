@@ -1280,6 +1280,9 @@ def test_release_workflow_verify_release_assets_job_contract():
     assert not _steps_using(steps, "actions/checkout"), (
         "verify-release-assets does not need to check out repository code"
     )
+    assert not _steps_using(steps, "actions/setup-python"), (
+        "verify-release-assets uses the runner Python via shell: python and must not invoke actions/setup-python without actions/checkout"
+    )
     for step in steps:
         if "uses" in step:
             assert full_sha_re.match(step["uses"]), (
