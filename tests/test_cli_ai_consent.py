@@ -344,13 +344,13 @@ def test_subcommand_accept_ai_consent_provisions_unless_deferred_or_tui(
 
     parser = build_parser()
 
-    # 1. Operational subcommands (scan, sort, drop, watching daemon) call provision_model_cli
+    # 1. Operational subcommands (scan, sort, drop, watching/sorting daemon) call provision_model_cli
     for argv in (
         ["scan", str(workspace), "--accept-ai-consent", "--non-interactive"],
         ["sort", str(workspace), "--accept-ai-consent", "--non-interactive"],
         ["drop", str(workspace / "invoice_2025.txt"), "--accept-ai-consent"],
-        ["daemon", str(workspace), "--accept-ai-consent"],
         ["daemon", "start", str(workspace), "--accept-ai-consent"],
+        ["daemon", "run-all", "--accept-ai-consent"],
     ):
         sub_args = parser.parse_args(argv)
         settings = AppSettings(filepath=settings_file)
@@ -384,6 +384,8 @@ def test_subcommand_accept_ai_consent_provisions_unless_deferred_or_tui(
         ["daemon", "status", "--accept-ai-consent"],
         ["daemon", "status", str(workspace), "--accept-ai-consent"],
         ["daemon", "stop", "--accept-ai-consent"],
+        ["daemon", "list", "--accept-ai-consent"],
+        ["daemon", "events", "--accept-ai-consent"],
         ["model", "--defer-model-download", "status", "--accept-ai-consent"],
         ["model", "status", "--accept-ai-consent", "--defer-model-download"],
     ):

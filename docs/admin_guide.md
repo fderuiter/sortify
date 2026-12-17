@@ -582,23 +582,23 @@ usage: smart-autosorter [-h] [-q] [--no-color] [--demo] [--smoke-test]
                         [--create-profile]
                         [--duplicates {off,review,skip,stage,trash}]
                         [--detect-original-by {first_seen,-first_seen,name,-name,created,-created,lastmodified,-lastmodified}]
-                        {sort,scan,config,daemon,undo,drop,diagnostics,ledger,model,quarantine,rules}
+                        {sort,scan,config,undo,drop,daemon,diagnostics,ledger,model,quarantine,rules}
                         ...
 
 Sortify: sort a folder of documents into topic
 folders, offline. Every move can be undone.
 
 positional arguments:
-  {sort,scan,config,daemon,undo,drop,diagnostics,ledger,model,quarantine,rules}
+  {sort,scan,config,undo,drop,daemon,diagnostics,ledger,model,quarantine,rules}
                         Available subcommands
     sort                Run document sorting in headless batch processing mode
     scan                Run directory scanning and analysis without moving
                         files
     config              View or update application configuration settings
-    daemon              Launch or control persistent directory-watching daemon
     undo                Undo sorting operations and manage session history
     drop                Quick file drop triage receiver for target files or
                         directories
+    daemon              Launch or control persistent directory-watching daemon
     diagnostics         Export scrubbed diagnostic logs or inspect local
                         environment health
     ledger              Manage transaction ledger entries and automated
@@ -917,122 +917,6 @@ options:
                         ~/.autosorter/profiles/
 ```
 
-##### `daemon`
-```text
-usage: smart-autosorter daemon [-h]
-                               [--settings-file SETTINGS_FILE | --profile PROFILE]
-                               [--create-profile] [-q] [--no-color] [--json]
-                               [--accept-ai-consent | --decline-ai-consent]
-                               [--defer-model-download]
-                               [--prefetch-without-runtime] [--skip-wizard]
-                               [--non-interactive]
-                               [--max-depth MAX_DEPTH | --recursive | --no-recursive]
-                               [--preserve-hierarchy | --no-preserve-hierarchy]
-                               [--max-folders MAX_FOLDERS]
-                               [--strategy {default,generative,clinical_tmf,clinical_isf}]
-                               [--conflict-policy {skip,rename,overwrite}]
-                               [--duplicates {off,review,skip,stage,trash}]
-                               [--detect-original-by {first_seen,-first_seen,name,-name,created,-created,lastmodified,-lastmodified}]
-                               [--contextual-renaming]
-                               [--no-contextual-renaming]
-                               [--export-report EXPORT_REPORT]
-                               [--report-format {html,json}] [--target TARGET]
-                               [--all] [--foreground] [--no-save]
-                               [--limit LIMIT] [--watch] [--dry-run]
-                               [--flush-trash] [--time TIME] [--day DAY]
-                               [--backend {auto,systemd,xdg}]
-                               [action] [directory] [value]
-
-positional arguments:
-  action                Action (start, stop, status, pause, resume, health,
-                        metrics, events, list, watch, run-all, autostart,
-                        schedule)
-  directory             Directory to watch/control, or subaction for watch
-                        (list|add|remove) / autostart (enable|disable|status)
-                        / schedule (set|clear|status)
-  value                 Optional subcommand value (e.g., target directory for
-                        watch add/remove, or schedule interval: every-30m,
-                        hourly, daily, weekly)
-
-options:
-  -h, --help            show this help message and exit
-  --settings-file SETTINGS_FILE
-                        Path to an explicit Sortify settings.json file
-  --profile PROFILE     Named configuration profile under
-                        ~/.autosorter/profiles/<name>.json
-  --create-profile      Allow creating a new named profile file if --profile
-                        does not exist yet
-  -q, --quiet           Suppress informational prints and non-essential
-                        progress output
-  --no-color            Disable ANSI color and style formatting
-  --json                Output response in structured JSON format
-  --accept-ai-consent   Pre-configure AI consent as granted and bypass
-                        onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
-  --defer-model-download
-                        Skip automatic AI model download and use local
-                        keyword/TF-IDF fallback
-  --prefetch-without-runtime
-                        Allow downloading ONNX model weights even when
-                        optional 'onnxruntime' is not installed
-  --skip-wizard         Bypass onboarding wizard modal during startup
-  --non-interactive     Run in non-interactive mode and bypass interactive
-                        modal dialogs
-  --max-depth MAX_DEPTH, --scan-max-depth MAX_DEPTH
-                        Maximum subfolder recursion depth for this run (0 to
-                        20)
-  --recursive           Scan subfolders recursively for this run (up to depth
-                        20)
-  --no-recursive        Scan top-level files only for this run (depth 0)
-  --preserve-hierarchy  Preserve relative subfolder paths beneath target
-                        categories (promotes depth 0 to 5)
-  --no-preserve-hierarchy
-                        Flatten discovered subfolder files into top-level
-                        target categories
-  --max-folders MAX_FOLDERS
-                        Maximum number of generated subfolders
-  --strategy {default,generative,clinical_tmf,clinical_isf}
-                        Sorting strategy
-  --conflict-policy {skip,rename,overwrite}
-                        Conflict resolution policy
-  --duplicates {off,review,skip,stage,trash}
-                        Byte-identical duplicate handling mode (off, review,
-                        skip, stage, trash; review requires --tui or
-                        --interactive)
-  --detect-original-by {first_seen,-first_seen,name,-name,created,-created,lastmodified,-lastmodified}
-                        Criterion used to select the surviving original in
-                        duplicate clusters
-  --contextual-renaming
-                        Enable AI contextual renaming
-  --no-contextual-renaming
-                        Disable AI contextual renaming
-  --export-report EXPORT_REPORT
-                        Export dry-run simulation report to output file path
-  --report-format {html,json}
-                        Format for exported simulation report (html or json)
-  --target TARGET       Target directory to watch or control
-  --all                 Apply start, stop, pause, or resume across all
-                        WATCH_DIRECTORIES / active daemons
-  --foreground          Run daemon in the foreground instead of detaching into
-                        the background
-  --no-save             Do not save the started directory to WATCH_DIRECTORIES
-                        during 'daemon start'
-  --limit LIMIT         Maximum number of recent daemon activity events to
-                        return for 'daemon events'
-  --watch               Continuously monitor status telemetry in real time
-  --dry-run             Preview daemon run-all sweep without executing file
-                        moves
-  --flush-trash         Export staged duplicate copies to OS Trash during
-                        daemon run-all
-  --time TIME           24-hour HH:MM time for daily or weekly daemon schedule
-                        set (default: 02:00)
-  --day DAY             Weekday (sun..sat) for weekly daemon schedule set
-                        (default: sun)
-  --backend {auto,systemd,xdg}
-                        Linux autostart backend override (auto, systemd, xdg)
-```
-
 ##### `undo`
 ```text
 usage: smart-autosorter undo [-h]
@@ -1185,6 +1069,1106 @@ options:
                         moves
   --flush-trash         Export staged duplicate copies to the OS Trash after
                         move verification
+```
+
+##### `daemon`
+```text
+usage: smart-autosorter daemon [-h]
+                               [--settings-file SETTINGS_FILE | --profile PROFILE]
+                               [--create-profile] [-q] [--no-color] [--json]
+                               [--accept-ai-consent | --decline-ai-consent]
+                               [--defer-model-download]
+                               [--prefetch-without-runtime] [--skip-wizard]
+                               [--non-interactive]
+                               ACTION ...
+
+positional arguments:
+  ACTION                Daemon control and management actions
+    start               Start a watchdog daemon for a directory or all
+                        WATCH_DIRECTORIES
+    stop                Stop a running watchdog daemon
+    pause               Pause file sorting on a running watchdog daemon
+    resume              Resume file sorting on a paused watchdog daemon
+    status              Inspect runtime status of one or all active watchdog
+                        daemons
+    health              Run a health check against one or all active watchdog
+                        daemons
+    metrics             Display event and queue metrics for one or all active
+                        watchdog daemons
+    events              Display recent daemon triage activity events
+    list                List all currently active watchdog daemons
+    watch               Manage configured WATCH_DIRECTORIES entries
+    run-all             Run a one-shot sorting sweep across all configured
+                        WATCH_DIRECTORIES
+    autostart           Manage OS login autostart registration for the daemon
+    schedule            Manage OS-scheduled periodic daemon run-all sweeps
+
+options:
+  -h, --help            show this help message and exit
+  --settings-file SETTINGS_FILE
+                        Path to an explicit Sortify settings.json file
+  --profile PROFILE     Named configuration profile under
+                        ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
+  -q, --quiet           Suppress informational prints and non-essential
+                        progress output
+  --no-color            Disable ANSI color and style formatting
+  --json                Output response in structured JSON format
+  --accept-ai-consent   Pre-configure AI consent as granted and bypass
+                        onboarding wizard
+  --decline-ai-consent  Pre-configure AI consent as declined and bypass
+                        onboarding wizard
+  --defer-model-download
+                        Skip automatic AI model download and use local
+                        keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
+  --skip-wizard         Bypass onboarding wizard modal during startup
+  --non-interactive     Run in non-interactive mode and bypass interactive
+                        modal dialogs
+```
+
+###### `daemon start`
+```text
+usage: smart-autosorter daemon start [-h]
+                                     [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                     [--create-profile] [-q] [--no-color]
+                                     [--json]
+                                     [--accept-ai-consent | --decline-ai-consent]
+                                     [--defer-model-download]
+                                     [--prefetch-without-runtime]
+                                     [--skip-wizard] [--non-interactive]
+                                     [--max-depth MAX_DEPTH | --recursive | --no-recursive]
+                                     [--preserve-hierarchy | --no-preserve-hierarchy]
+                                     [--max-folders MAX_FOLDERS]
+                                     [--strategy {default,generative,clinical_tmf,clinical_isf}]
+                                     [--conflict-policy {skip,rename,overwrite}]
+                                     [--duplicates {off,review,skip,stage,trash}]
+                                     [--detect-original-by {first_seen,-first_seen,name,-name,created,-created,lastmodified,-lastmodified}]
+                                     [--contextual-renaming]
+                                     [--no-contextual-renaming]
+                                     [--export-report EXPORT_REPORT]
+                                     [--report-format {html,json}]
+                                     [--target TARGET] [--all] [--foreground]
+                                     [--no-save]
+                                     [directory]
+
+positional arguments:
+  directory             Target directory to watch
+
+options:
+  -h, --help            show this help message and exit
+  --settings-file SETTINGS_FILE
+                        Path to an explicit Sortify settings.json file
+  --profile PROFILE     Named configuration profile under
+                        ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
+  -q, --quiet           Suppress informational prints and non-essential
+                        progress output
+  --no-color            Disable ANSI color and style formatting
+  --json                Output response in structured JSON format
+  --accept-ai-consent   Pre-configure AI consent as granted and bypass
+                        onboarding wizard
+  --decline-ai-consent  Pre-configure AI consent as declined and bypass
+                        onboarding wizard
+  --defer-model-download
+                        Skip automatic AI model download and use local
+                        keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
+  --skip-wizard         Bypass onboarding wizard modal during startup
+  --non-interactive     Run in non-interactive mode and bypass interactive
+                        modal dialogs
+  --max-depth MAX_DEPTH, --scan-max-depth MAX_DEPTH
+                        Maximum subfolder recursion depth for this run (0 to
+                        20)
+  --recursive           Scan subfolders recursively for this run (up to depth
+                        20)
+  --no-recursive        Scan top-level files only for this run (depth 0)
+  --preserve-hierarchy  Preserve relative subfolder paths beneath target
+                        categories (promotes depth 0 to 5)
+  --no-preserve-hierarchy
+                        Flatten discovered subfolder files into top-level
+                        target categories
+  --max-folders MAX_FOLDERS
+                        Maximum number of generated subfolders
+  --strategy {default,generative,clinical_tmf,clinical_isf}
+                        Sorting strategy
+  --conflict-policy {skip,rename,overwrite}
+                        Conflict resolution policy
+  --duplicates {off,review,skip,stage,trash}
+                        Byte-identical duplicate handling mode (off, review,
+                        skip, stage, trash; review requires --tui or
+                        --interactive)
+  --detect-original-by {first_seen,-first_seen,name,-name,created,-created,lastmodified,-lastmodified}
+                        Criterion used to select the surviving original in
+                        duplicate clusters
+  --contextual-renaming
+                        Enable AI contextual renaming
+  --no-contextual-renaming
+                        Disable AI contextual renaming
+  --export-report EXPORT_REPORT
+                        Export dry-run simulation report to output file path
+  --report-format {html,json}
+                        Format for exported simulation report (html or json)
+  --target TARGET       Target directory to watch
+  --all                 Start daemons across all configured WATCH_DIRECTORIES
+  --foreground          Run daemon in the foreground instead of detaching into
+                        the background
+  --no-save             Do not save the started directory to WATCH_DIRECTORIES
+                        during 'daemon start'
+```
+
+###### `daemon stop`
+```text
+usage: smart-autosorter daemon stop [-h]
+                                    [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                    [--create-profile] [-q] [--no-color]
+                                    [--json]
+                                    [--accept-ai-consent | --decline-ai-consent]
+                                    [--defer-model-download]
+                                    [--prefetch-without-runtime]
+                                    [--skip-wizard] [--non-interactive]
+                                    [--target TARGET] [--all]
+                                    [directory]
+
+positional arguments:
+  directory             Target watched directory to stop
+
+options:
+  -h, --help            show this help message and exit
+  --settings-file SETTINGS_FILE
+                        Path to an explicit Sortify settings.json file
+  --profile PROFILE     Named configuration profile under
+                        ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
+  -q, --quiet           Suppress informational prints and non-essential
+                        progress output
+  --no-color            Disable ANSI color and style formatting
+  --json                Output response in structured JSON format
+  --accept-ai-consent   Pre-configure AI consent as granted and bypass
+                        onboarding wizard
+  --decline-ai-consent  Pre-configure AI consent as declined and bypass
+                        onboarding wizard
+  --defer-model-download
+                        Skip automatic AI model download and use local
+                        keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
+  --skip-wizard         Bypass onboarding wizard modal during startup
+  --non-interactive     Run in non-interactive mode and bypass interactive
+                        modal dialogs
+  --target TARGET       Target watched directory to stop
+  --all                 Stop all active or configured watchdog daemons
+```
+
+###### `daemon pause`
+```text
+usage: smart-autosorter daemon pause [-h]
+                                     [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                     [--create-profile] [-q] [--no-color]
+                                     [--json]
+                                     [--accept-ai-consent | --decline-ai-consent]
+                                     [--defer-model-download]
+                                     [--prefetch-without-runtime]
+                                     [--skip-wizard] [--non-interactive]
+                                     [--target TARGET] [--all]
+                                     [directory]
+
+positional arguments:
+  directory             Target watched directory to pause
+
+options:
+  -h, --help            show this help message and exit
+  --settings-file SETTINGS_FILE
+                        Path to an explicit Sortify settings.json file
+  --profile PROFILE     Named configuration profile under
+                        ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
+  -q, --quiet           Suppress informational prints and non-essential
+                        progress output
+  --no-color            Disable ANSI color and style formatting
+  --json                Output response in structured JSON format
+  --accept-ai-consent   Pre-configure AI consent as granted and bypass
+                        onboarding wizard
+  --decline-ai-consent  Pre-configure AI consent as declined and bypass
+                        onboarding wizard
+  --defer-model-download
+                        Skip automatic AI model download and use local
+                        keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
+  --skip-wizard         Bypass onboarding wizard modal during startup
+  --non-interactive     Run in non-interactive mode and bypass interactive
+                        modal dialogs
+  --target TARGET       Target watched directory to pause
+  --all                 Pause all active watchdog daemons
+```
+
+###### `daemon resume`
+```text
+usage: smart-autosorter daemon resume [-h]
+                                      [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                      [--create-profile] [-q] [--no-color]
+                                      [--json]
+                                      [--accept-ai-consent | --decline-ai-consent]
+                                      [--defer-model-download]
+                                      [--prefetch-without-runtime]
+                                      [--skip-wizard] [--non-interactive]
+                                      [--target TARGET] [--all]
+                                      [directory]
+
+positional arguments:
+  directory             Target watched directory to resume
+
+options:
+  -h, --help            show this help message and exit
+  --settings-file SETTINGS_FILE
+                        Path to an explicit Sortify settings.json file
+  --profile PROFILE     Named configuration profile under
+                        ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
+  -q, --quiet           Suppress informational prints and non-essential
+                        progress output
+  --no-color            Disable ANSI color and style formatting
+  --json                Output response in structured JSON format
+  --accept-ai-consent   Pre-configure AI consent as granted and bypass
+                        onboarding wizard
+  --decline-ai-consent  Pre-configure AI consent as declined and bypass
+                        onboarding wizard
+  --defer-model-download
+                        Skip automatic AI model download and use local
+                        keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
+  --skip-wizard         Bypass onboarding wizard modal during startup
+  --non-interactive     Run in non-interactive mode and bypass interactive
+                        modal dialogs
+  --target TARGET       Target watched directory to resume
+  --all                 Resume all active watchdog daemons
+```
+
+###### `daemon status`
+```text
+usage: smart-autosorter daemon status [-h]
+                                      [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                      [--create-profile] [-q] [--no-color]
+                                      [--json]
+                                      [--accept-ai-consent | --decline-ai-consent]
+                                      [--defer-model-download]
+                                      [--prefetch-without-runtime]
+                                      [--skip-wizard] [--non-interactive]
+                                      [--target TARGET] [--watch]
+                                      [directory]
+
+positional arguments:
+  directory             Target watched directory to inspect
+
+options:
+  -h, --help            show this help message and exit
+  --settings-file SETTINGS_FILE
+                        Path to an explicit Sortify settings.json file
+  --profile PROFILE     Named configuration profile under
+                        ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
+  -q, --quiet           Suppress informational prints and non-essential
+                        progress output
+  --no-color            Disable ANSI color and style formatting
+  --json                Output response in structured JSON format
+  --accept-ai-consent   Pre-configure AI consent as granted and bypass
+                        onboarding wizard
+  --decline-ai-consent  Pre-configure AI consent as declined and bypass
+                        onboarding wizard
+  --defer-model-download
+                        Skip automatic AI model download and use local
+                        keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
+  --skip-wizard         Bypass onboarding wizard modal during startup
+  --non-interactive     Run in non-interactive mode and bypass interactive
+                        modal dialogs
+  --target TARGET       Target watched directory to inspect
+  --watch               Continuously monitor status telemetry in real time
+```
+
+###### `daemon health`
+```text
+usage: smart-autosorter daemon health [-h]
+                                      [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                      [--create-profile] [-q] [--no-color]
+                                      [--json]
+                                      [--accept-ai-consent | --decline-ai-consent]
+                                      [--defer-model-download]
+                                      [--prefetch-without-runtime]
+                                      [--skip-wizard] [--non-interactive]
+                                      [--target TARGET]
+                                      [directory]
+
+positional arguments:
+  directory             Target watched directory to check
+
+options:
+  -h, --help            show this help message and exit
+  --settings-file SETTINGS_FILE
+                        Path to an explicit Sortify settings.json file
+  --profile PROFILE     Named configuration profile under
+                        ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
+  -q, --quiet           Suppress informational prints and non-essential
+                        progress output
+  --no-color            Disable ANSI color and style formatting
+  --json                Output response in structured JSON format
+  --accept-ai-consent   Pre-configure AI consent as granted and bypass
+                        onboarding wizard
+  --decline-ai-consent  Pre-configure AI consent as declined and bypass
+                        onboarding wizard
+  --defer-model-download
+                        Skip automatic AI model download and use local
+                        keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
+  --skip-wizard         Bypass onboarding wizard modal during startup
+  --non-interactive     Run in non-interactive mode and bypass interactive
+                        modal dialogs
+  --target TARGET       Target watched directory to check
+```
+
+###### `daemon metrics`
+```text
+usage: smart-autosorter daemon metrics [-h]
+                                       [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                       [--create-profile] [-q] [--no-color]
+                                       [--json]
+                                       [--accept-ai-consent | --decline-ai-consent]
+                                       [--defer-model-download]
+                                       [--prefetch-without-runtime]
+                                       [--skip-wizard] [--non-interactive]
+                                       [--target TARGET]
+                                       [directory]
+
+positional arguments:
+  directory             Target watched directory to query
+
+options:
+  -h, --help            show this help message and exit
+  --settings-file SETTINGS_FILE
+                        Path to an explicit Sortify settings.json file
+  --profile PROFILE     Named configuration profile under
+                        ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
+  -q, --quiet           Suppress informational prints and non-essential
+                        progress output
+  --no-color            Disable ANSI color and style formatting
+  --json                Output response in structured JSON format
+  --accept-ai-consent   Pre-configure AI consent as granted and bypass
+                        onboarding wizard
+  --decline-ai-consent  Pre-configure AI consent as declined and bypass
+                        onboarding wizard
+  --defer-model-download
+                        Skip automatic AI model download and use local
+                        keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
+  --skip-wizard         Bypass onboarding wizard modal during startup
+  --non-interactive     Run in non-interactive mode and bypass interactive
+                        modal dialogs
+  --target TARGET       Target watched directory to query
+```
+
+###### `daemon events`
+```text
+usage: smart-autosorter daemon events [-h]
+                                      [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                      [--create-profile] [-q] [--no-color]
+                                      [--json]
+                                      [--accept-ai-consent | --decline-ai-consent]
+                                      [--defer-model-download]
+                                      [--prefetch-without-runtime]
+                                      [--skip-wizard] [--non-interactive]
+                                      [--target TARGET] [--limit LIMIT]
+                                      [directory]
+
+positional arguments:
+  directory             Target watched directory to query
+
+options:
+  -h, --help            show this help message and exit
+  --settings-file SETTINGS_FILE
+                        Path to an explicit Sortify settings.json file
+  --profile PROFILE     Named configuration profile under
+                        ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
+  -q, --quiet           Suppress informational prints and non-essential
+                        progress output
+  --no-color            Disable ANSI color and style formatting
+  --json                Output response in structured JSON format
+  --accept-ai-consent   Pre-configure AI consent as granted and bypass
+                        onboarding wizard
+  --decline-ai-consent  Pre-configure AI consent as declined and bypass
+                        onboarding wizard
+  --defer-model-download
+                        Skip automatic AI model download and use local
+                        keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
+  --skip-wizard         Bypass onboarding wizard modal during startup
+  --non-interactive     Run in non-interactive mode and bypass interactive
+                        modal dialogs
+  --target TARGET       Target watched directory to query
+  --limit LIMIT         Maximum number of recent daemon activity events to
+                        return for 'daemon events'
+```
+
+###### `daemon list`
+```text
+usage: smart-autosorter daemon list [-h]
+                                    [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                    [--create-profile] [-q] [--no-color]
+                                    [--json]
+                                    [--accept-ai-consent | --decline-ai-consent]
+                                    [--defer-model-download]
+                                    [--prefetch-without-runtime]
+                                    [--skip-wizard] [--non-interactive]
+
+options:
+  -h, --help            show this help message and exit
+  --settings-file SETTINGS_FILE
+                        Path to an explicit Sortify settings.json file
+  --profile PROFILE     Named configuration profile under
+                        ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
+  -q, --quiet           Suppress informational prints and non-essential
+                        progress output
+  --no-color            Disable ANSI color and style formatting
+  --json                Output response in structured JSON format
+  --accept-ai-consent   Pre-configure AI consent as granted and bypass
+                        onboarding wizard
+  --decline-ai-consent  Pre-configure AI consent as declined and bypass
+                        onboarding wizard
+  --defer-model-download
+                        Skip automatic AI model download and use local
+                        keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
+  --skip-wizard         Bypass onboarding wizard modal during startup
+  --non-interactive     Run in non-interactive mode and bypass interactive
+                        modal dialogs
+```
+
+###### `daemon watch`
+```text
+usage: smart-autosorter daemon watch [-h]
+                                     [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                     [--create-profile] [-q] [--no-color]
+                                     [--json]
+                                     [--accept-ai-consent | --decline-ai-consent]
+                                     [--defer-model-download]
+                                     [--prefetch-without-runtime]
+                                     [--skip-wizard] [--non-interactive]
+                                     SUBACTION ...
+
+positional arguments:
+  SUBACTION             Watched directory list operations (list, add, remove)
+    list                List configured watched directories
+    add                 Validate and add a directory to WATCH_DIRECTORIES
+    remove              Remove a directory from WATCH_DIRECTORIES
+
+options:
+  -h, --help            show this help message and exit
+  --settings-file SETTINGS_FILE
+                        Path to an explicit Sortify settings.json file
+  --profile PROFILE     Named configuration profile under
+                        ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
+  -q, --quiet           Suppress informational prints and non-essential
+                        progress output
+  --no-color            Disable ANSI color and style formatting
+  --json                Output response in structured JSON format
+  --accept-ai-consent   Pre-configure AI consent as granted and bypass
+                        onboarding wizard
+  --decline-ai-consent  Pre-configure AI consent as declined and bypass
+                        onboarding wizard
+  --defer-model-download
+                        Skip automatic AI model download and use local
+                        keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
+  --skip-wizard         Bypass onboarding wizard modal during startup
+  --non-interactive     Run in non-interactive mode and bypass interactive
+                        modal dialogs
+```
+
+###### `daemon watch list`
+```text
+usage: smart-autosorter daemon watch list [-h]
+                                          [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                          [--create-profile] [-q] [--no-color]
+                                          [--json]
+                                          [--accept-ai-consent | --decline-ai-consent]
+                                          [--defer-model-download]
+                                          [--prefetch-without-runtime]
+                                          [--skip-wizard] [--non-interactive]
+
+options:
+  -h, --help            show this help message and exit
+  --settings-file SETTINGS_FILE
+                        Path to an explicit Sortify settings.json file
+  --profile PROFILE     Named configuration profile under
+                        ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
+  -q, --quiet           Suppress informational prints and non-essential
+                        progress output
+  --no-color            Disable ANSI color and style formatting
+  --json                Output response in structured JSON format
+  --accept-ai-consent   Pre-configure AI consent as granted and bypass
+                        onboarding wizard
+  --decline-ai-consent  Pre-configure AI consent as declined and bypass
+                        onboarding wizard
+  --defer-model-download
+                        Skip automatic AI model download and use local
+                        keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
+  --skip-wizard         Bypass onboarding wizard modal during startup
+  --non-interactive     Run in non-interactive mode and bypass interactive
+                        modal dialogs
+```
+
+###### `daemon watch add`
+```text
+usage: smart-autosorter daemon watch add [-h]
+                                         [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                         [--create-profile] [-q] [--no-color]
+                                         [--json]
+                                         [--accept-ai-consent | --decline-ai-consent]
+                                         [--defer-model-download]
+                                         [--prefetch-without-runtime]
+                                         [--skip-wizard] [--non-interactive]
+                                         [--target TARGET]
+                                         [directory]
+
+positional arguments:
+  directory             Target directory to add to WATCH_DIRECTORIES
+
+options:
+  -h, --help            show this help message and exit
+  --settings-file SETTINGS_FILE
+                        Path to an explicit Sortify settings.json file
+  --profile PROFILE     Named configuration profile under
+                        ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
+  -q, --quiet           Suppress informational prints and non-essential
+                        progress output
+  --no-color            Disable ANSI color and style formatting
+  --json                Output response in structured JSON format
+  --accept-ai-consent   Pre-configure AI consent as granted and bypass
+                        onboarding wizard
+  --decline-ai-consent  Pre-configure AI consent as declined and bypass
+                        onboarding wizard
+  --defer-model-download
+                        Skip automatic AI model download and use local
+                        keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
+  --skip-wizard         Bypass onboarding wizard modal during startup
+  --non-interactive     Run in non-interactive mode and bypass interactive
+                        modal dialogs
+  --target TARGET       Target directory to add to WATCH_DIRECTORIES
+```
+
+###### `daemon watch remove`
+```text
+usage: smart-autosorter daemon watch remove [-h]
+                                            [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                            [--create-profile] [-q]
+                                            [--no-color] [--json]
+                                            [--accept-ai-consent | --decline-ai-consent]
+                                            [--defer-model-download]
+                                            [--prefetch-without-runtime]
+                                            [--skip-wizard]
+                                            [--non-interactive]
+                                            [--target TARGET]
+                                            [directory]
+
+positional arguments:
+  directory             Target directory to remove from WATCH_DIRECTORIES
+
+options:
+  -h, --help            show this help message and exit
+  --settings-file SETTINGS_FILE
+                        Path to an explicit Sortify settings.json file
+  --profile PROFILE     Named configuration profile under
+                        ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
+  -q, --quiet           Suppress informational prints and non-essential
+                        progress output
+  --no-color            Disable ANSI color and style formatting
+  --json                Output response in structured JSON format
+  --accept-ai-consent   Pre-configure AI consent as granted and bypass
+                        onboarding wizard
+  --decline-ai-consent  Pre-configure AI consent as declined and bypass
+                        onboarding wizard
+  --defer-model-download
+                        Skip automatic AI model download and use local
+                        keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
+  --skip-wizard         Bypass onboarding wizard modal during startup
+  --non-interactive     Run in non-interactive mode and bypass interactive
+                        modal dialogs
+  --target TARGET       Target directory to remove from WATCH_DIRECTORIES
+```
+
+###### `daemon run-all`
+```text
+usage: smart-autosorter daemon run-all [-h]
+                                       [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                       [--create-profile] [-q] [--no-color]
+                                       [--json]
+                                       [--accept-ai-consent | --decline-ai-consent]
+                                       [--defer-model-download]
+                                       [--prefetch-without-runtime]
+                                       [--skip-wizard] [--non-interactive]
+                                       [--max-depth MAX_DEPTH | --recursive | --no-recursive]
+                                       [--preserve-hierarchy | --no-preserve-hierarchy]
+                                       [--max-folders MAX_FOLDERS]
+                                       [--strategy {default,generative,clinical_tmf,clinical_isf}]
+                                       [--conflict-policy {skip,rename,overwrite}]
+                                       [--duplicates {off,review,skip,stage,trash}]
+                                       [--detect-original-by {first_seen,-first_seen,name,-name,created,-created,lastmodified,-lastmodified}]
+                                       [--contextual-renaming]
+                                       [--no-contextual-renaming]
+                                       [--export-report EXPORT_REPORT]
+                                       [--report-format {html,json}]
+                                       [--dry-run] [--flush-trash]
+
+options:
+  -h, --help            show this help message and exit
+  --settings-file SETTINGS_FILE
+                        Path to an explicit Sortify settings.json file
+  --profile PROFILE     Named configuration profile under
+                        ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
+  -q, --quiet           Suppress informational prints and non-essential
+                        progress output
+  --no-color            Disable ANSI color and style formatting
+  --json                Output response in structured JSON format
+  --accept-ai-consent   Pre-configure AI consent as granted and bypass
+                        onboarding wizard
+  --decline-ai-consent  Pre-configure AI consent as declined and bypass
+                        onboarding wizard
+  --defer-model-download
+                        Skip automatic AI model download and use local
+                        keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
+  --skip-wizard         Bypass onboarding wizard modal during startup
+  --non-interactive     Run in non-interactive mode and bypass interactive
+                        modal dialogs
+  --max-depth MAX_DEPTH, --scan-max-depth MAX_DEPTH
+                        Maximum subfolder recursion depth for this run (0 to
+                        20)
+  --recursive           Scan subfolders recursively for this run (up to depth
+                        20)
+  --no-recursive        Scan top-level files only for this run (depth 0)
+  --preserve-hierarchy  Preserve relative subfolder paths beneath target
+                        categories (promotes depth 0 to 5)
+  --no-preserve-hierarchy
+                        Flatten discovered subfolder files into top-level
+                        target categories
+  --max-folders MAX_FOLDERS
+                        Maximum number of generated subfolders
+  --strategy {default,generative,clinical_tmf,clinical_isf}
+                        Sorting strategy
+  --conflict-policy {skip,rename,overwrite}
+                        Conflict resolution policy
+  --duplicates {off,review,skip,stage,trash}
+                        Byte-identical duplicate handling mode (off, review,
+                        skip, stage, trash; review requires --tui or
+                        --interactive)
+  --detect-original-by {first_seen,-first_seen,name,-name,created,-created,lastmodified,-lastmodified}
+                        Criterion used to select the surviving original in
+                        duplicate clusters
+  --contextual-renaming
+                        Enable AI contextual renaming
+  --no-contextual-renaming
+                        Disable AI contextual renaming
+  --export-report EXPORT_REPORT
+                        Export dry-run simulation report to output file path
+  --report-format {html,json}
+                        Format for exported simulation report (html or json)
+  --dry-run             Preview daemon run-all sweep without executing file
+                        moves
+  --flush-trash         Export staged duplicate copies to OS Trash during
+                        daemon run-all
+```
+
+###### `daemon autostart`
+```text
+usage: smart-autosorter daemon autostart [-h]
+                                         [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                         [--create-profile] [-q] [--no-color]
+                                         [--json]
+                                         [--accept-ai-consent | --decline-ai-consent]
+                                         [--defer-model-download]
+                                         [--prefetch-without-runtime]
+                                         [--skip-wizard] [--non-interactive]
+                                         SUBACTION ...
+
+positional arguments:
+  SUBACTION             OS login autostart operations (enable, disable,
+                        status)
+    enable              Enable user-level OS login autostart for 'daemon start
+                        --all'
+    disable             Disable user-level OS login autostart
+    status              Show current user-level OS login autostart status
+
+options:
+  -h, --help            show this help message and exit
+  --settings-file SETTINGS_FILE
+                        Path to an explicit Sortify settings.json file
+  --profile PROFILE     Named configuration profile under
+                        ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
+  -q, --quiet           Suppress informational prints and non-essential
+                        progress output
+  --no-color            Disable ANSI color and style formatting
+  --json                Output response in structured JSON format
+  --accept-ai-consent   Pre-configure AI consent as granted and bypass
+                        onboarding wizard
+  --decline-ai-consent  Pre-configure AI consent as declined and bypass
+                        onboarding wizard
+  --defer-model-download
+                        Skip automatic AI model download and use local
+                        keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
+  --skip-wizard         Bypass onboarding wizard modal during startup
+  --non-interactive     Run in non-interactive mode and bypass interactive
+                        modal dialogs
+```
+
+###### `daemon autostart enable`
+```text
+usage: smart-autosorter daemon autostart enable [-h]
+                                                [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                                [--create-profile] [-q]
+                                                [--no-color] [--json]
+                                                [--accept-ai-consent | --decline-ai-consent]
+                                                [--defer-model-download]
+                                                [--prefetch-without-runtime]
+                                                [--skip-wizard]
+                                                [--non-interactive]
+                                                [--backend {auto,systemd,xdg}]
+
+options:
+  -h, --help            show this help message and exit
+  --settings-file SETTINGS_FILE
+                        Path to an explicit Sortify settings.json file
+  --profile PROFILE     Named configuration profile under
+                        ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
+  -q, --quiet           Suppress informational prints and non-essential
+                        progress output
+  --no-color            Disable ANSI color and style formatting
+  --json                Output response in structured JSON format
+  --accept-ai-consent   Pre-configure AI consent as granted and bypass
+                        onboarding wizard
+  --decline-ai-consent  Pre-configure AI consent as declined and bypass
+                        onboarding wizard
+  --defer-model-download
+                        Skip automatic AI model download and use local
+                        keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
+  --skip-wizard         Bypass onboarding wizard modal during startup
+  --non-interactive     Run in non-interactive mode and bypass interactive
+                        modal dialogs
+  --backend {auto,systemd,xdg}
+                        Linux autostart backend override (auto, systemd, xdg)
+```
+
+###### `daemon autostart disable`
+```text
+usage: smart-autosorter daemon autostart disable [-h]
+                                                 [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                                 [--create-profile] [-q]
+                                                 [--no-color] [--json]
+                                                 [--accept-ai-consent | --decline-ai-consent]
+                                                 [--defer-model-download]
+                                                 [--prefetch-without-runtime]
+                                                 [--skip-wizard]
+                                                 [--non-interactive]
+
+options:
+  -h, --help            show this help message and exit
+  --settings-file SETTINGS_FILE
+                        Path to an explicit Sortify settings.json file
+  --profile PROFILE     Named configuration profile under
+                        ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
+  -q, --quiet           Suppress informational prints and non-essential
+                        progress output
+  --no-color            Disable ANSI color and style formatting
+  --json                Output response in structured JSON format
+  --accept-ai-consent   Pre-configure AI consent as granted and bypass
+                        onboarding wizard
+  --decline-ai-consent  Pre-configure AI consent as declined and bypass
+                        onboarding wizard
+  --defer-model-download
+                        Skip automatic AI model download and use local
+                        keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
+  --skip-wizard         Bypass onboarding wizard modal during startup
+  --non-interactive     Run in non-interactive mode and bypass interactive
+                        modal dialogs
+```
+
+###### `daemon autostart status`
+```text
+usage: smart-autosorter daemon autostart status [-h]
+                                                [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                                [--create-profile] [-q]
+                                                [--no-color] [--json]
+                                                [--accept-ai-consent | --decline-ai-consent]
+                                                [--defer-model-download]
+                                                [--prefetch-without-runtime]
+                                                [--skip-wizard]
+                                                [--non-interactive]
+
+options:
+  -h, --help            show this help message and exit
+  --settings-file SETTINGS_FILE
+                        Path to an explicit Sortify settings.json file
+  --profile PROFILE     Named configuration profile under
+                        ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
+  -q, --quiet           Suppress informational prints and non-essential
+                        progress output
+  --no-color            Disable ANSI color and style formatting
+  --json                Output response in structured JSON format
+  --accept-ai-consent   Pre-configure AI consent as granted and bypass
+                        onboarding wizard
+  --decline-ai-consent  Pre-configure AI consent as declined and bypass
+                        onboarding wizard
+  --defer-model-download
+                        Skip automatic AI model download and use local
+                        keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
+  --skip-wizard         Bypass onboarding wizard modal during startup
+  --non-interactive     Run in non-interactive mode and bypass interactive
+                        modal dialogs
+```
+
+###### `daemon schedule`
+```text
+usage: smart-autosorter daemon schedule [-h]
+                                        [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                        [--create-profile] [-q] [--no-color]
+                                        [--json]
+                                        [--accept-ai-consent | --decline-ai-consent]
+                                        [--defer-model-download]
+                                        [--prefetch-without-runtime]
+                                        [--skip-wizard] [--non-interactive]
+                                        SUBACTION ...
+
+positional arguments:
+  SUBACTION             Scheduled sweep operations (set, clear, status)
+    set                 Configure a periodic user-level scheduled sweep
+    clear               Remove user-level scheduled daemon sweep
+    status              Show current user-level scheduled daemon sweep status
+
+options:
+  -h, --help            show this help message and exit
+  --settings-file SETTINGS_FILE
+                        Path to an explicit Sortify settings.json file
+  --profile PROFILE     Named configuration profile under
+                        ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
+  -q, --quiet           Suppress informational prints and non-essential
+                        progress output
+  --no-color            Disable ANSI color and style formatting
+  --json                Output response in structured JSON format
+  --accept-ai-consent   Pre-configure AI consent as granted and bypass
+                        onboarding wizard
+  --decline-ai-consent  Pre-configure AI consent as declined and bypass
+                        onboarding wizard
+  --defer-model-download
+                        Skip automatic AI model download and use local
+                        keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
+  --skip-wizard         Bypass onboarding wizard modal during startup
+  --non-interactive     Run in non-interactive mode and bypass interactive
+                        modal dialogs
+```
+
+###### `daemon schedule set`
+```text
+usage: smart-autosorter daemon schedule set [-h]
+                                            [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                            [--create-profile] [-q]
+                                            [--no-color] [--json]
+                                            [--accept-ai-consent | --decline-ai-consent]
+                                            [--defer-model-download]
+                                            [--prefetch-without-runtime]
+                                            [--skip-wizard]
+                                            [--non-interactive] [--time TIME]
+                                            [--day DAY]
+                                            [interval]
+
+positional arguments:
+  interval              Schedule cadence (every-30m, hourly, daily, weekly)
+
+options:
+  -h, --help            show this help message and exit
+  --settings-file SETTINGS_FILE
+                        Path to an explicit Sortify settings.json file
+  --profile PROFILE     Named configuration profile under
+                        ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
+  -q, --quiet           Suppress informational prints and non-essential
+                        progress output
+  --no-color            Disable ANSI color and style formatting
+  --json                Output response in structured JSON format
+  --accept-ai-consent   Pre-configure AI consent as granted and bypass
+                        onboarding wizard
+  --decline-ai-consent  Pre-configure AI consent as declined and bypass
+                        onboarding wizard
+  --defer-model-download
+                        Skip automatic AI model download and use local
+                        keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
+  --skip-wizard         Bypass onboarding wizard modal during startup
+  --non-interactive     Run in non-interactive mode and bypass interactive
+                        modal dialogs
+  --time TIME           24-hour HH:MM time for daily or weekly daemon schedule
+                        set (default: 02:00)
+  --day DAY             Weekday (sun..sat) for weekly daemon schedule set
+                        (default: sun)
+```
+
+###### `daemon schedule clear`
+```text
+usage: smart-autosorter daemon schedule clear [-h]
+                                              [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                              [--create-profile] [-q]
+                                              [--no-color] [--json]
+                                              [--accept-ai-consent | --decline-ai-consent]
+                                              [--defer-model-download]
+                                              [--prefetch-without-runtime]
+                                              [--skip-wizard]
+                                              [--non-interactive]
+
+options:
+  -h, --help            show this help message and exit
+  --settings-file SETTINGS_FILE
+                        Path to an explicit Sortify settings.json file
+  --profile PROFILE     Named configuration profile under
+                        ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
+  -q, --quiet           Suppress informational prints and non-essential
+                        progress output
+  --no-color            Disable ANSI color and style formatting
+  --json                Output response in structured JSON format
+  --accept-ai-consent   Pre-configure AI consent as granted and bypass
+                        onboarding wizard
+  --decline-ai-consent  Pre-configure AI consent as declined and bypass
+                        onboarding wizard
+  --defer-model-download
+                        Skip automatic AI model download and use local
+                        keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
+  --skip-wizard         Bypass onboarding wizard modal during startup
+  --non-interactive     Run in non-interactive mode and bypass interactive
+                        modal dialogs
+```
+
+###### `daemon schedule status`
+```text
+usage: smart-autosorter daemon schedule status [-h]
+                                               [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                               [--create-profile] [-q]
+                                               [--no-color] [--json]
+                                               [--accept-ai-consent | --decline-ai-consent]
+                                               [--defer-model-download]
+                                               [--prefetch-without-runtime]
+                                               [--skip-wizard]
+                                               [--non-interactive]
+
+options:
+  -h, --help            show this help message and exit
+  --settings-file SETTINGS_FILE
+                        Path to an explicit Sortify settings.json file
+  --profile PROFILE     Named configuration profile under
+                        ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
+  -q, --quiet           Suppress informational prints and non-essential
+                        progress output
+  --no-color            Disable ANSI color and style formatting
+  --json                Output response in structured JSON format
+  --accept-ai-consent   Pre-configure AI consent as granted and bypass
+                        onboarding wizard
+  --decline-ai-consent  Pre-configure AI consent as declined and bypass
+                        onboarding wizard
+  --defer-model-download
+                        Skip automatic AI model download and use local
+                        keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
+  --skip-wizard         Bypass onboarding wizard modal during startup
+  --non-interactive     Run in non-interactive mode and bypass interactive
+                        modal dialogs
 ```
 
 ##### `diagnostics`

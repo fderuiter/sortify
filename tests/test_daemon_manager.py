@@ -2361,7 +2361,7 @@ def test_cli_daemon_events_limit_plain_and_json(
     assert recorded_calls[-1] == ("recent_events", {"limit": 2})
     assert json_out == sample_payload
 
-    # Negative --limit exits with CLI error
+    # Negative --limit exits with usage error (exit code 2)
     with pytest.raises(SystemExit) as exc_info:
         handle_daemon_command(
             parser.parse_args(
@@ -2369,7 +2369,7 @@ def test_cli_daemon_events_limit_plain_and_json(
             ),
             settings,
         )
-    assert exc_info.value.code == 1
+    assert exc_info.value.code == 2
     err_out = json.loads(capsys.readouterr().out)
     assert err_out["status"] == "error"
 
@@ -2426,3 +2426,187 @@ def test_daemon_lightweight_subcommands_skip_daemon_and_watchdog_imports(
         m for m in loaded if m == "watchdog" or m.startswith("watchdog.")
     )
     assert watchdog_modules == []
+
+
+def test_daemon_start_rejects_dry_run_at_parse_time_with_zero_side_effects(
+    tmp_path: Path,
+) -> None:
+    """daemon start --dry-run <dir> fails at parse time with exit code 2, without saving or spawning."""
+    app_dir = tmp_path / "app_state"
+    app_dir.mkdir()
+    settings_path = app_dir / "settings.json"
+    initial_settings = {"WATCH_DIRECTORIES": []}
+    settings_path.write_text(json.dumps(initial_settings), encoding="utf-8")
+    watch_dir = tmp_path / "inbox"
+    watch_dir.mkdir()
+
+    proc = _run_cli(
+        [
+            "daemon",
+            "start",
+            "--dry-run",
+            str(watch_dir),
+            "--settings-file",
+            str(settings_path),
+        ],
+        cwd=tmp_path,
+        app_dir=app_dir,
+    )
+    assert proc.returncode == 2
+    assert "--dry-run" in proc.stderr
+    assert json.loads(settings_path.read_text(encoding="utf-8")) == initial_settings
+    assert read_pid_file(str(watch_dir)) is None
+
+    proc_json = _run_cli(
+        [
+            "daemon",
+            "start",
+            "--dry-run",
+            str(watch_dir),
+            "--settings-file",
+            str(settings_path),
+            "--json",
+        ],
+        cwd=tmp_path,
+        app_dir=app_dir,
+    )
+    assert proc_json.returncode == 2
+    payload = json.loads(proc_json.stdout)
+    assert payload["status"] == "error"
+    assert "--dry-run" in payload["message"]
+    assert json.loads(settings_path.read_text(encoding="utf-8")) == initial_settings
+
+
+def test_daemon_nested_subparsers_scoped_help_output() -> None:
+    """Each daemon action and nested subaction renders scoped --help output."""
+    import contextlib
+    import io
+
+    from app.main import build_parser
+
+    parser = build_parser()
+
+    def _capture_help(argv: list[str]) -> str:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), pytest.raises(SystemExit) as exc_info:
+            parser.parse_args(argv)
+        assert exc_info.value.code == 0
+        return buf.getvalue()
+
+    start_help = _capture_help(["daemon", "start", "--help"])
+    for expected in ("--all", "--foreground", "--no-save", "--target", "--strategy"):
+        assert expected in start_help
+    for forbidden in (
+        "--dry-run",
+        "--flush-trash",
+        "--time",
+        "--day",
+        "--backend",
+        "--limit",
+        "--watch",
+    ):
+        assert forbidden not in start_help
+
+    sched_set_help = _capture_help(["daemon", "schedule", "set", "--help"])
+    for expected in ("--time", "--day", "interval"):
+        assert expected in sched_set_help
+    for forbidden in ("--dry-run", "--backend", "--limit", "--watch", "--foreground"):
+        assert forbidden not in sched_set_help
+
+    auto_enable_help = _capture_help(["daemon", "autostart", "enable", "--help"])
+    assert "--backend" in auto_enable_help
+    for forbidden in ("--dry-run", "--time", "--day", "--limit", "--watch"):
+        assert forbidden not in auto_enable_help
+
+    run_all_help = _capture_help(["daemon", "run-all", "--help"])
+    for expected in ("--dry-run", "--flush-trash", "--strategy"):
+        assert expected in run_all_help
+    for forbidden in ("--foreground", "--no-save", "--backend", "--limit", "--watch"):
+        assert forbidden not in run_all_help
+
+    status_help = _capture_help(["daemon", "status", "--help"])
+    assert "--watch" in status_help
+    for forbidden in ("--dry-run", "--all", "--limit", "--strategy"):
+        assert forbidden not in status_help
+
+    events_help = _capture_help(["daemon", "events", "--help"])
+    assert "--limit" in events_help
+    for forbidden in ("--dry-run", "--watch", "--all", "--strategy"):
+        assert forbidden not in events_help
+
+    list_help = _capture_help(["daemon", "list", "--help"])
+    for forbidden in ("--dry-run", "--target", "--all", "--limit", "--watch"):
+        assert forbidden not in list_help
+
+
+@pytest.mark.parametrize(
+    "bad_args_template",
+    [
+        ["daemon"],
+        ["daemon", "bogus"],
+        ["daemon", "start"],
+        ["daemon", "start", "--all", "{d1}"],
+        ["daemon", "start", "--all", "--foreground"],
+        ["daemon", "start", "{d1}", "--target", "{d2}"],
+        ["daemon", "watch"],
+        ["daemon", "watch", "add"],
+        ["daemon", "autostart"],
+        ["daemon", "schedule"],
+        ["daemon", "schedule", "set"],
+        ["daemon", "events", "{d1}", "--limit", "-1"],
+        ["--duplicates", "skip", "daemon", "status", "{d1}"],
+    ],
+)
+def test_daemon_usage_and_argument_errors_exit_code_2(
+    tmp_path: Path,
+    bad_args_template: list[str],
+) -> None:
+    """All daemon usage and argument errors exit with code 2 in plain and --json modes."""
+    app_dir = tmp_path / "app_state"
+    d1 = tmp_path / "dir_one"
+    d2 = tmp_path / "dir_two"
+    d1.mkdir()
+    d2.mkdir()
+    argv = [tok.format(d1=str(d1), d2=str(d2)) for tok in bad_args_template]
+
+    plain_proc = _run_cli(argv, cwd=tmp_path, app_dir=app_dir)
+    assert plain_proc.returncode == 2, (
+        f"Expected exit 2 for {argv}: {plain_proc.stderr}"
+    )
+
+    json_proc = _run_cli([*argv, "--json"], cwd=tmp_path, app_dir=app_dir)
+    assert json_proc.returncode == 2, f"Expected exit 2 for {argv} --json"
+    payload = json.loads(json_proc.stdout)
+    assert payload["status"] == "error"
+
+
+def test_top_level_typo_reports_invalid_choice_while_legacy_directory_still_works(
+    tmp_path: Path,
+) -> None:
+    """Misspelled subcommands like 'sortt <dir>' report 'sortt' with exit 2, while '<dir>' still works."""
+    app_dir = tmp_path / "app_state"
+    target_dir = tmp_path / "target_folder"
+    target_dir.mkdir()
+    (target_dir / "note.txt").write_text("hello", encoding="utf-8")
+
+    typo_with_dir = _run_cli(
+        ["sortt", str(target_dir)],
+        cwd=tmp_path,
+        app_dir=app_dir,
+    )
+    assert typo_with_dir.returncode == 2
+    assert "sortt" in typo_with_dir.stderr
+    assert "invalid choice" in typo_with_dir.stderr
+
+    bare_typo = _run_cli(["sortt"], cwd=tmp_path, app_dir=app_dir)
+    assert bare_typo.returncode == 2
+    assert "sortt" in bare_typo.stderr
+    assert "invalid choice" in bare_typo.stderr
+
+    legacy_dir = _run_cli(
+        [str(target_dir), "--non-interactive", "--json"],
+        cwd=tmp_path,
+        app_dir=app_dir,
+    )
+    assert legacy_dir.returncode == 0, legacy_dir.stderr
+    assert "invalid choice" not in legacy_dir.stderr

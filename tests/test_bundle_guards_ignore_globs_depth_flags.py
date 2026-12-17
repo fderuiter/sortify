@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import pytest
 from pydantic import ValidationError
@@ -610,31 +610,50 @@ def test_cli_depth_flags_transient_across_sort_scan_drop_daemon_and_rejected_els
     assert "top_invoice.txt" in json.dumps(drop_payload["results"])
     assert "deep_invoice.txt" not in json.dumps(drop_payload["results"])
 
-    # 5. daemon accepts --max-depth / --recursive / --no-recursive
+    # 5. sorting daemon actions (start, run-all) accept --max-depth / --recursive / --no-recursive
+    captured_depth: dict[str, int] = {}
+
+    def _fake_run_all(
+        settings_obj, *, dry_run: bool = False, flush_trash: bool = False
+    ):
+        captured_depth["scan_max_depth"] = settings_obj.SCAN_MAX_DEPTH
+        return {
+            "action": "run-all",
+            "status": "success",
+            "dry_run": dry_run,
+            "total": 1,
+            "succeeded": 1,
+            "failed": 0,
+            "results": [],
+        }
+
     with patch(
-        "app.core.ipc.DaemonIPCClient.send_command",
-        new=AsyncMock(
-            return_value={
-                "status": "running",
-                "pid": 1234,
-                "base_dir": str(ws),
-                "uptime_seconds": 5,
-                "queue_depth": 0,
-                "max_queue_capacity": 1000,
-                "active_workers": 1,
-                "is_moving": False,
-                "active_triage_paths": [],
-            }
-        ),
+        "app.core.daemon.run_all_watch_directories",
+        side_effect=_fake_run_all,
     ):
         code, stdout, stderr = _invoke_cli(
-            ["daemon", "status", str(ws), "--max-depth", "2", "--json"],
+            ["daemon", "run-all", "--dry-run", "--max-depth", "2", "--json"],
             cwd=tmp_path,
             app_dir=app_dir,
             keys_dir=keys_dir,
             monkeypatch=monkeypatch,
         )
     assert code == 0, stderr
+    assert captured_depth["scan_max_depth"] == 2
+
+    with patch(
+        "app.core.daemon.spawn_detached_daemon",
+        return_value={"status": "started", "pid": 1234, "base_dir": str(ws)},
+    ) as mock_spawn:
+        code, stdout, stderr = _invoke_cli(
+            ["daemon", "start", str(ws), "--no-save", "--recursive", "--json"],
+            cwd=tmp_path,
+            app_dir=app_dir,
+            keys_dir=keys_dir,
+            monkeypatch=monkeypatch,
+        )
+    assert code == 0, stderr
+    assert "--recursive" in (mock_spawn.call_args.kwargs.get("extra_args") or [])
 
     # Persisted SCAN_MAX_DEPTH in settings.json is completely unchanged across all CLI runs
     persisted_after = json.loads(
@@ -661,11 +680,13 @@ def test_cli_depth_flags_transient_across_sort_scan_drop_daemon_and_rejected_els
         )
         assert code == 2, f"Expected exit code 2 for {invalid_argv}, got {code}"
 
-    # 7. Non-sorting subcommands reject --max-depth, --recursive, and --no-recursive with exit code 2
+    # 7. Non-sorting subcommands (including non-sorting daemon actions) reject --max-depth, --recursive, and --no-recursive with exit code 2
     parser = build_parser()
     for bad_subcmd_argv in (
         ["config", "--show", "--max-depth", "2"],
         ["config", "--show", "--recursive"],
+        ["daemon", "status", str(ws), "--max-depth", "2"],
+        ["daemon", "list", "--recursive"],
         ["undo", "--list", "--no-recursive"],
         ["ledger", "status", "--max-depth", "1"],
         ["quarantine", "list", "--recursive"],

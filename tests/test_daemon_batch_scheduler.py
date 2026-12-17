@@ -560,7 +560,7 @@ def test_cli_daemon_all_flag_validation_and_os_commands(tmp_path: Path) -> None:
         cwd=tmp_path,
         app_dir=app_dir,
     )
-    assert conflict.returncode == 1
+    assert conflict.returncode == 2
     assert "Cannot combine '--all'" in conflict.stdout + conflict.stderr
 
     fg_conflict = _run_cli(
@@ -568,7 +568,7 @@ def test_cli_daemon_all_flag_validation_and_os_commands(tmp_path: Path) -> None:
         cwd=tmp_path,
         app_dir=app_dir,
     )
-    assert fg_conflict.returncode == 1
+    assert fg_conflict.returncode == 2
     assert "--foreground" in fg_conflict.stdout + fg_conflict.stderr
 
     # Test CLI autostart (using XDG backend on Linux to avoid touching host systemd)

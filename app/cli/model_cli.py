@@ -11,7 +11,10 @@ from typing import TYPE_CHECKING, Any
 from app.cli.confirmation import add_confirmation_args, require_confirmation
 from app.cli.dry_run import build_dry_run_payload
 from app.cli.error_emitter import emit_cli_error
-from app.cli.settings_args import build_global_subparser_parent
+from app.cli.settings_args import (
+    DAEMON_SORT_OVERRIDE_ACTIONS,
+    build_global_subparser_parent,
+)
 
 if TYPE_CHECKING:
     from app.config import AppSettings
@@ -23,7 +26,19 @@ logger = logging.getLogger(__name__)
 DEFAULT_MODEL_URL: str | None = None
 
 _DAEMON_IPC_CONTROL_ACTIONS: frozenset[str] = frozenset(
-    {"status", "stop", "pause", "resume", "health", "metrics"}
+    {
+        "status",
+        "stop",
+        "pause",
+        "resume",
+        "health",
+        "metrics",
+        "events",
+        "list",
+        "watch",
+        "autostart",
+        "schedule",
+    }
 )
 
 _LAZY_DOWNLOADER_EXPORTS: frozenset[str] = frozenset(
@@ -90,7 +105,10 @@ def maybe_provision_model_for_cli_consent(
         return
     if subcommand == "daemon":
         daemon_action = str(getattr(args, "action", "") or "").strip().lower()
-        if daemon_action in _DAEMON_IPC_CONTROL_ACTIONS:
+        if daemon_action and (
+            daemon_action in _DAEMON_IPC_CONTROL_ACTIONS
+            or daemon_action not in DAEMON_SORT_OVERRIDE_ACTIONS
+        ):
             return
     if (
         _flag_enabled(args, "defer_model_download")

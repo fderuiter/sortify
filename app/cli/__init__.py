@@ -40,12 +40,14 @@ def json_default(obj: Any) -> Any:
 
 def register_cli_subcommands(subparsers: argparse._SubParsersAction) -> None:
     """Register core domain subcommand subparsers into the central parser."""
+    from app.cli.daemon_cli import register_subparser as register_daemon
     from app.cli.diagnostics_cli import register_subparser as register_diagnostics
     from app.cli.ledger_cli import register_subparser as register_ledger
     from app.cli.model_cli import register_subparser as register_model
     from app.cli.quarantine_cli import register_subparser as register_quarantine
     from app.cli.rules_cli import register_subparser as register_rules
 
+    register_daemon(subparsers)
     register_diagnostics(subparsers)
     register_ledger(subparsers)
     register_model(subparsers)
@@ -56,7 +58,11 @@ def register_cli_subcommands(subparsers: argparse._SubParsersAction) -> None:
 def handle_cli_command(args: argparse.Namespace, settings: AppSettings) -> bool:
     """Dispatch command to domain CLI handlers. Returns True if handled."""
     subcmd = getattr(args, "subcommand", None)
-    if subcmd == "diagnostics":
+    if subcmd == "daemon":
+        from app.cli.daemon_cli import handle_daemon_command
+
+        return handle_daemon_command(args, settings)
+    elif subcmd == "diagnostics":
         from app.cli.diagnostics_cli import handle_diagnostics_command
 
         return handle_diagnostics_command(args, settings)

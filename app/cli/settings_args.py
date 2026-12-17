@@ -3,14 +3,21 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import os
+import sys
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal
+
+if TYPE_CHECKING:
+    from app.config import AppSettings
 
 _DEFAULT_SETTINGS_HELP = "Path to an explicit Sortify settings.json file"
 
 SORT_OVERRIDE_SUBCOMMANDS: frozenset[str] = frozenset(
     {"sort", "scan", "drop", "daemon"}
 )
+DAEMON_SORT_OVERRIDE_ACTIONS: frozenset[str] = frozenset({"start", "run-all"})
 TUI_SUPPORTED_SUBCOMMANDS: frozenset[str] = frozenset({"sort", "scan", "drop"})
 
 
@@ -236,6 +243,8 @@ def _parse_scan_max_depth(raw: str) -> int:
 def should_apply_sort_overrides(args: argparse.Namespace) -> bool:
     """Return ``True`` when the active CLI invocation accepts transient sort overrides."""
     subcmd = getattr(args, "subcommand", None)
+    if subcmd == "daemon":
+        return getattr(args, "action", None) in DAEMON_SORT_OVERRIDE_ACTIONS
     return subcmd is None or subcmd in SORT_OVERRIDE_SUBCOMMANDS
 
 
@@ -252,31 +261,182 @@ def validate_cross_level_cli_flags(
         )
 
     subcmd = getattr(ns, "subcommand", None)
-    if subcmd is not None and subcmd not in SORT_OVERRIDE_SUBCOMMANDS:
+    if subcmd is not None and not should_apply_sort_overrides(ns):
+        action = getattr(ns, "action", None) if subcmd == "daemon" else None
+        scope_label = f"{subcmd} {action}" if action else subcmd
         if getattr(ns, "duplicates", None) is not None:
             parser.error(
-                f"unrecognized arguments: --duplicates (not supported with '{subcmd}')"
+                f"unrecognized arguments: --duplicates (not supported with '{scope_label}')"
             )
         if getattr(ns, "detect_original_by", None) is not None:
             parser.error(
-                f"unrecognized arguments: --detect-original-by (not supported with '{subcmd}')"
+                f"unrecognized arguments: --detect-original-by (not supported with '{scope_label}')"
             )
         if getattr(ns, "max_depth", None) is not None:
             parser.error(
-                f"unrecognized arguments: --max-depth (not supported with '{subcmd}')"
+                f"unrecognized arguments: --max-depth (not supported with '{scope_label}')"
             )
         if getattr(ns, "preserve_hierarchy", None) is not None:
             parser.error(
-                f"unrecognized arguments: --preserve-hierarchy (not supported with '{subcmd}')"
+                f"unrecognized arguments: --preserve-hierarchy (not supported with '{scope_label}')"
             )
         if bool(getattr(ns, "recursive", False)):
             parser.error(
-                f"unrecognized arguments: --recursive (not supported with '{subcmd}')"
+                f"unrecognized arguments: --recursive (not supported with '{scope_label}')"
             )
         if bool(getattr(ns, "no_recursive", False)):
             parser.error(
-                f"unrecognized arguments: --no-recursive (not supported with '{subcmd}')"
+                f"unrecognized arguments: --no-recursive (not supported with '{scope_label}')"
             )
+
+
+def _extract_bool_arg(
+    args: argparse.Namespace, attr: str, default: bool = False
+) -> bool:
+    """Read a boolean flag from the CLI args namespace, defaulting when absent."""
+    return bool(getattr(args, attr, default))
+
+
+def _persist_settings_sync(settings: AppSettings) -> None:
+    """Flush pending debounced save timer and persist settings synchronously."""
+    timer = getattr(settings, "_save_timer", None)
+    if timer is not None:
+        with contextlib.suppress(RuntimeError, OSError, AttributeError):
+            timer.cancel()
+    if hasattr(settings, "_save"):
+        settings._save()
+
+
+def apply_global_cli_flags(settings: AppSettings, args: argparse.Namespace) -> None:
+    """Apply global AI consent, wizard-bypass, and non-interactive CLI/env flags."""
+    accept_consent = _extract_bool_arg(args, "accept_ai_consent")
+    decline_consent = _extract_bool_arg(args, "decline_ai_consent")
+    skip_wizard = _extract_bool_arg(args, "skip_wizard")
+    non_interactive_flag = _extract_bool_arg(args, "non_interactive")
+
+    env_consent = os.environ.get("SORTIFY_AI_CONSENT")
+    env_non_interactive = os.environ.get("NON_INTERACTIVE")
+
+    # CLI consent flags persist to user settings and take precedence over env vars
+    if accept_consent:
+        settings.AI_CONSENT_GRANTED = True
+        _persist_settings_sync(settings)
+    elif decline_consent:
+        from app.core.consent import revoke_ai_consent_core
+
+        revoke_ai_consent_core(
+            settings,
+            persist_settings=lambda: _persist_settings_sync(settings),
+            async_purge=False,
+        )
+    elif env_consent is not None:
+        env_consent_clean = env_consent.strip().lower()
+        if env_consent_clean in ("1", "true", "yes", "on"):
+            settings.override("AI_CONSENT_GRANTED", True)
+        elif env_consent_clean in ("0", "false", "no", "off"):
+            settings.override("AI_CONSENT_GRANTED", False)
+
+    # Bypass TUI onboarding wizard when consent or skip flags are provided,
+    # while only enabling non-interactive mode when explicitly requested.
+    is_non_interactive_env = bool(
+        env_non_interactive
+        and env_non_interactive.strip().lower() in ("1", "true", "yes", "on")
+    )
+    if (
+        skip_wizard
+        or non_interactive_flag
+        or is_non_interactive_env
+        or accept_consent
+        or decline_consent
+    ):
+        object.__setattr__(settings, "_skip_wizard", True)
+        if settings.AI_CONSENT_GRANTED is None:
+            settings.override("AI_CONSENT_GRANTED", False)
+
+    if non_interactive_flag or is_non_interactive_env:
+        object.__setattr__(settings, "_non_interactive", True)
+
+
+def apply_config_overrides(settings: AppSettings, args: argparse.Namespace) -> None:
+    """Apply command-line argument overrides and persist explicit CLI consent flags."""
+    max_folders = getattr(args, "max_folders", None)
+    if max_folders is not None:
+        settings.override("MAX_FOLDERS", max_folders)
+
+    strategy = getattr(args, "strategy", None)
+    if strategy is not None:
+        settings.override("SORTING_STRATEGY", strategy)
+
+    conflict_policy = getattr(args, "conflict_policy", None)
+    if conflict_policy is not None:
+        settings.override("CONFLICT_POLICY", conflict_policy)
+
+    contextual_renaming = getattr(args, "contextual_renaming", None)
+    if contextual_renaming is not None:
+        settings.override("CONTEXTUAL_RENAMING", contextual_renaming)
+
+    duplicates = getattr(args, "duplicates", None)
+    if duplicates is not None:
+        settings.override("DUPLICATE_ACTION", duplicates)
+
+    detect_original_by = getattr(args, "detect_original_by", None)
+    if detect_original_by is not None:
+        settings.override("DETECT_ORIGINAL_BY", detect_original_by)
+
+    preserve_hierarchy = getattr(args, "preserve_hierarchy", None)
+    if preserve_hierarchy is not None:
+        settings.override("PRESERVE_HIERARCHY", preserve_hierarchy)
+
+    max_depth = getattr(args, "max_depth", None)
+    has_recursive = _extract_bool_arg(args, "recursive")
+    has_no_recursive = _extract_bool_arg(args, "no_recursive")
+    explicit_depth_flag = max_depth is not None or has_recursive or has_no_recursive
+    if max_depth is not None:
+        settings.override("SCAN_MAX_DEPTH", max_depth)
+    elif has_recursive:
+        settings.override("SCAN_MAX_DEPTH", 20)
+    elif has_no_recursive:
+        settings.override("SCAN_MAX_DEPTH", 0)
+
+    if getattr(settings, "PRESERVE_HIERARCHY", False):
+        current_depth = getattr(settings, "SCAN_MAX_DEPTH", 0)
+        if current_depth == 0:
+            if preserve_hierarchy is True and not explicit_depth_flag:
+                settings.override("SCAN_MAX_DEPTH", 5)
+            elif not getattr(args, "quiet", False):
+                print(
+                    "Warning: Preserve Folder Hierarchy is enabled while Max Scan Depth is 0; "
+                    "no nested subfolders will be scanned. Pass --max-depth 5 to include subfolders.",
+                    file=sys.stderr,
+                )
+
+    apply_global_cli_flags(settings, args)
+
+
+def serialize_json_payload(obj: Any) -> Any:
+    """Lazily delegate JSON serialization normalization to ``app.core.domain_contracts``."""
+    from app.core.domain_contracts import _make_json_serializable
+
+    return _make_json_serializable(obj)
+
+
+def validate_headless_duplicate_mode(
+    args: argparse.Namespace, settings: AppSettings
+) -> None:
+    """Reject ``--duplicates review`` (or configured ``review``) in headless CLI execution."""
+    from app.cli.error_emitter import emit_cli_error
+    from app.core.plan_format import validate_duplicate_mode_for_headless
+
+    err_msg = validate_duplicate_mode_for_headless(
+        getattr(settings, "DUPLICATE_ACTION", "off"),
+        is_tui=False,
+    )
+    if err_msg:
+        emit_cli_error(
+            err_msg,
+            json_mode=bool(getattr(args, "json", False)),
+            exit_code=2,
+        )
 
 
 def add_settings_source_args(
