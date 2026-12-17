@@ -13,7 +13,7 @@ on:
 # concurrent dispatches queue behind the active main run without cancelling
 # it (documentation deployment runs independently in .github/workflows/docs.yml).
 concurrency:
-  group: ci-${{ (github.ref == 'refs/heads/main' && 'main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && format('{0}:{1}', github.event.pull_request.head.repo.full_name, github.head_ref)) || github.head_ref || github.ref_name }}
+  group: ci-${{ (github.ref == 'refs/heads/main' && 'main') || (github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number)) || github.head_ref || github.ref_name }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # Least privilege: deny all permissions at workflow level; each job requests only what it needs.
