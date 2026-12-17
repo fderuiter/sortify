@@ -553,3 +553,275 @@ def test_process_sorting_plan_bounded_stat_syscalls(
         f"Expected bounded stat/lstat syscalls (< {num_files * 5}), got {total_syscalls} "
         f"(stat={syscall_counts['stat']}, lstat={syscall_counts['lstat']})"
     )
+
+
+def test_extract_keyphrases_semantic_batches_candidates_and_matches_sequential() -> (
+    None
+):
+    """extract_keyphrases_semantic embeds candidates in one batch call and matches sequential ranking."""
+
+    def _deterministic_vec(text: str) -> list[float]:
+        low = (text or "").lower()
+        if len(low) > 40:
+            return [0.99, 0.14, 0.0]
+        if "quarterly" in low and "tax" in low:
+            return [0.99, 0.14, 0.0]
+        if "assessment" in low:
+            return [0.92, 0.39, 0.0]
+        if "corporate" in low and "filing" in low:
+            return [0.88, 0.47, 0.0]
+        if "tax" in low or "quarterly" in low:
+            return [0.85, 0.52, 0.0]
+        return [0.05, 0.99, 0.0]
+
+    class SequentialOnlyManager:
+        is_mock = False
+        is_degraded = False
+
+        def __init__(self) -> None:
+            self.single_calls: list[str] = []
+
+        def is_reconstruction_active(self) -> bool:
+            return False
+
+        def generate_embedding(self, text: str) -> list[float]:
+            self.single_calls.append(text)
+            return _deterministic_vec(text)
+
+    class BatchedManager(SequentialOnlyManager):
+        def __init__(self) -> None:
+            super().__init__()
+            self.batch_calls: list[list[str]] = []
+
+        def generate_embeddings_batch(
+            self, texts: list[str], batch_size: int = 32
+        ) -> list[list[float]]:
+            assert batch_size >= len(texts)
+            self.batch_calls.append(list(texts))
+            return [_deterministic_vec(t) for t in texts]
+
+    doc_text = (
+        "Invoice Date: 2024-03-28. "
+        "item item item item quarterly tax assessment summary for corporate filing "
+        "including revenue schedule depreciation ledger amortization balance statement "
+        "compliance audit payroll deduction withholding credit voucher receipt."
+    )
+
+    seq_mgr = SequentialOnlyManager()
+    batch_mgr = BatchedManager()
+
+    seq_terms = ContextExtractor.extract_keyphrases_semantic(
+        doc_text, seq_mgr, max_keywords=3
+    )
+    batch_terms = ContextExtractor.extract_keyphrases_semantic(
+        doc_text, batch_mgr, max_keywords=3
+    )
+
+    assert seq_terms is not None
+    assert batch_terms == seq_terms
+    # Batched mode uses exactly 1 document call + 1 candidate batch call = 2 ONNX passes
+    assert len(batch_mgr.single_calls) == 1
+    assert len(batch_mgr.batch_calls) == 1
+    assert len(batch_mgr.batch_calls[0]) > 1
+    # Sequential fallback still works when generate_embeddings_batch is absent
+    assert len(seq_mgr.single_calls) == 1 + len(batch_mgr.batch_calls[0])
+
+
+def test_process_sorting_plan_gates_unrenamed_and_non_keyword_templates_from_onnx() -> (
+    None
+):
+    """Regression: ineligible, well-named, and {date}_{stem} template files must trigger 0 ONNX calls."""
+
+    class SpyEmbeddingManager:
+        is_mock = False
+        is_degraded = False
+
+        def __init__(self) -> None:
+            self.single_calls = 0
+            self.batch_calls = 0
+
+        def is_reconstruction_active(self) -> bool:
+            return False
+
+        def generate_embedding(self, text: str) -> list[float]:
+            self.single_calls += 1
+            return [0.99, 0.14, 0.0]
+
+        def generate_embeddings_batch(
+            self, texts: list[str], batch_size: int = 32
+        ) -> list[list[float]]:
+            self.batch_calls += 1
+            return [[0.99, 0.14, 0.0] for _ in texts]
+
+    # 1. Contextual renaming enabled without template: locked, excluded, well-named files => 0 ONNX calls
+    spy1 = SpyEmbeddingManager()
+    settings1 = Settings(
+        CONTEXTUAL_RENAMING=True,
+        AI_CONSENT_GRANTED=True,
+        AI_ASSISTED_NAMING=True,
+    )
+    engine1 = FileRenamerEngine(runtime_settings=settings1, embedding_manager=spy1)
+    plan1 = {
+        "Finance": {
+            "scan_locked.pdf": {
+                "__type__": "file",
+                "source_path": "scan_locked.pdf",
+                "is_locked": True,
+            },
+            "scan_excluded.pdf": {
+                "__type__": "file",
+                "source_path": "scan_excluded.pdf",
+                "is_excluded": True,
+            },
+            "annual_financial_report_2025.pdf": {
+                "__type__": "file",
+                "source_path": "annual_financial_report_2025.pdf",
+            },
+        }
+    }
+    docs1 = {
+        "scan_locked.pdf": "Quarterly Payroll Audit Summary Report",
+        "scan_excluded.pdf": "Corporate Tax Deduction Schedule",
+        "annual_financial_report_2025.pdf": "Annual Financial Statement Revenue Report",
+    }
+    engine1.process_sorting_plan(plan1, documents_map=docs1, base_dir="")
+    assert spy1.single_calls == 0
+    assert spy1.batch_calls == 0
+    # Keywords metadata is still populated via TF-IDF for RenameModal
+    assert plan1["Finance"]["scan_locked.pdf"].get("keywords")
+    assert plan1["Finance"]["scan_excluded.pdf"].get("keywords")
+    assert plan1["Finance"]["annual_financial_report_2025.pdf"].get("keywords")
+
+    # 2. {date}_{stem} template on well-named files (or with CONTEXTUAL_RENAMING=False) => 0 ONNX calls
+    spy2 = SpyEmbeddingManager()
+    settings2 = Settings(
+        CONTEXTUAL_RENAMING=True,
+        AI_CONSENT_GRANTED=True,
+        AI_ASSISTED_NAMING=True,
+        RENAME_PATTERN="{date}_{stem}",
+    )
+    engine2 = FileRenamerEngine(runtime_settings=settings2, embedding_manager=spy2)
+    plan2 = {
+        "Finance": {
+            "annual_financial_report_2025.pdf": {
+                "__type__": "file",
+                "source_path": "annual_financial_report_2025.pdf",
+                "file_date": "2025-04-10",
+            }
+        }
+    }
+    engine2.process_sorting_plan(
+        plan2,
+        documents_map={
+            "annual_financial_report_2025.pdf": "Annual Financial Statement Revenue Report"
+        },
+        base_dir="",
+    )
+    assert spy2.single_calls == 0
+    assert spy2.batch_calls == 0
+    assert (
+        plan2["Finance"]["annual_financial_report_2025.pdf"]["target_filename"]
+        == "2025-04-10_annual_financial_report_2025.pdf"
+    )
+    assert plan2["Finance"]["annual_financial_report_2025.pdf"].get("keywords")
+
+
+def test_process_sorting_plan_200_file_mixed_batch_onnx_pass_budget() -> None:
+    """200-file mixed plan: 0 ONNX calls for 150 ineligible/well-named files, <=2 passes per eligible file."""
+
+    class SpyOnnxPassManager:
+        is_mock = False
+        is_degraded = False
+
+        def __init__(self) -> None:
+            self.onnx_passes = 0
+            self.single_calls = 0
+            self.batch_calls = 0
+
+        def is_reconstruction_active(self) -> bool:
+            return False
+
+        def generate_embedding(self, text: str) -> list[float]:
+            self.onnx_passes += 1
+            self.single_calls += 1
+            return [0.99, 0.14, 0.0]
+
+        def generate_embeddings_batch(
+            self, texts: list[str], batch_size: int = 32
+        ) -> list[list[float]]:
+            chunk = max(1, batch_size)
+            self.onnx_passes += (len(texts) + chunk - 1) // chunk
+            self.batch_calls += 1
+            return [[0.95, 0.31, 0.0] for _ in texts]
+
+    sample_text = (
+        "Invoice Date: 2025-02-14. Quarterly tax assessment corporate filing summary "
+        "revenue schedule depreciation ledger amortization balance statement compliance "
+        "audit payroll deduction withholding credit voucher receipt banking treasury."
+    )
+
+    plan: dict[str, dict[str, dict[str, object]]] = {"Mixed": {}}
+    docs_map: dict[str, str] = {}
+
+    # 50 poorly-named eligible files
+    for i in range(50):
+        name = f"scan_{i:04d}.pdf"
+        plan["Mixed"][name] = {"__type__": "file", "source_path": name}
+        docs_map[name] = sample_text
+
+    # 50 locked files (ineligible)
+    for i in range(50):
+        name = f"scan_locked_{i:04d}.pdf"
+        plan["Mixed"][name] = {
+            "__type__": "file",
+            "source_path": name,
+            "is_locked": True,
+        }
+        docs_map[name] = sample_text
+
+    # 50 excluded files (ineligible)
+    for i in range(50):
+        name = f"scan_excluded_{i:04d}.pdf"
+        plan["Mixed"][name] = {
+            "__type__": "file",
+            "source_path": name,
+            "is_excluded": True,
+        }
+        docs_map[name] = sample_text
+
+    # 50 already-well-named files
+    for i in range(50):
+        name = f"quarterly_financial_report_{i:04d}.pdf"
+        plan["Mixed"][name] = {"__type__": "file", "source_path": name}
+        docs_map[name] = sample_text
+
+    spy = SpyOnnxPassManager()
+    settings = Settings(
+        CONTEXTUAL_RENAMING=True,
+        AI_CONSENT_GRANTED=True,
+        AI_ASSISTED_NAMING=True,
+    )
+    engine = FileRenamerEngine(runtime_settings=settings, embedding_manager=spy)
+    updated = engine.process_sorting_plan(plan, documents_map=docs_map, base_dir="")
+
+    # 50 eligible files x 2 ONNX passes each = 100 total passes (vs 7,400 unbatched/ungated)
+    assert spy.single_calls == 50
+    assert spy.batch_calls == 50
+    assert spy.onnx_passes == 100
+
+    # All 150 unrenamed files retain TF-IDF keywords metadata without target_filename
+    for i in range(50):
+        assert updated["Mixed"][f"scan_locked_{i:04d}.pdf"].get("keywords")
+        assert "target_filename" not in updated["Mixed"][f"scan_locked_{i:04d}.pdf"]
+        assert updated["Mixed"][f"scan_excluded_{i:04d}.pdf"].get("keywords")
+        assert "target_filename" not in updated["Mixed"][f"scan_excluded_{i:04d}.pdf"]
+        assert updated["Mixed"][f"quarterly_financial_report_{i:04d}.pdf"].get(
+            "keywords"
+        )
+        assert (
+            "target_filename"
+            not in updated["Mixed"][f"quarterly_financial_report_{i:04d}.pdf"]
+        )
+    # All 50 eligible poorly-named files received semantic rename proposals
+    for i in range(50):
+        assert updated["Mixed"][f"scan_{i:04d}.pdf"].get("target_filename")
