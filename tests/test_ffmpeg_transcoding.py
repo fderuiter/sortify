@@ -1,8 +1,17 @@
 import os
 import wave
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from app.core.extractor_strategies import AudioExtractor
+
+
+def _consented_audio_settings(tmp_path, monkeypatch):
+    whisper_dir = tmp_path / "whisper_weights"
+    whisper_dir.mkdir(exist_ok=True)
+    (whisper_dir / "base.pt").write_bytes(b"weights")
+    monkeypatch.setenv("WHISPER_MODEL_DIR", str(whisper_dir))
+    return SimpleNamespace(AI_CONSENT_GRANTED=True)
 
 
 def create_compliant_wav(path):
@@ -21,7 +30,7 @@ def create_non_compliant_wav(path):
         w.writeframes(b"\x00" * 8000)
 
 
-def test_compliant_wav_bypasses_transcoding(tmp_path):
+def test_compliant_wav_bypasses_transcoding(tmp_path, monkeypatch):
     compliant_wav = tmp_path / "compliant.wav"
     create_compliant_wav(compliant_wav)
 
@@ -38,7 +47,10 @@ def test_compliant_wav_bypasses_transcoding(tmp_path):
         ) as mock_spawn,
         patch("shutil.which") as mock_which,
     ):
-        text = extractor.extract(str(compliant_wav))
+        text = extractor.extract(
+            str(compliant_wav),
+            settings=_consented_audio_settings(tmp_path, monkeypatch),
+        )
 
         # Verification:
         # Since the WAV was compliant, shutil.which("ffmpeg") should NOT be called to find ffmpeg,
@@ -53,7 +65,7 @@ def test_compliant_wav_bypasses_transcoding(tmp_path):
         assert "Hello segment 1" in text
 
 
-def test_non_compliant_mp3_transcoded_and_cleaned_up(tmp_path):
+def test_non_compliant_mp3_transcoded_and_cleaned_up(tmp_path, monkeypatch):
     mp3_file = tmp_path / "test.mp3"
     with open(mp3_file, "wb") as f:
         f.write(b"fake mp3 audio content")
@@ -96,7 +108,9 @@ def test_non_compliant_mp3_transcoded_and_cleaned_up(tmp_path):
             "app.core.env_helper.spawn_background_process", return_value=mock_whisper
         ) as mock_spawn,
     ):
-        text = extractor.extract(str(mp3_file))
+        text = extractor.extract(
+            str(mp3_file), settings=_consented_audio_settings(tmp_path, monkeypatch)
+        )
 
         # Verification:
         # ffmpeg should have been run once
@@ -117,7 +131,7 @@ def test_non_compliant_mp3_transcoded_and_cleaned_up(tmp_path):
         assert not os.path.exists(temp_wav)
 
 
-def test_non_compliant_wav_transcoded_and_cleaned_up(tmp_path):
+def test_non_compliant_wav_transcoded_and_cleaned_up(tmp_path, monkeypatch):
     non_compliant_wav = tmp_path / "non_compliant.wav"
     create_non_compliant_wav(non_compliant_wav)
 
@@ -147,7 +161,10 @@ def test_non_compliant_wav_transcoded_and_cleaned_up(tmp_path):
             "app.core.env_helper.spawn_background_process", return_value=mock_whisper
         ) as mock_spawn,
     ):
-        text = extractor.extract(str(non_compliant_wav))
+        text = extractor.extract(
+            str(non_compliant_wav),
+            settings=_consented_audio_settings(tmp_path, monkeypatch),
+        )
 
         # Transcoding should have occurred
         mock_run.assert_called_once()
@@ -165,7 +182,7 @@ def test_non_compliant_wav_transcoded_and_cleaned_up(tmp_path):
         assert not os.path.exists(temp_wav)
 
 
-def test_ffmpeg_missing_returns_error(tmp_path):
+def test_ffmpeg_missing_returns_error(tmp_path, monkeypatch):
     mp3_file = tmp_path / "test.mp3"
     with open(mp3_file, "wb") as f:
         f.write(b"fake mp3 audio content")
@@ -176,7 +193,9 @@ def test_ffmpeg_missing_returns_error(tmp_path):
         patch("shutil.which", return_value=None) as mock_which,
         patch("app.core.env_helper.run_background_process") as mock_run,
     ):
-        text = extractor.extract(str(mp3_file))
+        text = extractor.extract(
+            str(mp3_file), settings=_consented_audio_settings(tmp_path, monkeypatch)
+        )
 
         mock_which.assert_called_once_with("ffmpeg")
         # Transcoding and transcription should not be run
@@ -184,7 +203,7 @@ def test_ffmpeg_missing_returns_error(tmp_path):
         assert "FFmpeg binary not found" in text
 
 
-def test_transcoding_failure_returns_error(tmp_path):
+def test_transcoding_failure_returns_error(tmp_path, monkeypatch):
     mp3_file = tmp_path / "test.mp3"
     with open(mp3_file, "wb") as f:
         f.write(b"fake mp3 audio content")
@@ -200,7 +219,9 @@ def test_transcoding_failure_returns_error(tmp_path):
         patch("app.core.env_helper.run_background_process", return_value=mock_result),
         patch("app.core.env_helper.spawn_background_process") as mock_spawn,
     ):
-        text = extractor.extract(str(mp3_file))
+        text = extractor.extract(
+            str(mp3_file), settings=_consented_audio_settings(tmp_path, monkeypatch)
+        )
 
         # Transcription should not be run
         assert not mock_spawn.called

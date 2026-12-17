@@ -42,6 +42,7 @@ flowchart TD
         core_worker_pool["app.core.worker_pool (SharedWorkerPool)"]
         core_concurrency["app.core.concurrency"]
         core_network_guard["app.core.network_guard"]
+        core_consent["app.core.consent"]
         core_db_worker["app.core.db_worker"]
     end
     subgraph storage_persistence ["Storage & Database Persistence (app.core)"]
@@ -133,6 +134,7 @@ flowchart TD
     core_worker_pool --> core_concurrency
     core_worker_pool --> core_network_guard
     core_model_registry --> core_network_guard
+    core_model_registry --> core_consent
     core_network_guard --> core_concurrency
     core_db --> core_cache
     core_db --> core_migrations

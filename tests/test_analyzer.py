@@ -644,26 +644,36 @@ def test_jev_classifier_get_supported_extensions():
 
 def test_generate_sorting_plan_jev_rule_extensions(session_db: Database):
     """Verify that .py, .js, .json, .yaml, and .log files receive Jev classification in generate_sorting_plan."""
+    from types import SimpleNamespace
+
+    from app.core.shared_registry import SharedModelRegistry
+
     base_dir = "test_jev_extensions_base"
     session_db.clear(base_dir)
 
-    analyzer = IncrementalAnalyzer(
-        max_folders=3,
-        stop_words={"the", "and"},
-        db=session_db,
-        strategy_name="default",
-    )
+    registry = SharedModelRegistry.get_instance()
+    registry.bind_settings(SimpleNamespace(AI_CONSENT_GRANTED=True, MODEL_THREADS=2))
+    try:
+        analyzer = IncrementalAnalyzer(
+            max_folders=3,
+            stop_words={"the", "and"},
+            db=session_db,
+            strategy_name="default",
+        )
 
-    corpus = {
-        "app.py": "def main(): print('Hello World') # Python source code build script",
-        "index.js": "function main() { console.log('Hello JavaScript'); } // JS code",
-        "config.json": '{"app": "sortify", "version": "1.0", "db": "schema"}',
-        "settings.yaml": "app:\n  name: sortify\n  spec: config",
-        "server.log": "2026-09-30 12:00:00 INFO Server initialized build log",
-    }
-    analyzer.partial_fit(base_dir, corpus)
+        corpus = {
+            "app.py": "def main(): print('Hello World') # Python source code build script",
+            "index.js": "function main() { console.log('Hello JavaScript'); } // JS code",
+            "config.json": '{"app": "sortify", "version": "1.0", "db": "schema"}',
+            "settings.yaml": "app:\n  name: sortify\n  spec: config",
+            "server.log": "2026-09-30 12:00:00 INFO Server initialized build log",
+        }
+        analyzer.partial_fit(base_dir, corpus)
 
-    plan = analyzer.generate_sorting_plan(base_dir)
+        plan = analyzer.generate_sorting_plan(base_dir)
+    finally:
+        registry.clear_cached_settings()
+
     plan_dict = plan.plan if hasattr(plan, "plan") else plan
 
     target_category = "Technical & Data Assets"

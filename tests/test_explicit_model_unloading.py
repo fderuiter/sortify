@@ -110,7 +110,10 @@ def test_concurrent_load_and_unload():
 
 def test_auto_reinitialization_on_demand(mocker):
     """Test that models automatically re-initialize on demand after prior unload."""
+    from types import SimpleNamespace
+
     registry = SharedModelRegistry.get_instance()
+    registry.bind_settings(SimpleNamespace(AI_CONSENT_GRANTED=True, MODEL_THREADS=2))
 
     mock_ort = MagicMock()
     mocker.patch.dict("sys.modules", {"onnxruntime": mock_ort})

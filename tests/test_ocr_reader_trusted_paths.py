@@ -25,8 +25,11 @@ def registry(monkeypatch, tmp_path):
             )
         ),
     )
+    from types import SimpleNamespace
+
     SharedModelRegistry._instance = None
     reg = SharedModelRegistry.get_instance()
+    reg.bind_settings(SimpleNamespace(AI_CONSENT_GRANTED=True, MODEL_THREADS=2))
     reg._models.pop("easyocr", None)
     yield reg, mock_easyocr
     SharedModelRegistry._instance = None

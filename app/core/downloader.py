@@ -1711,6 +1711,16 @@ def _delete_local_model_bundle_sync(
     dir_existed = os.path.exists(resolved_dir)
     removed_files, freed_bytes = _delete_tracked_model_files(resolved_dir)
 
+    try:
+        from app.core.db import Database
+
+        Database.scrub_all_vectors()
+    except (RuntimeError, OSError, AttributeError) as e:
+        logger.debug(
+            f"Failed to scrub database vectors during model bundle deletion: {e}",
+            exc_info=True,
+        )
+
     with _VERIFICATION_CACHE_LOCK:
         _VERIFICATION_CACHE.pop(resolved_dir, None)
 

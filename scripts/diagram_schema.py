@@ -621,6 +621,7 @@ def _create_core_architecture_spec() -> ComponentDiagramSpec:
                     "core_worker_pool",
                     "core_concurrency",
                     "core_network_guard",
+                    "core_consent",
                     "core_db_worker",
                 ],
             ),
@@ -738,6 +739,7 @@ def _create_core_architecture_spec() -> ComponentDiagramSpec:
             ),
             DiagramNode(id="core_concurrency", label="app.core.concurrency"),
             DiagramNode(id="core_network_guard", label="app.core.network_guard"),
+            DiagramNode(id="core_consent", label="app.core.consent"),
             DiagramNode(id="core_db_worker", label="app.core.db_worker"),
             # Storage
             DiagramNode(id="core_store", label="app.core.store", shape="database"),
@@ -844,6 +846,7 @@ def _create_core_architecture_spec() -> ComponentDiagramSpec:
             DiagramEdge(source="core_worker_pool", target="core_concurrency"),
             DiagramEdge(source="core_worker_pool", target="core_network_guard"),
             DiagramEdge(source="core_model_registry", target="core_network_guard"),
+            DiagramEdge(source="core_model_registry", target="core_consent"),
             DiagramEdge(source="core_network_guard", target="core_concurrency"),
             DiagramEdge(source="core_db", target="core_cache"),
             DiagramEdge(source="core_db", target="core_migrations"),

@@ -22,6 +22,7 @@ import defusedxml.ElementTree as DET
 import pypdf
 import pypdf.errors
 
+from app.core.consent import is_ai_consent_granted
 from app.core.exceptions import ArchiveSafetyError
 from app.core.progress import emit_progress
 
@@ -229,6 +230,12 @@ def extract_text_from_image(
 ) -> str:
     """Extract character-level text from an image using configured vision engine with dynamic OCR fallback."""
     settings = _load_app_settings(settings)
+    if not is_ai_consent_granted(settings):
+        logging.info(
+            "Skipping image OCR/vision extraction for %s because AI consent is not granted.",
+            file_path or "in-memory image",
+        )
+        return ""
 
     try:
         from PIL import Image
@@ -1023,6 +1030,8 @@ class PdfExtractor:
         progress_callback: Any,
     ) -> tuple[str, str]:
         """Rasterize a PDF page and run OCR fallback, returning ``(page_text, status_flag)``."""
+        if not is_ai_consent_granted(settings):
+            return embedded_text.strip(), "STANDARD"
         rendered_pil = self._rasterize_page_to_pil(file_path, page_idx)
         if not rendered_pil:
             return embedded_text.strip(), "STANDARD"
@@ -1133,6 +1142,14 @@ class PdfExtractor:
                     if is_dense_text and not has_vector_paths:
                         page_text = embedded_text.strip()
                         status_flag = "STANDARD"
+                    elif not is_ai_consent_granted(settings):
+                        logging.debug(
+                            "Skipping PDF OCR fallback on page %s of %s because AI consent is not granted.",
+                            page_num,
+                            file_path,
+                        )
+                        page_text = embedded_text.strip()
+                        status_flag = "STANDARD"
                     else:
                         if progress_callback and total_pages > 0:
                             _emit_progress(
@@ -1227,6 +1244,13 @@ class ImageExtractor:
 
     def extract(self, file_path: str, settings=None, progress_callback=None) -> str:
         """Extract literal text from an image using local character recognition."""
+        settings = _load_app_settings(settings)
+        if not is_ai_consent_granted(settings):
+            logging.info(
+                "Skipping image extraction for %s because AI consent is not granted.",
+                file_path,
+            )
+            return "[STATUS:ERROR: AI Consent Required]"
         if progress_callback:
             _emit_progress(progress_callback, 0.05, "Opening image file...")
         try:
@@ -1292,6 +1316,75 @@ def get_audio_duration(file_path: str) -> float:
     return 100.0
 
 
+_WHISPER_WEIGHT_EXTENSIONS = (".pt", ".bin", ".gguf", ".onnx", ".safetensors")
+
+
+def _dir_has_whisper_weights(directory: str) -> bool:
+    """Return True when ``directory`` contains at least one local Whisper model weight file."""
+    if not directory or not os.path.isdir(directory):
+        return False
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if entry.is_file() and entry.name.lower().endswith(
+                    _WHISPER_WEIGHT_EXTENSIONS
+                ):
+                    return True
+                if entry.is_dir():
+                    with contextlib.suppress(OSError):
+                        with os.scandir(entry.path) as sub_entries:
+                            for sub in sub_entries:
+                                if sub.is_file() and sub.name.lower().endswith(
+                                    _WHISPER_WEIGHT_EXTENSIONS
+                                ):
+                                    return True
+    except OSError:
+        return False
+    return False
+
+
+def _resolve_whisper_model_dir() -> str | None:
+    """Locate a local directory containing pre-downloaded Whisper weights without network access."""
+    candidates: list[str] = []
+
+    env_dir = os.environ.get("WHISPER_MODEL_DIR", "").strip()
+    if env_dir:
+        candidates.append(os.path.abspath(os.path.expanduser(env_dir)))
+
+    try:
+        from app.core.offline_loader import OfflineModelLoader
+
+        resolved_offline = OfflineModelLoader.resolve_model_path("whisper")
+        if isinstance(resolved_offline, str) and resolved_offline.strip():
+            candidates.append(os.path.abspath(resolved_offline))
+    except (ImportError, OSError, RuntimeError, ValueError):
+        pass
+
+    try:
+        from app.core.path_utils import get_base_path
+
+        base_path = get_base_path(__file__)
+    except (ImportError, OSError, RuntimeError, ValueError):
+        base_path = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    candidates.append(os.path.join(base_path, "offline_bundle", "whisper"))
+
+    xdg_cache = os.environ.get("XDG_CACHE_HOME", "").strip()
+    if xdg_cache:
+        candidates.append(
+            os.path.abspath(os.path.join(os.path.expanduser(xdg_cache), "whisper"))
+        )
+    candidates.append(os.path.abspath(os.path.expanduser("~/.cache/whisper")))
+
+    seen: set[str] = set()
+    for candidate in candidates:
+        if not candidate or candidate in seen:
+            continue
+        seen.add(candidate)
+        if _dir_has_whisper_weights(candidate):
+            return candidate
+    return None
+
+
 class AudioExtractor:
     """Extractor for transcribing audio files using a local Whisper subprocess."""
 
@@ -1305,6 +1398,14 @@ class AudioExtractor:
         """
         if cancel_check and cancel_check():
             return "[STATUS:CANCELLED]"
+
+        settings = _load_app_settings(settings)
+        if not is_ai_consent_granted(settings):
+            logging.info(
+                "Skipping audio transcription for %s because AI consent is not granted.",
+                file_path,
+            )
+            return "[STATUS:ERROR: AI Consent Required]"
 
         limit = None
         if settings:
@@ -1342,6 +1443,14 @@ class AudioExtractor:
         import subprocess
         import tempfile
         import wave
+
+        settings = _load_app_settings(settings)
+        if not is_ai_consent_granted(settings):
+            logging.info(
+                "Skipping audio transcription for %s because AI consent is not granted.",
+                file_path,
+            )
+            return "[STATUS:ERROR: AI Consent Required]"
 
         from app.core.env_helper import (
             SANDBOX_SUPPORTED,
@@ -1435,6 +1544,30 @@ class AudioExtractor:
             if total_duration <= 0:
                 total_duration = 100.0
 
+            whisper_model_dir = _resolve_whisper_model_dir()
+            if whisper_model_dir is None:
+                logging.warning(
+                    "Refusing to run Whisper for %s: no local offline Whisper weights found.",
+                    file_path,
+                )
+                return (
+                    "[STATUS:ERROR: Offline Whisper model weights not found. "
+                    "Place pre-downloaded Whisper weights in the local cache directory.]"
+                )
+
+            whisper_env = os.environ.copy()
+            whisper_env["HF_HUB_OFFLINE"] = "1"
+            whisper_env["TRANSFORMERS_OFFLINE"] = "1"
+            whisper_env["HF_DATASETS_OFFLINE"] = "1"
+            whisper_env["WHISPER_CACHE_DIR"] = whisper_model_dir
+            if (
+                os.path.basename(os.path.normpath(whisper_model_dir)).lower()
+                == "whisper"
+            ):
+                whisper_env["XDG_CACHE_HOME"] = os.path.dirname(
+                    os.path.normpath(whisper_model_dir)
+                )
+
             whisper_cmd: Any = "whisper"
             if settings is not None:
                 raw_whisper = getattr(settings, "WHISPER_CMD", None)
@@ -1483,6 +1616,9 @@ class AudioExtractor:
                         dev,
                     ]
 
+                if "--model_dir" not in cmd:
+                    cmd.extend(["--model_dir", whisper_model_dir])
+
                 cmd = [str(arg) for arg in cmd]
                 logging.info(f"Launching Whisper subprocess on {dev}: {' '.join(cmd)}")
 
@@ -1490,6 +1626,7 @@ class AudioExtractor:
                     process = spawn_background_process(
                         cmd,
                         sandbox=SANDBOX_SUPPORTED,
+                        env=whisper_env,
                         stdout=subprocess.PIPE,
                         stderr=subprocess.STDOUT,
                         text=True,

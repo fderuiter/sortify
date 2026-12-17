@@ -16,6 +16,16 @@ from app.core.shared_registry import SharedModelRegistry
 pytestmark = pytest.mark.xdist_group(name="jev_triage")
 
 
+@pytest.fixture(autouse=True)
+def _bind_consented_settings():
+    from types import SimpleNamespace
+
+    registry = SharedModelRegistry.get_instance()
+    registry.bind_settings(SimpleNamespace(AI_CONSENT_GRANTED=True, MODEL_THREADS=2))
+    yield
+    registry.clear_cached_settings()
+
+
 def _is_ci_or_parallel() -> bool:
     return (
         "PYTEST_XDIST_WORKER" in os.environ
@@ -185,6 +195,7 @@ async def test_daemon_triage_file_path_jev_fast_path(tmp_path, monkeypatch):
     invoice_file.write_text("Invoice ID, Total\n1, 100")
 
     settings = AppSettings()
+    settings.AI_CONSENT_GRANTED = True
     settings.AUTO_QUARANTINE_RATINGS = []
     monkeypatch.setattr(AppSettings, "load", lambda self: None)
     daemon = ContinuousWatchdogDaemon(settings, str(base_dir))

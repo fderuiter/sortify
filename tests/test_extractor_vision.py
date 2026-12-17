@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -5,14 +6,19 @@ import pytest
 from app.core.extractor import extract_file_text
 from app.core.extractor_strategies import get_ocr_reader
 
+_CONSENTED_SETTINGS = SimpleNamespace(AI_CONSENT_GRANTED=True)
+
 
 @pytest.fixture(autouse=True)
 def reset_ocr_reader():
     from app.core.model_registry import SharedModelRegistry
 
-    SharedModelRegistry.get_instance().unload_model("easyocr")
+    registry = SharedModelRegistry.get_instance()
+    registry.bind_settings(_CONSENTED_SETTINGS)
+    registry.unload_model("easyocr")
     yield
-    SharedModelRegistry.get_instance().unload_model("easyocr")
+    registry.unload_model("easyocr")
+    registry.clear_cached_settings()
 
 
 def test_extract_image_success(mocker):
@@ -34,7 +40,7 @@ def test_extract_image_success(mocker):
         "app.core.extractor_strategies.get_ocr_reader", return_value=mock_reader
     )
 
-    text = extract_file_text("dashboard.png")
+    text = extract_file_text("dashboard.png", settings=_CONSENTED_SETTINGS)
     assert text == "a screenshot of a dashboard"
     mock_PIL.Image.open.assert_called_once_with("dashboard.png")
     mock_image.load.assert_called_once()
@@ -47,7 +53,7 @@ def test_extract_image_corrupt(mocker):
     mock_PIL.Image.open.side_effect = Exception("Corrupt image")
     mocker.patch.dict("sys.modules", {"PIL": mock_PIL})
 
-    text = extract_file_text("corrupt.jpg")
+    text = extract_file_text("corrupt.jpg", settings=_CONSENTED_SETTINGS)
     assert text == "[STATUS:ERROR: Corrupt Image File]"
 
 
@@ -60,7 +66,7 @@ def test_extract_image_model_offline(mocker):
 
     mocker.patch("app.core.extractor_strategies.get_ocr_reader", return_value=None)
 
-    text = extract_file_text("offline.jpeg")
+    text = extract_file_text("offline.jpeg", settings=_CONSENTED_SETTINGS)
     assert text == "[STATUS:ERROR: Vision Model Offline]"
 
 
@@ -96,7 +102,7 @@ def test_extract_pdf_visual_fallback(mocker):
     mock_numpy.array.return_value = "np_image"
     mocker.patch.dict("sys.modules", {"numpy": mock_numpy})
 
-    text = extract_file_text("scanned.pdf")
+    text = extract_file_text("scanned.pdf", settings=_CONSENTED_SETTINGS)
     assert text == "scanned contract page"
 
 
@@ -163,7 +169,7 @@ def test_extract_image_skipped_due_to_dimensions(mocker):
         "app.core.extractor_strategies.get_ocr_reader", return_value=mock_reader
     )
 
-    text = extract_file_text("large_image.png")
+    text = extract_file_text("large_image.png", settings=_CONSENTED_SETTINGS)
     assert str(text) == "Extracted text"
     mock_reader.readtext.assert_called_once()
 
@@ -189,7 +195,7 @@ def test_extract_image_downscaled(mocker):
         "app.core.extractor_strategies.get_ocr_reader", return_value=mock_reader
     )
 
-    text = extract_file_text("medium_image.png")
+    text = extract_file_text("medium_image.png", settings=_CONSENTED_SETTINGS)
     assert text == "downscaled text"
     mock_image.resize.assert_called_once()
     mock_numpy.array.assert_called_once_with(mock_resized)
