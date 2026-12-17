@@ -161,6 +161,12 @@ repos:
         language: system
         pass_filenames: false
         files: '^(pyproject\.toml|uv\.lock|\.github/dependabot\.yml|scripts/validate_lockfile_contracts\.py)$'
+      - id: validate-release-notes
+        name: Validate Release Notes
+        entry: uv run --no-sync python scripts/validate_release_notes.py
+        language: system
+        pass_filenames: false
+        files: '^(README\.md|docs/[^/]+\.md|docs/releases/.*\.md|pyproject\.toml|scripts/validate_release_notes\.py)$'
       - id: audit-tui-catalog
         name: Audit TUI Component Catalog Accessibility
         entry: uv run --no-sync python -m app.ui.catalog --audit-only

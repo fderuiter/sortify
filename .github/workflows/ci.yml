@@ -311,6 +311,10 @@ jobs:
       run: |
         uv run python scripts/validate_lockfile_contracts.py --check
 
+    - name: Validate Release Notes
+      run: |
+        uv run python scripts/validate_release_notes.py
+
     - name: Audit TUI Component Catalog Accessibility
       env:
         PYTHON_KEYRING_BACKEND: keyring.backends.fail.Keyring

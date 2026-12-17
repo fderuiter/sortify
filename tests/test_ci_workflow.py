@@ -1520,6 +1520,15 @@ _OFFLINE_CI_GATE_SPECS = (
     },
     {
         "job": "static-checks",
+        "step_name": "Validate Release Notes",
+        "ci_needle": "scripts/validate_release_notes.py",
+        "hook_ids": ("validate-release-notes",),
+        "hook_needle": "scripts/validate_release_notes.py",
+        "agents_needle": "scripts/validate_release_notes.py",
+        "contributing_needle": "scripts/validate_release_notes.py",
+    },
+    {
+        "job": "static-checks",
         "step_name": "Audit TUI Component Catalog Accessibility",
         "ci_needle": "python -m app.ui.catalog --audit-only",
         "hook_ids": ("audit-tui-catalog",),
@@ -1569,7 +1578,7 @@ def _validate_offline_ci_gate_parity(
     contributing_md: str,
 ) -> None:
     """Assert every offline CI static gate has a local pre-commit hook and AGENTS.md + CONTRIBUTING.md entries."""
-    assert len(_OFFLINE_CI_GATE_SPECS) == 20
+    assert len(_OFFLINE_CI_GATE_SPECS) == 21
     local_repo = next(
         (r for r in precommit_cfg.get("repos", []) if r.get("repo") == "local"),
         None,
