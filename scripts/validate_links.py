@@ -8,13 +8,22 @@ import re
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from urllib.parse import urljoin, urlparse
 
-URL_REGEX = re.compile(r'https?://[^\s\'"<>]+')
+URL_REGEX = re.compile(
+    r"https?://(?:"
+    r'\[[^\s\'"<>`\[\]()]*'
+    r'(?:\](?:[^\s\'"<>`\[\]()]|\([^\s\'"<>`\[\]()]*\)|\[[^\s\'"<>`\[\]()]+\])*)?'
+    r'|(?:[^\s\'"<>`\[\]()]|\([^\s\'"<>`\[\]()]*\)|\[[^\s\'"<>`\[\]()]+\])+'
+    r")"
+)
 _TEMPLATE_EXPR_RE = re.compile(r"\{[^{}]+\}")
-TIMEOUT = 3.0
+TIMEOUT = 10.0
+MAX_RETRIES = 2
+RETRY_BACKOFF_BASE = 0.5
 DEFAULT_BYPASS_DOMAINS = {
     "example.com",
     "example.org",
@@ -36,6 +45,15 @@ DEFAULT_BYPASS_DOMAINS = {
 _OSV_QUERY_PROBE_BODY = (
     b'{"package":{"name":"pip","ecosystem":"PyPI"},"version":"24.0"}'
 )
+_GITHUB_GRAPHQL_PROBE_BODY = b'{"query":"{ __typename }"}'
+
+
+def clean_extracted_url(url: str) -> str:
+    """Strip surrounding whitespace, trailing punctuation, and unmatched trailing parentheses."""
+    cleaned = url.strip().rstrip(".,;'\"`<> \n\r\t\\")
+    while cleaned.endswith(")") and cleaned.count(")") > cleaned.count("("):
+        cleaned = cleaned[:-1].rstrip(".,;'\"`<> \n\r\t\\")
+    return cleaned
 
 
 def is_template_or_redacted_url(url: str) -> bool:
@@ -134,6 +152,54 @@ def _urlopen(req: urllib.request.Request, timeout: float = TIMEOUT):
     return urllib.request.urlopen(req, timeout=timeout)
 
 
+def _urlopen_with_retry(
+    req: urllib.request.Request,
+    timeout: float = TIMEOUT,
+    max_retries: int = MAX_RETRIES,
+    backoff_base: float = RETRY_BACKOFF_BASE,
+):
+    """Open URL with bounded exponential-backoff retries for transient network/timeout errors."""
+    attempts = max(0, max_retries)
+    for attempt in range(attempts + 1):
+        try:
+            return _urlopen(req, timeout=timeout)
+        except urllib.error.HTTPError:
+            raise
+        except (TimeoutError, urllib.error.URLError):
+            if attempt >= attempts:
+                raise
+            time.sleep(backoff_base * (2**attempt))
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+def _probe_post_request(
+    probe_req: urllib.request.Request,
+    allow_offline: bool = False,
+) -> tuple[bool, str, bool]:
+    """Execute a lightweight POST probe with retry and unified error handling."""
+    try:
+        with _urlopen_with_retry(probe_req, timeout=TIMEOUT) as response:
+            return True, f"OK (POST {response.status})", False
+    except urllib.error.HTTPError as e:
+        if _is_rate_limited_http_error(e):
+            return False, f"HTTP Error {e.code}: {e.reason} (rate limited)", False
+        return False, f"HTTP Error {e.code}: {e.reason}", True
+    except urllib.error.URLError as e:
+        return (
+            False,
+            f"Connection/Timeout Error: {e.reason}",
+            not allow_offline,
+        )
+    except TimeoutError:
+        return (
+            False,
+            "Connection/Timeout Error: timed out",
+            not allow_offline,
+        )
+    except Exception as e:
+        return False, f"Unexpected Error: {str(e)}", not allow_offline
+
+
 def _is_rate_limited_http_error(err: urllib.error.HTTPError) -> bool:
     """Return True when an HTTPError indicates upstream HTTP rate limiting rather than a broken link."""
     if err.code == 429:
@@ -161,6 +227,9 @@ def validate_url(
     allow_offline: bool = False,
 ):
     """Validate a single URL using HEAD with a fallback to GET."""
+    if any(ch.isspace() for ch in url) or "](" in url:
+        return False, "Invalid URL structure: malformed delimiter or whitespace", True
+
     try:
         parsed = urlparse(url)
         scheme = parsed.scheme
@@ -172,6 +241,17 @@ def validate_url(
 
     if scheme not in ("http", "https") or not (netloc and hostname):
         return False, "Invalid URL structure", True
+
+    if any(
+        bracket in component
+        for component in (parsed.path, parsed.params, parsed.query, parsed.fragment)
+        for bracket in ("[", "]")
+    ):
+        return (
+            False,
+            "Invalid URL structure: unencoded bracket in URL component",
+            True,
+        )
 
     bypass_set = bypass_domains or set()
     if (
@@ -197,27 +277,7 @@ def validate_url(
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
             },
         )
-        try:
-            with _urlopen(probe_req, timeout=TIMEOUT) as response:
-                return True, f"OK (POST {response.status})", False
-        except urllib.error.HTTPError as e:
-            if _is_rate_limited_http_error(e):
-                return False, f"HTTP Error {e.code}: {e.reason} (rate limited)", False
-            return False, f"HTTP Error {e.code}: {e.reason}", True
-        except urllib.error.URLError as e:
-            return (
-                False,
-                f"Connection/Timeout Error: {e.reason}",
-                not allow_offline,
-            )
-        except TimeoutError:
-            return (
-                False,
-                "Connection/Timeout Error: timed out",
-                not allow_offline,
-            )
-        except Exception as e:
-            return False, f"Unexpected Error: {str(e)}", not allow_offline
+        return _probe_post_request(probe_req, allow_offline=allow_offline)
 
     # Using a common user agent to avoid being blocked immediately
     req_headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
@@ -227,6 +287,16 @@ def validate_url(
         github_token = os.environ.get("GITHUB_TOKEN", "").strip()
         if github_token:
             req_headers["Authorization"] = f"Bearer {github_token}"
+            if parsed.path.rstrip("/") == "/graphql":
+                graphql_headers = dict(req_headers)
+                graphql_headers["Content-Type"] = "application/json"
+                graphql_req = urllib.request.Request(
+                    url,
+                    data=_GITHUB_GRAPHQL_PROBE_BODY,
+                    method="POST",
+                    headers=graphql_headers,
+                )
+                return _probe_post_request(graphql_req, allow_offline=allow_offline)
 
     req = urllib.request.Request(
         url,
@@ -236,7 +306,7 @@ def validate_url(
 
     try:
         try:
-            with _urlopen(req, timeout=TIMEOUT) as response:
+            with _urlopen_with_retry(req, timeout=TIMEOUT) as response:
                 return True, f"OK (HEAD {response.status})", False
         except urllib.error.HTTPError as e:
             if _is_rate_limited_http_error(e):
@@ -269,7 +339,7 @@ def validate_url(
                         method="GET",
                         headers=get_headers,
                     )
-                    with _urlopen(get_req, timeout=TIMEOUT) as response:
+                    with _urlopen_with_retry(get_req, timeout=TIMEOUT) as response:
                         return True, f"OK (GET {response.status})", False
                 except urllib.error.HTTPError as e_get:
                     if _is_rate_limited_http_error(e_get):
@@ -409,7 +479,7 @@ def main():
                     continue
                 found = URL_REGEX.findall(file_content)
                 for url in found:
-                    url = url.strip().rstrip(".,;)'\"`<> \n\r\t\\")
+                    url = clean_extracted_url(url)
                     if url and not is_template_or_redacted_url(url):
                         urls.add(url)
         except FileNotFoundError:

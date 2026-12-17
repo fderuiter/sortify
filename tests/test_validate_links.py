@@ -1,3 +1,4 @@
+import http.client
 import os
 import sys
 import urllib.error
@@ -7,7 +8,11 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from scripts.validate_links import (
+    MAX_RETRIES,
+    RETRY_BACKOFF_BASE,
+    TIMEOUT,
     URL_REGEX,
+    clean_extracted_url,
     get_all_python_files,
     get_all_target_files,
     main,
@@ -635,3 +640,169 @@ def test_urlopen_cross_origin_redirect_end_to_end_strips_auth():
         target_server.shutdown()
         redirect_server.server_close()
         target_server.server_close()
+
+
+def test_markdown_url_as_label_and_backtick_extraction():
+    """Verify [url](url) Markdown links and backtick-wrapped URLs extract cleanly."""
+    content = (
+        "Open an issue at "
+        "[https://github.com/fderuiter/sortify/issues](https://github.com/fderuiter/sortify/issues).\n"
+        "See [https://www.contributor-covenant.org/faq](https://www.contributor-covenant.org/faq) "
+        "and [https://www.contributor-covenant.org/translations](https://www.contributor-covenant.org/translations).\n"
+        "Inline code: `https://api.github.com/graphql`.\n"
+    )
+    extracted = {clean_extracted_url(u) for u in URL_REGEX.findall(content)}
+    assert extracted == {
+        "https://github.com/fderuiter/sortify/issues",
+        "https://www.contributor-covenant.org/faq",
+        "https://www.contributor-covenant.org/translations",
+        "https://api.github.com/graphql",
+    }
+    assert all("](" not in url for url in extracted)
+
+
+def test_balanced_parentheses_preserved_and_unmatched_trimmed():
+    """Verify Wikipedia-style balanced parentheses survive extraction while unmatched trailing ')' are trimmed."""
+    content = (
+        "See [Python](https://en.wikipedia.org/wiki/Python_(programming_language)) "
+        "and (https://docs.astral.sh/uv/getting-started/installation/).\n"
+    )
+    extracted = [clean_extracted_url(u) for u in URL_REGEX.findall(content)]
+    assert "https://en.wikipedia.org/wiki/Python_(programming_language)" in extracted
+    assert "https://docs.astral.sh/uv/getting-started/installation/" in extracted
+
+    # Direct helper checks for unmatched trailing parentheses with punctuation
+    assert (
+        clean_extracted_url(
+            "https://en.wikipedia.org/wiki/Python_(programming_language))."
+        )
+        == "https://en.wikipedia.org/wiki/Python_(programming_language)"
+    )
+    assert (
+        clean_extracted_url("https://example.com/guide),")
+        == "https://example.com/guide"
+    )
+
+
+@patch("urllib.request.urlopen")
+def test_validate_url_local_only_rejects_malformed_delimiters_and_brackets(
+    mock_urlopen,
+):
+    """Verify --local-only rejects unencoded brackets in URL components, whitespace, and Markdown ']('."""
+    malformed_urls = [
+        "https://github.com/fderuiter/sortify/issues](https://github.com/fderuiter/sortify/issues",
+        "https://example.com/path with space",
+        "https://example.com/path/[unencoded]",
+        "https://example.com/search?filter[0]=active",
+        "https://example.com/doc#section[1]",
+    ]
+    for bad_url in malformed_urls:
+        ok, msg, is_crit = validate_url(bad_url, {"example.com"}, local_only=True)
+        assert ok is False, f"Expected local_only rejection for {bad_url}"
+        assert "Invalid URL structure" in msg
+        assert is_crit is True
+
+    # Valid IPv6 authority literal and percent-encoded brackets remain accepted locally
+    for valid_url in (
+        "http://[::1]:8080/health",
+        "https://example.org/search?filter%5B0%5D=active",
+    ):
+        ok, msg, is_crit = validate_url(valid_url, set(), local_only=True)
+        assert ok is True, f"Expected local_only acceptance for {valid_url}: {msg}"
+        assert is_crit is False
+
+    mock_urlopen.assert_not_called()
+
+
+@patch("urllib.request.urlopen")
+def test_github_graphql_authenticated_post_probe(mock_urlopen, monkeypatch):
+    """Verify https://api.github.com/graphql uses lightweight POST probe when GITHUB_TOKEN is set."""
+    mock_response = MagicMock()
+    mock_response.status = 200
+    mock_urlopen.return_value.__enter__.return_value = mock_response
+
+    monkeypatch.setenv("GITHUB_TOKEN", "ghs_graphql_token_123")
+    ok, msg, is_crit = validate_url("https://api.github.com/graphql", set())
+
+    assert ok is True
+    assert msg == "OK (POST 200)"
+    assert is_crit is False
+    assert mock_urlopen.call_count == 1
+    req = mock_urlopen.call_args[0][0]
+    assert req.get_method() == "POST"
+    assert req.data == b'{"query":"{ __typename }"}'
+    assert req.get_header("Authorization") == "Bearer ghs_graphql_token_123"
+    assert req.get_header("Content-type") == "application/json"
+    assert req.get_header("Accept") == "application/vnd.github+json"
+
+
+@patch("scripts.validate_links.time.sleep")
+@patch("urllib.request.urlopen")
+def test_github_graphql_unauthenticated_no_token_leak_and_allow_offline(
+    mock_urlopen, mock_sleep, monkeypatch
+):
+    """Verify unauthenticated GraphQL probes do not leak Authorization and respect --allow-offline."""
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    mock_urlopen.side_effect = TimeoutError("timed out")
+
+    ok, msg, is_crit = validate_url(
+        "https://api.github.com/graphql", set(), allow_offline=True
+    )
+
+    assert ok is False
+    assert "timed out" in msg
+    assert is_crit is False
+    assert mock_urlopen.call_count == MAX_RETRIES + 1
+    req = mock_urlopen.call_args_list[0][0][0]
+    assert req.get_method() == "HEAD"
+    assert req.get_header("Authorization") is None
+    assert mock_sleep.call_count == MAX_RETRIES
+
+
+@patch("scripts.validate_links.time.sleep")
+@patch("urllib.request.urlopen")
+def test_validate_url_retries_with_exponential_backoff_on_timeout(
+    mock_urlopen, mock_sleep
+):
+    """Verify transient TimeoutError retries with exponential backoff and succeeds on recovery."""
+    assert TIMEOUT >= 10.0
+    mock_response = MagicMock()
+    mock_response.status = 200
+    ok_cm = MagicMock()
+    ok_cm.__enter__.return_value = mock_response
+
+    mock_urlopen.side_effect = [
+        TimeoutError("timed out"),
+        urllib.error.URLError("temporary dns failure"),
+        ok_cm,
+    ]
+
+    ok, msg, is_crit = validate_url("https://api.github.com/advisories", set())
+
+    assert ok is True
+    assert msg == "OK (HEAD 200)"
+    assert is_crit is False
+    assert mock_urlopen.call_count == 3
+    sleep_delays = [call.args[0] for call in mock_sleep.call_args_list]
+    assert sleep_delays == [RETRY_BACKOFF_BASE, RETRY_BACKOFF_BASE * 2]
+
+
+@patch("scripts.validate_links.time.sleep")
+@patch("urllib.request.urlopen")
+def test_validate_url_does_not_retry_http_error(mock_urlopen, mock_sleep):
+    """Verify HTTPError (a URLError subclass) is not retried by the transient retry loop."""
+    mock_urlopen.side_effect = urllib.error.HTTPError(
+        "https://example.org/missing",
+        404,
+        "Not Found",
+        http.client.HTTPMessage(),
+        None,
+    )
+
+    ok, msg, is_crit = validate_url("https://example.org/missing", set())
+
+    assert ok is False
+    assert "404" in msg
+    assert is_crit is True
+    assert mock_urlopen.call_count == 1
+    mock_sleep.assert_not_called()
