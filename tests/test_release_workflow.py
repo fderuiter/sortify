@@ -1179,6 +1179,7 @@ def test_release_workflow_publish_transitive_skip_graph():
         event_action="closed",
     ) == {
         "check-packaging-changes": "skipped",
+        "validate-release": "skipped",
         "build-binaries": "skipped",
         "publish": "skipped",
     }
