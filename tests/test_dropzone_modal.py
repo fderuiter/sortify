@@ -468,9 +468,12 @@ async def test_dropzone_responsive_narrow_layout(tmp_path):
         assert active_modal.has_class("narrow")
 
 
+@pytest.mark.cross_platform
 @pytest.mark.anyio
 async def test_dropzone_folder_drop_stages_and_moves_its_files(tmp_path):
     """Dropping a folder stages every file in it as Ready and sorts them together."""
+    from tests.conftest import settle_tui
+
     settings = DummySettings(tmp_path)
     test_dir = tmp_path / "incoming"
     test_dir.mkdir()
@@ -481,10 +484,10 @@ async def test_dropzone_folder_drop_stages_and_moves_its_files(tmp_path):
     app = ModalTestApp(settings=settings, base_dir=str(tmp_path))
 
     async with app.run_test() as pilot:
-        await pilot.pause()
+        await settle_tui(app, pilot)
         dropzone = app.screen
         dropzone.on_paste(Paste(text=str(test_dir)))
-        await pilot.pause()
+        await settle_tui(app, pilot)
 
         statuses = [item["status"] for item in dropzone.staged_items]
         assert statuses == ["Ready"] * 6

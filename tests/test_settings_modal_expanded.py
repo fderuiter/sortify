@@ -247,6 +247,7 @@ def test_invalid_inputs_block_save_and_show_inline_error(
     asyncio.run(_run())
 
 
+@pytest.mark.cross_platform
 def test_generative_ai_messages_reference_model_manager_and_generative_model_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -267,10 +268,13 @@ def test_generative_ai_messages_reference_model_manager_and_generative_model_pat
         assert "smart-autosorter[ml]" in guidance
 
     async def _check_runtime_errors() -> None:
+        from tests.conftest import settle_tui
+
         app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
         async with app.run_test(size=(100, 38)) as pilot:
             app.action_open_settings()
             live_modal = await _wait_for_modal(app, pilot)
+            await settle_tui(app, pilot)
             live_modal._generative_ready = False
 
             captured_msgs: list[str] = []
@@ -285,7 +289,7 @@ def test_generative_ai_messages_reference_model_manager_and_generative_model_pat
             # 4th message: selecting 'generative' while unavailable
             sel = live_modal.query_one("#select-strategy", Select)
             sel.value = "generative"
-            await pilot.pause()
+            await settle_tui(app, pilot)
             assert any(
                 "Model Manager" in m
                 and "GENERATIVE_MODEL_PATH" in m
@@ -296,9 +300,10 @@ def test_generative_ai_messages_reference_model_manager_and_generative_model_pat
             # 5th message: forcing save with 'generative' while unavailable
             live_modal._syncing_strategy_select = True
             sel.value = "generative"
+            await settle_tui(app, pilot)
             live_modal._syncing_strategy_select = False
             live_modal.action_save()
-            await pilot.pause()
+            await settle_tui(app, pilot)
             err_text = str(live_modal.query_one("#lbl-settings-error", Static).render())
             assert "Model Manager" in err_text
             assert "GENERATIVE_MODEL_PATH" in err_text

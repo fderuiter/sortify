@@ -467,6 +467,7 @@ def test_cli_ledger_export_and_undo_export_honor_custom_ledger_db(
     assert list(sorted_dir.iterdir()) == []
 
 
+@pytest.mark.cross_platform
 def test_history_modal_defaults_to_external_exports_and_blocks_sorted_folder(
     test_history_env,
 ):
@@ -478,6 +479,7 @@ def test_history_modal_defaults_to_external_exports_and_blocks_sorted_folder(
     from app.config import get_app_dir
     from app.core.session_catalog import list_sessions
     from app.ui.tui import AutoSorterTUI
+    from tests.conftest import settle_tui
 
     env = test_history_env
 
@@ -487,7 +489,7 @@ def test_history_modal_defaults_to_external_exports_and_blocks_sorted_folder(
         app = AutoSorterTUI(settings=settings, base_dir=env["base_dir"])
         async with app.run_test() as pilot:
             app.action_open_history()
-            await pilot.pause()
+            await settle_tui(app, pilot)
             modal = app.screen
             assert isinstance(modal, HistoryModal)
 
@@ -498,12 +500,12 @@ def test_history_modal_defaults_to_external_exports_and_blocks_sorted_folder(
             # Changing format updates default filename suffix automatically
             fmt_select = modal.query_one("#select-history-format", Select)
             fmt_select.value = "json"
-            await pilot.pause()
+            await settle_tui(app, pilot)
             expected_json = os.path.join(get_app_dir(), "exports", "audit_log.json")
             assert path_inp.value == expected_json
 
             modal.query_one("#btn-export", Button).press()
-            await pilot.pause()
+            await settle_tui(app, pilot)
 
             assert os.path.exists(expected_json)
             assert os.listdir(env["base_dir"]) == []
@@ -513,19 +515,18 @@ def test_history_modal_defaults_to_external_exports_and_blocks_sorted_folder(
                 HistoryModal(sessions=list_sessions(), base_dir=env["base_dir"]),
                 callback=None,
             )
-            await pilot.pause()
+            await settle_tui(app, pilot)
             app.pop_screen()
-            await pilot.pause()
+            await settle_tui(app, pilot)
 
             app.action_open_history()
-            await pilot.pause()
-            await pilot.pause()
+            await settle_tui(app, pilot)
             modal2 = app.screen
             assert isinstance(modal2, HistoryModal)
             inside_target = os.path.join(env["base_dir"], "inside_sorted.csv")
             modal2.query_one("#input-history-path", Input).value = inside_target
             modal2.query_one("#btn-export", Button).press()
-            await pilot.pause()
+            await settle_tui(app, pilot)
             assert not os.path.exists(inside_target)
             assert os.listdir(env["base_dir"]) == []
 

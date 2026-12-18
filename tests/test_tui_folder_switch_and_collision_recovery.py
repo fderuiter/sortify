@@ -136,6 +136,7 @@ def test_directory_select_modal_replaces_sources_by_default_and_clears_sources(
     asyncio.run(_test())
 
 
+@pytest.mark.cross_platform
 def test_directory_select_modal_replaces_untouched_roots_across_all_entry_paths(
     tmp_path, monkeypatch
 ):
@@ -232,10 +233,11 @@ def test_directory_select_modal_replaces_untouched_roots_across_all_entry_paths(
             scope_list.highlighted = 0
             scope_list.action_select()
             await pilot.pause(0.1)
-            assert modal.selected_sources == [os.path.abspath(str(scope_dir))]
+            expected_scope = normalize_folder_scope_key(str(scope_dir))
+            assert modal.selected_sources == [expected_scope]
             await _confirm_and_wait(modal, pilot)
-            assert app.source_dirs == [os.path.abspath(str(scope_dir))]
-            assert app.base_dir == os.path.abspath(str(scope_dir))
+            assert app.source_dirs == [expected_scope]
+            assert app.base_dir == expected_scope
 
             # 4. Native browse completion replaces untouched initial root
             await pilot.press("ctrl+b")
@@ -280,6 +282,7 @@ def test_directory_select_modal_replaces_untouched_roots_across_all_entry_paths(
     asyncio.run(_test())
 
 
+@pytest.mark.cross_platform
 def test_directory_select_modal_single_select_mode_and_geometry(tmp_path, monkeypatch):
     """Single-select mode hides multi-root controls, always replaces, returns str | None, and passes 80x24/58x24 a11y."""
     from textual.widgets import OptionList
@@ -341,7 +344,9 @@ def test_directory_select_modal_single_select_mode_and_geometry(tmp_path, monkey
             scope_list.highlighted = 0
             scope_list.action_select()
             await pilot.pause(0.1)
-            assert modal.selected_sources == [os.path.abspath(str(scope_dir))]
+            assert modal.selected_sources == [
+                normalize_folder_scope_key(str(scope_dir))
+            ]
 
             modal._on_native_dir_selected(str(dir_b))
             await pilot.pause(0.1)

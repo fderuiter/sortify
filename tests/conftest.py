@@ -640,3 +640,19 @@ def pytest_runtest_logreport(report):
             sys.__stdout__.flush()
         except Exception:
             pass
+
+
+async def settle_tui(
+    app: Any,
+    pilot: Any,
+    *,
+    delay: float | None = None,
+    passes: int = 2,
+) -> None:
+    """Await Textual background workers and flush queued UI and call_after_refresh callbacks."""
+    await pilot.pause(delay)
+    for _ in range(max(1, passes)):
+        workers = getattr(app, "workers", None)
+        if workers is not None:
+            await workers.wait_for_complete()
+        await pilot.pause()

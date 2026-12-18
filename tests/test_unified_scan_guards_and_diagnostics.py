@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -680,6 +681,7 @@ def test_daemon_scan_filtered_workspace_enforces_daemon_ignores_and_monkeypatch_
     assert sorted(active_write_checked) == ["custom_skip.txt", "report.txt"]
 
 
+@pytest.mark.cross_platform
 def test_daemon_scan_filtered_workspace_batches_scandir_session_dir_and_active_writes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -743,4 +745,8 @@ def test_daemon_scan_filtered_workspace_batches_scandir_session_dir_and_active_w
     assert ws_scandir_calls == 1
     assert session_base_calls == 1
     assert companion_calls == 0
-    assert open_write_calls == 0
+    if sys.platform == "win32":
+        # Windows uses per-file CreateFileW share-mode probing when snapshot_open_write_handles() returns None.
+        assert open_write_calls == 50
+    else:
+        assert open_write_calls == 0

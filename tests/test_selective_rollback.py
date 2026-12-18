@@ -203,8 +203,11 @@ def test_sort_pipeline_undo_selective(selective_env):
     assert selective_env["file1"].exists()
 
 
+@pytest.mark.cross_platform
 @pytest.mark.anyio
 async def test_rollback_confirm_modal_ui(selective_env):
+    from tests.conftest import settle_tui
+
     session_id = selective_env["session_id"]
     history_mgr = selective_env["history_mgr"]
 
@@ -219,7 +222,7 @@ async def test_rollback_confirm_modal_ui(selective_env):
     async with app.run_test() as pilot:
         modal = RollbackConfirmModal(session_info=session_info)
         app.push_screen(modal)
-        await pilot.pause()
+        await settle_tui(app, pilot)
 
         dt = modal.query_one("#rollback-items-table", DataTable)
         assert dt.row_count == 3

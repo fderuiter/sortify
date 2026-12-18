@@ -206,6 +206,7 @@ def _indexes(conn):
     }
 
 
+@pytest.mark.cross_platform
 def test_quarantine_query_indexes_migration_upgrades_and_backfills(tmp_path):
     """Upgrading MAIN_DB, STORE, and HISTORY_DB adds normalized columns, backfills rows, and creates indexes."""
     import json
@@ -397,3 +398,32 @@ def test_moves_pending_state_index_migrations_and_auto_init(tmp_path):
     MoveLedger(str(fresh_path), auto_init=True)
     fresh_conn = get_db_connection(str(fresh_path))
     assert "idx_moves_pending_state" in _indexes(fresh_conn)
+
+
+@pytest.mark.cross_platform
+def test_normalize_quarantine_base_dir_preserves_posix_rooted_paths_without_windows_drive(
+    monkeypatch,
+):
+    """POSIX-rooted paths must not receive a Windows drive prefix via os.path.abspath."""
+    from app.core import db as db_mod
+
+    def _windows_like_abspath(path: str) -> str:
+        if path.startswith("/"):
+            return "D:" + path.replace("/", "\\")
+        return path
+
+    monkeypatch.setattr(db_mod.os.path, "abspath", _windows_like_abspath)
+
+    assert db_mod._normalize_quarantine_base_dir("/Tmp/Workspace/") == "/tmp/workspace"
+    assert db_mod._normalize_quarantine_base_dir("/Tmp/a/../Workspace") == (
+        "/tmp/workspace"
+    )
+    assert db_mod._normalize_quarantine_base_dir("/") == "/"
+    assert (
+        db_mod._normalize_quarantine_base_dir("C:\\Users\\Alice\\Docs\\")
+        == "c:/users/alice/docs"
+    )
+    assert (
+        db_mod._normalize_quarantine_base_dir("\\\\Server\\Share\\Folder\\")
+        == "//server/share/folder"
+    )

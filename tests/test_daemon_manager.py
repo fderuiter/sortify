@@ -1185,10 +1185,13 @@ def test_daemon_watch_manager_modal_surfaces_partial_ipc_errors(
     asyncio.run(_test())
 
 
+@pytest.mark.cross_platform
 def test_daemon_watch_manager_remove_aborts_on_ipc_stop_error_or_alive_process(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Removing a watched folder aborts on IPC stop error or lingering live PID and succeeds once exited."""
+    from tests.conftest import settle_tui
+
     monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_state"))
     base_dir = tmp_path / "workspace"
     watch_dir = tmp_path / "running_inbox"
@@ -1246,10 +1249,9 @@ def test_daemon_watch_manager_remove_aborts_on_ipc_stop_error_or_alive_process(
             ),
         ):
             async with app.run_test(size=(100, 36)) as pilot:
-                await pilot.pause()
+                await settle_tui(app, pilot)
                 await pilot.press("ctrl+t")
-                await pilot.pause()
-                await pilot.pause()
+                await settle_tui(app, pilot)
                 assert isinstance(app.screen, DaemonWatchManagerModal)
                 modal = app.screen
                 table = modal.query_one("#watch-dirs-table", DataTable)
@@ -1259,7 +1261,7 @@ def test_daemon_watch_manager_remove_aborts_on_ipc_stop_error_or_alive_process(
                 # 1. IPC stop TimeoutError aborts removal
                 scenario["stop_behavior"] = "timeout"
                 await pilot.click("#btn-daemon-remove")
-                await pilot.pause()
+                await settle_tui(app, pilot)
                 assert watch_resolved in modal._watch_dirs
                 assert watch_resolved in settings.WATCH_DIRECTORIES
                 assert table.row_count == 1
@@ -1269,7 +1271,7 @@ def test_daemon_watch_manager_remove_aborts_on_ipc_stop_error_or_alive_process(
                 # 2. IPC stop OSError aborts removal
                 scenario["stop_behavior"] = "oserror"
                 await pilot.click("#btn-daemon-remove")
-                await pilot.pause()
+                await settle_tui(app, pilot)
                 assert watch_resolved in modal._watch_dirs
                 assert watch_resolved in settings.WATCH_DIRECTORIES
                 assert table.row_count == 1
@@ -1280,7 +1282,7 @@ def test_daemon_watch_manager_remove_aborts_on_ipc_stop_error_or_alive_process(
                 scenario["stop_behavior"] = "succeed_stay_alive"
                 scenario["alive"] = True
                 await pilot.click("#btn-daemon-remove")
-                await pilot.pause(1.8)
+                await settle_tui(app, pilot)
                 assert watch_resolved in modal._watch_dirs
                 assert watch_resolved in settings.WATCH_DIRECTORIES
                 assert table.row_count == 1
@@ -1291,8 +1293,7 @@ def test_daemon_watch_manager_remove_aborts_on_ipc_stop_error_or_alive_process(
                 # 4. IPC stop succeeds and is_process_alive returns False -> removal succeeds
                 scenario["stop_behavior"] = "succeed_and_exit"
                 await pilot.click("#btn-daemon-remove")
-                await pilot.pause()
-                await pilot.pause()
+                await settle_tui(app, pilot)
                 assert watch_resolved not in modal._watch_dirs
                 assert watch_resolved not in settings.WATCH_DIRECTORIES
                 assert table.row_count == 0

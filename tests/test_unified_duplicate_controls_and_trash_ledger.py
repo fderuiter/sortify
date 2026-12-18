@@ -480,12 +480,15 @@ def test_analyzer_tags_automatic_modes_resolved_and_review_unresolved(
                 session.close()
 
 
+@pytest.mark.cross_platform
 @pytest.mark.anyio
 @pytest.mark.parametrize("auto_mode", ["off", "skip", "stage", "trash"])
 async def test_tui_execute_sort_auto_applies_non_review_duplicate_modes(
     tmp_path: Path, auto_mode: str
 ) -> None:
     """AutoSorterTUI.action_execute_sort applies off/skip/stage/trash automatically without opening DuplicateReviewModal."""
+    from tests.conftest import settle_tui
+
     f1 = tmp_path / "alpha.pdf"
     f2 = tmp_path / "beta.pdf"
     f1.write_bytes(b"duplicate-pdf-bytes")
@@ -521,8 +524,7 @@ async def test_tui_execute_sort_auto_applies_non_review_duplicate_modes(
     async with app.run_test() as pilot:
         with mock.patch.object(app, "run_execute_worker") as mock_worker:
             app.action_execute_sort()
-            await app.workers.wait_for_complete()
-            await pilot.pause()
+            await settle_tui(app, pilot)
 
             assert not isinstance(app.screen, DuplicateReviewModal)
             mock_worker.assert_called_once()

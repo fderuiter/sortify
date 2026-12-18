@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -29,6 +30,7 @@ def _can_create_symlink(tmp_path: Path) -> bool:
     return True
 
 
+@pytest.mark.cross_platform
 def test_recursive_scan_sortifyignore_and_path_norm_scale_with_dir_count(
     tmp_path: Path,
 ) -> None:
@@ -106,15 +108,20 @@ def test_recursive_scan_sortifyignore_and_path_norm_scale_with_dir_count(
             len(files),
         )
 
-    dirs_small, load_small, abs_small, rel_small, norm_small, _ = measure(5)
-    dirs_large, load_large, abs_large, rel_large, norm_large, _ = measure(60)
+    dirs_small, load_small, abs_small, rel_small, norm_small, count_small = measure(5)
+    dirs_large, load_large, abs_large, rel_large, norm_large, count_large = measure(60)
 
     assert dirs_small == dirs_large
     # Calling _load_sortifyignore_rules must scale strictly with directory count, not file_count * depth.
     assert load_small <= dirs_small + 2
     assert load_large == load_small
     # Per-file loop must not add abspath, relpath, or _norm_boundary_path calls.
-    assert abs_large == abs_small
+    # On Windows, snapshot_open_write_handles() returns None so has_open_write_handle
+    # calls os.path.abspath once per non-ignored file.
+    if sys.platform == "win32":
+        assert abs_large - abs_small == count_large - count_small
+    else:
+        assert abs_large == abs_small
     assert rel_large == rel_small
     assert norm_large == norm_small
 

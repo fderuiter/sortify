@@ -263,12 +263,14 @@ async def test_tui_action_execute_sort_intercepts_duplicates(tmp_path):
             mock_worker.assert_called_once()
 
 
+@pytest.mark.cross_platform
 @pytest.mark.anyio
 async def test_tui_action_execute_sort_opens_collision_resolver_for_distinct_files(
     tmp_path,
 ):
     """Distinct files sharing target_filename open InteractiveCollisionResolverModal instead of DuplicateReviewModal."""
     from app.ui.modals.edit import InteractiveCollisionResolverModal
+    from tests.conftest import settle_tui
 
     base_dir = str(tmp_path)
     file1 = tmp_path / "doc1.pdf"
@@ -303,8 +305,7 @@ async def test_tui_action_execute_sort_opens_collision_resolver_for_distinct_fil
     async with app.run_test() as pilot:
         with mock.patch.object(app, "run_execute_worker") as mock_worker:
             app.action_execute_sort()
-            await app.workers.wait_for_complete()
-            await pilot.pause()
+            await settle_tui(app, pilot)
 
             assert isinstance(app.screen, InteractiveCollisionResolverModal)
             assert not isinstance(app.screen, DuplicateReviewModal)
@@ -312,7 +313,7 @@ async def test_tui_action_execute_sort_opens_collision_resolver_for_distinct_fil
             assert len(modal.duplicate_groups) == 1
 
             modal.action_confirm()
-            await pilot.pause()
+            await settle_tui(app, pilot)
 
             assert plan["doc1.pdf"]["target_filename"] == "report.pdf"
             assert plan["doc2.pdf"]["target_filename"] == "report_1.pdf"
@@ -917,10 +918,13 @@ async def test_collision_modal_disk_entry_brackets_and_overwrite_warning(tmp_pat
             assert "[Existing on Disk - Primary]" in str(disk_lbl.render())
 
 
+@pytest.mark.cross_platform
 @pytest.mark.anyio
 async def test_duplicate_modal_mtime_original_selector_and_pipeline_override(tmp_path):
     """DuplicateReviewModal renders mtimes, updates [Original]/[Duplicate] live, and passes overrides through pipeline."""
     from textual.widgets import Label
+
+    from tests.conftest import settle_tui
 
     f1 = tmp_path / "alpha.txt"
     f2 = tmp_path / "beta.txt"
@@ -959,8 +963,7 @@ async def test_duplicate_modal_mtime_original_selector_and_pipeline_override(tmp
     async with app.run_test(size=(100, 32)) as pilot:
         with mock.patch.object(app, "run_execute_worker") as mock_worker:
             app.action_execute_sort()
-            await app.workers.wait_for_complete()
-            await pilot.pause()
+            await settle_tui(app, pilot)
 
             assert isinstance(app.screen, DuplicateReviewModal)
             modal = app.screen
@@ -977,16 +980,14 @@ async def test_duplicate_modal_mtime_original_selector_and_pipeline_override(tmp
             orig_sel = modal.query_one(f"#select-original-{gid}", Select)
             orig_sel.value = os.path.normpath(str(f2))
             modal.query_one(f"#select-action-{gid}", Select).value = "trash"
-            await pilot.pause()
+            await settle_tui(app, pilot)
 
             assert "[Duplicate]" in str(lbl0.render())
             assert "[Original]" in str(lbl1.render())
             assert modal.primary_overrides == {gid: os.path.normpath(str(f2))}
 
             modal.action_confirm()
-            await pilot.pause()
-            await app.workers.wait_for_complete()
-            await pilot.pause()
+            await settle_tui(app, pilot)
 
             assert plan["beta.txt"]["is_duplicate_primary"] is True
             assert plan["beta.txt"]["duplicate_action"] is None
@@ -1308,6 +1309,7 @@ def test_apply_collision_selections_primary_overrides_keep_and_rename(tmp_path):
     assert disk_plan["Archive"]["second.txt"]["is_excluded"] is True
 
 
+@pytest.mark.cross_platform
 @pytest.mark.anyio
 @pytest.mark.parametrize("policy", ["skip", "rename", "overwrite"])
 async def test_collision_modal_initializes_from_conflict_policy_and_warning(
@@ -1317,6 +1319,7 @@ async def test_collision_modal_initializes_from_conflict_policy_and_warning(
     from textual.widgets import Label
 
     from app.ui.modals.edit import InteractiveCollisionResolverModal
+    from tests.conftest import settle_tui
 
     f1 = tmp_path / "a.txt"
     f2 = tmp_path / "b.txt"
@@ -1352,8 +1355,7 @@ async def test_collision_modal_initializes_from_conflict_policy_and_warning(
     async with app.run_test(size=(100, 32)) as pilot:
         with mock.patch.object(app, "run_execute_worker") as mock_worker:
             app.action_execute_sort()
-            await app.workers.wait_for_complete()
-            await pilot.pause()
+            await settle_tui(app, pilot)
 
             assert isinstance(app.screen, InteractiveCollisionResolverModal)
             modal = app.screen
@@ -1485,6 +1487,7 @@ async def test_collision_modal_primary_picker_updates_badges_and_applies_overrid
                 assert plan["alpha.txt"]["confirmed"] is True
 
 
+@pytest.mark.cross_platform
 @pytest.mark.anyio
 async def test_collision_modal_overwrite_preselected_action_switching_multi_source_and_disk(
     tmp_path,
@@ -1493,6 +1496,7 @@ async def test_collision_modal_overwrite_preselected_action_switching_multi_sour
     from textual.widgets import Label
 
     from app.ui.modals.edit import InteractiveCollisionResolverModal
+    from tests.conftest import settle_tui
 
     # 1. Multi-source collision with CONFLICT_POLICY="overwrite"
     f1 = tmp_path / "src_one.txt"
@@ -1529,8 +1533,7 @@ async def test_collision_modal_overwrite_preselected_action_switching_multi_sour
     async with app.run_test(size=(100, 32)) as pilot:
         with mock.patch.object(app, "run_execute_worker") as mock_worker:
             app.action_execute_sort()
-            await app.workers.wait_for_complete()
-            await pilot.pause()
+            await settle_tui(app, pilot)
 
             assert isinstance(app.screen, InteractiveCollisionResolverModal)
             modal = app.screen

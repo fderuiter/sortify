@@ -246,6 +246,7 @@ async def test_profile_switch_guards_unsaved_manual_edits_with_confirmation(
         assert app._manual_plan_edits == {}
 
 
+@pytest.mark.cross_platform
 @pytest.mark.anyio
 async def test_directory_select_modal_renders_and_validates_configured_scopes(
     tmp_path: Path,
@@ -303,7 +304,7 @@ async def test_directory_select_modal_renders_and_validates_configured_scopes(
         scope_list.highlighted = valid_idx
         scope_list.action_select()
         await pilot.pause()
-        assert os.path.abspath(str(valid_dir)) in modal.selected_sources
+        assert normalize_folder_scope_key(str(valid_dir)) in modal.selected_sources
         assert str(modal.query_one("#lbl-error", Static).render()) == ""
 
 

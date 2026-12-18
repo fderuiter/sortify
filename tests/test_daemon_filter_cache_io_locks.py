@@ -147,11 +147,12 @@ def test_should_ignore_path_200_files_reuses_cached_filter_and_matches_throughpu
     assert cached_elapsed <= max(reused_elapsed * 2.0, reused_elapsed + 0.05)
 
 
+@pytest.mark.cross_platform
 @pytest.mark.anyio
 async def test_handle_drop_rpc_200_files_off_loop_low_lag_and_reuses_filter(
     tmp_path: Path,
 ):
-    """200-file drop RPC validates off the event loop with <20 ms heartbeat lag and <=2 ScanFilter builds."""
+    """200-file drop RPC validates off the event loop concurrently and builds <=2 ScanFilters."""
     ws = tmp_path / "workspace"
     ws.mkdir()
     (ws / ".sortifyignore").write_text(
@@ -169,50 +170,57 @@ async def test_handle_drop_rpc_200_files_off_loop_low_lag_and_reuses_filter(
 
     loop_thread_id = threading.get_ident()
     validate_thread_ids: list[int] = []
+    validate_started = threading.Event()
+    allow_validate_finish = threading.Event()
     orig_validate = daemon._validate_drop_batch
 
     def _recording_validate(*args, **kwargs):
         validate_thread_ids.append(threading.get_ident())
+        validate_started.set()
+        assert allow_validate_finish.wait(timeout=5.0), (
+            "Event loop did not progress concurrently while _validate_drop_batch ran"
+        )
         return orig_validate(*args, **kwargs)
 
-    max_lag_ms = 0.0
-    stop_hb = False
-
-    async def _heartbeat() -> None:
-        nonlocal max_lag_ms
-        interval = 0.005
-        while not stop_hb:
-            t0 = time.perf_counter()
-            await asyncio.sleep(interval)
-            lag_ms = max(0.0, (time.perf_counter() - t0 - interval) * 1000.0)
-            if lag_ms > max_lag_ms:
-                max_lag_ms = lag_ms
-
-    hb_task = asyncio.create_task(_heartbeat())
-    try:
-        with (
-            mock.patch.object(
-                daemon, "_validate_drop_batch", side_effect=_recording_validate
-            ),
-            mock.patch.object(
-                daemon,
-                "_execute_dropped_items",
-                return_value={"status": "success", "processed_count": 200},
-            ),
-            mock.patch.object(
-                ScanFilter, "from_settings", wraps=ScanFilter.from_settings
-            ) as mock_from_settings,
-        ):
-            res = await server._handle_drop_rpc({"paths": paths, "dry_run": True})
-    finally:
-        stop_hb = True
-        await hb_task
+    with (
+        mock.patch.object(
+            daemon, "_validate_drop_batch", side_effect=_recording_validate
+        ),
+        mock.patch.object(
+            daemon,
+            "_execute_dropped_items",
+            return_value={"status": "success", "processed_count": 200},
+        ),
+        mock.patch.object(
+            ScanFilter, "from_settings", wraps=ScanFilter.from_settings
+        ) as mock_from_settings,
+    ):
+        rpc_task = asyncio.create_task(
+            server._handle_drop_rpc({"paths": paths, "dry_run": True})
+        )
+        concurrent_ticks = 0
+        try:
+            deadline = time.monotonic() + 5.0
+            while not validate_started.is_set():
+                assert time.monotonic() < deadline, (
+                    "_validate_drop_batch did not start in worker thread"
+                )
+                await asyncio.sleep(0)
+            # While worker thread is blocked inside _validate_drop_batch, the event loop
+            # must remain unblocked and execute concurrent coroutine turns cleanly.
+            for _ in range(5):
+                assert not rpc_task.done()
+                concurrent_ticks += 1
+                await asyncio.sleep(0)
+        finally:
+            allow_validate_finish.set()
+        res = await rpc_task
 
     assert res["status"] == "success"
     assert len(res["validated_paths"]) == 200
     assert len(validate_thread_ids) == 1
     assert validate_thread_ids[0] != loop_thread_id
-    assert max_lag_ms < 20.0, f"Event-loop heartbeat lagged {max_lag_ms:.2f} ms"
+    assert concurrent_ticks == 5
     assert mock_from_settings.call_count <= 2
 
 
@@ -338,6 +346,7 @@ async def test_triage_file_path_runs_blocking_io_off_event_loop_thread(tmp_path:
     assert not sample.exists()
 
 
+@pytest.mark.cross_platform
 @pytest.mark.anyio
 async def test_active_path_locks_evict_after_500_files_and_serialize_same_path(
     tmp_path: Path,
@@ -401,10 +410,22 @@ async def test_active_path_locks_evict_after_500_files_and_serialize_same_path(
         ev2 = FileChangeEvent(event_type="modified", file_path=str(shared))
         task1 = asyncio.create_task(daemon._process_single_event(ev1))
         await first_entered.wait()
-        task2 = asyncio.create_task(daemon._process_single_event(ev2))
-        await asyncio.sleep(0.02)
-        # Lock must still exist while task1 holds it and task2 waits on it
         norm_shared = os.path.normcase(os.path.abspath(str(shared)))
+        assert norm_shared in daemon._active_path_locks
+        shared_lock = daemon._active_path_locks[norm_shared]
+        second_waiting = asyncio.Event()
+        orig_acquire = shared_lock.acquire
+
+        async def _signal_second_waiting() -> bool:
+            second_waiting.set()
+            return await orig_acquire()
+
+        with mock.patch.object(
+            shared_lock, "acquire", side_effect=_signal_second_waiting
+        ):
+            task2 = asyncio.create_task(daemon._process_single_event(ev2))
+            await asyncio.wait_for(second_waiting.wait(), timeout=5.0)
+        # Lock must still exist while task1 holds it and task2 waits on it
         assert norm_shared in daemon._active_path_locks
         assert daemon._active_path_lock_refs.get(norm_shared, 0) >= 2
         release_first.set()
