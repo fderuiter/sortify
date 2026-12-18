@@ -3613,9 +3613,10 @@ class IncrementalAnalyzer:
                     continue
 
                 parts = [p for p in norm_target_folder.split("/") if p]
-                is_fallback_bucket = bool(
-                    parts and parts[0] in ("Review Required", "Miscellaneous")
+                is_review_required_bucket = bool(
+                    parts and parts[0] == "Review Required"
                 )
+                is_misc_bucket = bool(parts and parts[0] == "Miscellaneous")
                 current = clean_plan
                 for i, part in enumerate(parts):
                     if part not in current:
@@ -3624,7 +3625,9 @@ class IncrementalAnalyzer:
                         current[part] = {"_original": current[part]}
                     if i == len(parts) - 1:
                         for f, info in files.items():
-                            if is_fallback_bucket and _is_file_leaf(info):
+                            if (
+                                is_review_required_bucket or is_misc_bucket
+                            ) and _is_file_leaf(info):
                                 node_dict: dict[str, Any] = (
                                     dict(info)
                                     if isinstance(info, dict)
@@ -3644,15 +3647,22 @@ class IncrementalAnalyzer:
                                     or node_dict.get("routed_by")
                                     in ("rule", "policy", "keyword", "user_lock")
                                 )
-                                if not is_explicit and not node_dict.get(
-                                    "requires_review"
+                                should_mark = is_review_required_bucket or (
+                                    is_misc_bucket
+                                    and node_dict.get("routed_by")
+                                    in (None, "", "fallback")
+                                )
+                                if (
+                                    should_mark
+                                    and not is_explicit
+                                    and not node_dict.get("requires_review")
                                 ):
                                     node_dict["__type__"] = "file"
                                     node_dict["requires_review"] = True
                                     if not node_dict.get("ambiguity_reason"):
                                         node_dict["ambiguity_reason"] = (
                                             "low_cohesion_cluster"
-                                            if parts[0] == "Review Required"
+                                            if is_review_required_bucket
                                             else "unsupported_fallback"
                                         )
                                     if node_dict.get("confidence") is None:

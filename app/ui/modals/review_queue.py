@@ -180,15 +180,9 @@ class ReviewQueueModal(ResponsiveModalScreen[bool]):
                 yield Static("", id="review-status-line", classes="review-status-line")
 
             with ModalActionBar():
-                btn_approve = Button(
-                    "Approve / Move",
-                    id="btn-review-approve",
-                    variant="primary",
-                )
-                btn_approve.tooltip = (
-                    "Move selected or highlighted item(s) to the chosen folder"
-                )
-                yield btn_approve
+                btn_close = Button("Close", id="btn-review-close")
+                btn_close.tooltip = "Close the Review Queue dialog"
+                yield btn_close
 
                 btn_toggle = Button(
                     "Toggle Select",
@@ -207,9 +201,15 @@ class ReviewQueueModal(ResponsiveModalScreen[bool]):
                 )
                 yield btn_dismiss
 
-                btn_close = Button("Close", id="btn-review-close")
-                btn_close.tooltip = "Close the Review Queue dialog"
-                yield btn_close
+                btn_approve = Button(
+                    "Approve / Move",
+                    id="btn-review-approve",
+                    variant="primary",
+                )
+                btn_approve.tooltip = (
+                    "Move selected or highlighted item(s) to the chosen folder"
+                )
+                yield btn_approve
 
     def on_mount(self) -> None:
         """Initialize table columns and load review queue items."""

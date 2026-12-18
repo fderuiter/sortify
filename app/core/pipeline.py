@@ -3068,7 +3068,10 @@ def is_ambiguous_plan_node(folder_path: str, node: Any) -> bool:
     top_folder = norm_folder.split("/", 1)[0] if norm_folder else ""
     if top_folder in AMBIGUOUS_FALLBACK_FOLDERS:
         routed_by = _node_attr(node, "routed_by")
-        if routed_by in (None, "", "fallback", "clustering"):
+        if top_folder == "Review Required":
+            if routed_by in (None, "", "fallback", "clustering"):
+                return True
+        elif routed_by in (None, "", "fallback"):
             return True
     return False
 

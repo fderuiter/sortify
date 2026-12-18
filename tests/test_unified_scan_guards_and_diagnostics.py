@@ -211,7 +211,7 @@ def test_cli_sort_and_undo_latest_succeed_with_active_write_stream(
     app_dir = tmp_path / "app_data"
     keys_dir = tmp_path / "keys"
 
-    ready = ws / "invoice_2026.pdf"
+    ready = ws / "invoice_2026.txt"
     ready.write_text("Quarterly invoice statement")
 
     part_target = ws / "archive.zip"
