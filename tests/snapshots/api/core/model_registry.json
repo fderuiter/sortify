@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "1aca1f36c5b69e26d90d536a76ebe5000faa79d1a0d0012daedee2242b0b828b"
+    "checksum": "1e6b5dff4b5521c477149daa99027432740e5b9d924e71614ed3b6995980853f"
   },
   "classes": [
     {
@@ -250,6 +250,19 @@
               "annotation": null,
               "default": "None",
               "name": "sess_options"
+            }
+          ],
+          "returns": null
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "get_sensitivity_evaluator",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
             }
           ],
           "returns": null

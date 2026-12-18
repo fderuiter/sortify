@@ -4,19 +4,48 @@ Provides ultra-fast, local, deterministic document classification, sensitivity r
 and archival prioritization within a sub-150 ms SLA to bypass heavy generative AI processing.
 """
 
-import contextlib
-import functools
 import json
 import logging
 import os
-import re
 import time
-from collections.abc import Callable
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.cache import BoundedMemoryCache
+from app.core.sensitivity_evaluator import (
+    _PLAIN_SNIPPET_EXTENSIONS,
+    _SNIPPET_EXTRACTORS,
+    _STRATEGY_SNIPPET_SPECS,
+    _compile_keyword_pattern,
+    _extract_docx_snippet,
+    _extract_pdf_snippet,
+    _extract_pptx_snippet,
+    _extract_xls_snippet,
+    _extract_xlsx_snippet,
+    _keyword_matches_tokens,
+    _run_strategy_snippet,
+    clear_shared_snippet_cache,
+    extract_fast_snippet,
+    get_file_stat_key,
+    invalidate_shared_snippet,
+)
+
+__all__ = [
+    "JevClassificationResult",
+    "JevClassifierEngine",
+    "_PLAIN_SNIPPET_EXTENSIONS",
+    "_SNIPPET_EXTRACTORS",
+    "_STRATEGY_SNIPPET_SPECS",
+    "_compile_keyword_pattern",
+    "_extract_docx_snippet",
+    "_extract_pdf_snippet",
+    "_extract_pptx_snippet",
+    "_extract_xls_snippet",
+    "_extract_xlsx_snippet",
+    "_keyword_matches_tokens",
+    "_run_strategy_snippet",
+]
 
 logger = logging.getLogger(__name__)
 
@@ -64,204 +93,6 @@ class JevClassificationResult(BaseModel):
         """Support membership check for dictionary compatibility."""
         extra = getattr(self, "__pydantic_extra__", None)
         return hasattr(self, item) or (extra is not None and item in extra)
-
-
-def _extract_pdf_snippet(file_path: str) -> str:
-    """Extract page 0 text snippet from a PDF file up to 4096 characters."""
-    try:
-        with open(file_path, "rb") as f:
-            header = f.read(1024)
-            if b"%PDF" not in header:
-                return ""
-            try:
-                import pypdf
-            except ImportError:  # pragma: no cover
-                return ""
-            f.seek(0)
-            with pypdf.PdfReader(f) as reader:
-                if reader.pages:
-                    text = reader.pages[0].extract_text() or ""
-                    return text[:4096].lower()
-    except Exception as e:
-        logger.debug(
-            f"Fast PDF snippet extraction failed for {file_path}: {e}",
-            exc_info=True,
-        )
-    return ""
-
-
-_STRATEGY_SNIPPET_SPECS: dict[str, tuple[str, str, str, str | None]] = {
-    "docx": ("DOCX", "_extract_docx_text", "binary_stream", None),
-    "pptx": ("PPTX", "_extract_pptx_text", "binary_stream", None),
-    "eml": ("EML", "_extract_eml_parts", "path_bounded", None),
-    "odt": ("ODT", "_extract_odt_text", "path_bounded", None),
-    "rtf": ("RTF", "_extract_rtf_text", "prefix", "latin-1"),
-    "html": ("HTML", "_strip_html_to_text", "prefix", "utf-8"),
-}
-
-
-def _run_strategy_snippet(kind: str, file_path: str) -> str:
-    """Extract a normalized 4096-character lowercase snippet via a shared strategy spec."""
-    label, fn_name, mode, encoding = _STRATEGY_SNIPPET_SPECS[kind]
-    try:
-        from app.core import extractor_strategies as strategies
-
-        extractor_fn = getattr(strategies, fn_name)
-        if mode == "binary_stream":
-            with open(file_path, "rb") as f:
-                raw_text = extractor_fn(f, max_chars=4096)
-        elif mode == "prefix":
-            raw_prefix, _ = strategies._read_bounded_text_prefix(
-                file_path, 65536, encoding=encoding or "utf-8"
-            )
-            raw_text, _ = extractor_fn(raw_prefix, max_rows=200, max_chars=4096)
-        else:
-            raw_text = extractor_fn(file_path, max_rows=200, max_chars=4096)[0]
-        return " ".join(raw_text.split())[:4096].lower()
-    except Exception as e:
-        logger.debug(
-            f"Fast {label} snippet extraction failed for {file_path}: {e}",
-            exc_info=True,
-        )
-    return ""
-
-
-_extract_docx_snippet = functools.partial(_run_strategy_snippet, "docx")
-_extract_pptx_snippet = functools.partial(_run_strategy_snippet, "pptx")
-
-
-def _extract_xlsx_snippet(file_path: str) -> str:
-    """Extract first sheet text snippet from an XLSX file up to 4096 characters."""
-    try:
-        from app.core.extractor_strategies import _stream_openpyxl_workbook
-
-        text, _ = _stream_openpyxl_workbook(
-            file_path,
-            max_sheets=1,
-            max_rows=None,
-            max_chars=4096,
-            skip_empty_rows=True,
-            separator=" ",
-        )
-        return text.lower()
-    except Exception as e:
-        logger.debug(
-            f"Fast XLSX snippet extraction failed for {file_path}: {e}",
-            exc_info=True,
-        )
-    return ""
-
-
-def _extract_xls_snippet(file_path: str) -> str:
-    """Extract first sheet text snippet from an XLS file up to 4096 characters."""
-    try:
-        import xlrd  # type: ignore[import-untyped]
-
-        with open(file_path, "rb") as f:
-            wb = xlrd.open_workbook(file_contents=f.read())
-            if wb.nsheets > 0:
-                sheet = wb.sheet_by_index(0)
-                text_parts = []
-                curr_len = 0
-                for row_idx in range(min(sheet.nrows, 100)):
-                    row_vals = [
-                        str(cell.value)
-                        for cell in sheet.row(row_idx)
-                        if cell.value is not None
-                    ]
-                    row_str = " ".join(row_vals).strip()
-                    if not row_str:
-                        continue
-                    text_parts.append(row_str)
-                    curr_len += len(row_str) + 1
-                    if curr_len >= 4096:
-                        break
-                return " ".join(text_parts)[:4096].lower()
-    except Exception as e:
-        logger.debug(
-            f"Fast XLS snippet extraction failed for {file_path}: {e}",
-            exc_info=True,
-        )
-    return ""
-
-
-_PLAIN_SNIPPET_EXTENSIONS = frozenset(
-    {
-        ".txt",
-        ".csv",
-        ".tsv",
-        ".json",
-        ".xml",
-        ".yaml",
-        ".yml",
-        ".log",
-        ".md",
-        ".rst",
-        ".py",
-        ".js",
-    }
-)
-
-_SNIPPET_EXTRACTORS: dict[str, Callable[[str], str]] = {
-    ".html": functools.partial(_run_strategy_snippet, "html"),
-    ".htm": functools.partial(_run_strategy_snippet, "html"),
-    ".pdf": _extract_pdf_snippet,
-    ".docx": _extract_docx_snippet,
-    ".xlsx": _extract_xlsx_snippet,
-    ".xls": _extract_xls_snippet,
-    ".pptx": _extract_pptx_snippet,
-    ".eml": functools.partial(_run_strategy_snippet, "eml"),
-    ".rtf": functools.partial(_run_strategy_snippet, "rtf"),
-    ".odt": functools.partial(_run_strategy_snippet, "odt"),
-}
-
-
-@functools.lru_cache(maxsize=512)
-def _compile_keyword_pattern(keyword: str) -> re.Pattern[str]:
-    """Compile an ASCII alphanumeric token-boundary regex for a Jev category keyword.
-
-    Treats underscores, hyphens, dots, slashes, and whitespace as token separators so
-    `john_cv_2026.pdf` and `invoice_001.pdf` match while substring collisions inside
-    technical identifiers such as `opencv_tutorial_notes.txt` or `syntax_guide.md` do not.
-    """
-    kw = keyword.strip().lower()
-    if not kw:
-        return re.compile(r"(?!x)x")
-
-    if kw.endswith("_"):
-        stem = re.escape(kw[:-1])
-        return re.compile(rf"(?<![a-z0-9]){stem}_")
-
-    if "_" in kw:
-        parts = [re.escape(part) for part in kw.split("_") if part]
-        joined = r"[\s_\-]+".join(parts)
-        return re.compile(rf"(?<![a-z0-9]){joined}(?:s)?(?![a-z0-9])")
-
-    if kw == "w2":
-        return re.compile(r"(?<![a-z0-9])w-?2(?![a-z0-9])")
-
-    if kw == "tax":
-        return re.compile(r"(?<![a-z0-9])tax(?:es)?(?![a-z0-9])")
-
-    if kw == "diagnosis":
-        return re.compile(r"(?<![a-z0-9])diagnos(?:is|es)(?![a-z0-9])")
-
-    if (
-        len(kw) <= 3
-        or kw.endswith("s")
-        or kw == "hipaa"
-        or any(ch.isdigit() for ch in kw)
-    ):
-        return re.compile(rf"(?<![a-z0-9]){re.escape(kw)}(?![a-z0-9])")
-
-    return re.compile(rf"(?<![a-z0-9]){re.escape(kw)}(?:s)?(?![a-z0-9])")
-
-
-def _keyword_matches_tokens(keyword: str, text_to_check: str) -> bool:
-    """Return True when keyword appears on word/token boundaries in text_to_check."""
-    if not keyword or not text_to_check:
-        return False
-    return _compile_keyword_pattern(keyword).search(text_to_check) is not None
 
 
 class JevClassifierEngine:
@@ -487,24 +318,13 @@ class JevClassifierEngine:
 
     def _get_file_stat_key(self, file_path: str) -> tuple[str, float, int] | None:
         """Calculate a fast file stat key (abs_path, mtime, size) before inspecting file contents."""
-        try:
-            if (
-                not file_path
-                or not os.path.exists(file_path)
-                or not os.path.isfile(file_path)
-            ):
-                return None
-            abs_path = os.path.abspath(file_path).replace("\\", "/")
-            stat = os.stat(file_path)
-            return (abs_path, round(float(stat.st_mtime), 3), int(stat.st_size))
-        except (OSError, ValueError) as e:
-            logger.debug(f"Could not calculate stat key for {file_path}: {e}")
-            return None
+        return get_file_stat_key(file_path)
 
     def clear_cache(self) -> None:
         """Clear both in-memory and persistent database classification caches."""
         try:
             self.memory_cache.clear()
+            clear_shared_snippet_cache()
             if self.db_path:
                 db_path = self.db_path
 
@@ -533,6 +353,7 @@ class JevClassifierEngine:
             ]
             for k in keys_to_purge:
                 self.memory_cache.invalidate(k)
+            invalidate_shared_snippet(file_path)
 
             if self.db_path:
                 db_path = self.db_path
@@ -713,22 +534,12 @@ class JevClassifierEngine:
             fn_lower = os.path.basename(file_path).lower()
             ext = os.path.splitext(file_path)[1].lower()
 
-            # Fast snippet read if text content not provided
-            snippet = ""
-            if text_content is not None:
-                snippet = str(text_content)[:4096].lower()
-            elif os.path.exists(file_path) and os.path.isfile(file_path):
-                # Read at most 4KB snippet if readable file and size < 10MB
-                # Snippet is best-effort; an unreadable file is classified by name only.
-                with contextlib.suppress(OSError):
-                    if os.path.getsize(file_path) <= 10 * 1024 * 1024:
-                        if ext in _PLAIN_SNIPPET_EXTENSIONS:
-                            with open(
-                                file_path, encoding="utf-8", errors="ignore"
-                            ) as f:
-                                snippet = f.read(4096).lower()
-                        elif snippet_extractor := _SNIPPET_EXTRACTORS.get(ext):
-                            snippet = snippet_extractor(file_path)
+            # Fast snippet read if text content not provided (shared across triage services)
+            snippet = extract_fast_snippet(
+                file_path,
+                text_content=text_content,
+                stat_key=stat_key,
+            )
 
             text_to_check = f"{fn_lower} {snippet}"
 

@@ -592,6 +592,7 @@ def _create_core_architecture_spec() -> ComponentDiagramSpec:
                     "core_analyzer",
                     "core_analyzer_strategies",
                     "core_jev_classifier",
+                    "core_sensitivity_evaluator",
                     "core_semantic_embeddings",
                 ],
             ),
@@ -711,6 +712,10 @@ def _create_core_architecture_spec() -> ComponentDiagramSpec:
             ),
             DiagramNode(id="core_jev_classifier", label="app.core.jev_classifier"),
             DiagramNode(
+                id="core_sensitivity_evaluator",
+                label="app.core.sensitivity_evaluator",
+            ),
+            DiagramNode(
                 id="core_semantic_embeddings", label="app.core.semantic_embeddings"
             ),
             # Plugin Registry
@@ -825,6 +830,14 @@ def _create_core_architecture_spec() -> ComponentDiagramSpec:
             DiagramEdge(source="core_downloader", target="core_env_helper"),
             DiagramEdge(source="core_analyzer", target="core_analyzer_strategies"),
             DiagramEdge(source="core_analyzer", target="core_jev_classifier"),
+            DiagramEdge(source="core_analyzer", target="core_sensitivity_evaluator"),
+            DiagramEdge(
+                source="core_quarantine_interceptor",
+                target="core_sensitivity_evaluator",
+            ),
+            DiagramEdge(
+                source="core_jev_classifier", target="core_sensitivity_evaluator"
+            ),
             DiagramEdge(source="core_analyzer", target="core_semantic_embeddings"),
             DiagramEdge(source="core_session", target="core_plugin_registry"),
             DiagramEdge(
@@ -837,6 +850,7 @@ def _create_core_architecture_spec() -> ComponentDiagramSpec:
             DiagramEdge(source="core_link_manager", target="core_cache"),
             DiagramEdge(source="core_semantic_embeddings", target="core_cache"),
             DiagramEdge(source="core_jev_classifier", target="core_cache"),
+            DiagramEdge(source="core_sensitivity_evaluator", target="core_cache"),
             DiagramEdge(source="core_hashes_registry", target="core_crypto"),
             DiagramEdge(source="core_worker_pool", target="core_mover"),
             DiagramEdge(source="core_worker_pool", target="core_extractor"),

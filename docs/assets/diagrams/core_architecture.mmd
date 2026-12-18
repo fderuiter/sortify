@@ -25,6 +25,7 @@ flowchart TD
         core_analyzer["app.core.analyzer"]
         core_analyzer_strategies["app.core.analyzer_strategies"]
         core_jev_classifier["app.core.jev_classifier"]
+        core_sensitivity_evaluator["app.core.sensitivity_evaluator"]
         core_semantic_embeddings["app.core.semantic_embeddings"]
     end
     subgraph plugin_extensibility ["Plugin Extensibility Architecture (app.core)"]
@@ -117,6 +118,9 @@ flowchart TD
     core_downloader --> core_env_helper
     core_analyzer --> core_analyzer_strategies
     core_analyzer --> core_jev_classifier
+    core_analyzer --> core_sensitivity_evaluator
+    core_quarantine_interceptor --> core_sensitivity_evaluator
+    core_jev_classifier --> core_sensitivity_evaluator
     core_analyzer --> core_semantic_embeddings
     core_session --> core_plugin_registry
     core_quarantine_interceptor --> core_plugin_registry
@@ -125,6 +129,7 @@ flowchart TD
     core_link_manager --> core_cache
     core_semantic_embeddings --> core_cache
     core_jev_classifier --> core_cache
+    core_sensitivity_evaluator --> core_cache
     core_hashes_registry --> core_crypto
     core_worker_pool --> core_mover
     core_worker_pool --> core_extractor

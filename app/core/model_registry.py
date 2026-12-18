@@ -929,6 +929,24 @@ class SharedModelRegistry:
                 self._models[model_id] = engine
             return engine
 
+    def get_sensitivity_evaluator(self):
+        """Lazily initialize and return the cached singleton SensitivityEvaluator instance."""
+        model_id = "sensitivity_evaluator"
+        if model_id in self._models and self._models[model_id] is not None:
+            return self._models[model_id]
+
+        model_lock = self._get_model_lock(model_id)
+        with model_lock:
+            if model_id in self._models and self._models[model_id] is not None:
+                return self._models[model_id]
+
+            from app.core.sensitivity_evaluator import SensitivityEvaluator
+
+            evaluator = SensitivityEvaluator()
+            with self._lock:
+                self._models[model_id] = evaluator
+            return evaluator
+
     def get_florence_processor(self):
         """Lazily load and return the Florence-2 visual processor wrapper from registry."""
         if not self._is_consent_granted():

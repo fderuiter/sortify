@@ -1,0 +1,259 @@
+{
+  "_metadata": {
+    "checksum": "9b4ddc235d3cc9b076da824aa648e6dce835b6c414d993916e1fb387679d2aaa"
+  },
+  "classes": [
+    {
+      "class_name": "SensitivityEvaluationResult",
+      "decorators": [],
+      "methods": [
+        {
+          "async": false,
+          "decorators": [],
+          "name": "dict",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "Any",
+              "default": null,
+              "name": "*args"
+            },
+            {
+              "annotation": "Any",
+              "default": null,
+              "name": "**kwargs"
+            }
+          ],
+          "returns": "dict[str, Any]"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "get",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str",
+              "default": null,
+              "name": "item"
+            },
+            {
+              "annotation": "Any",
+              "default": "None",
+              "name": "default"
+            }
+          ],
+          "returns": "Any"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "model_dump",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "Any",
+              "default": null,
+              "name": "*args"
+            },
+            {
+              "annotation": "Any",
+              "default": null,
+              "name": "**kwargs"
+            }
+          ],
+          "returns": "dict[str, Any]"
+        }
+      ]
+    },
+    {
+      "class_name": "SensitivityEvaluator",
+      "decorators": [],
+      "methods": [
+        {
+          "async": false,
+          "decorators": [],
+          "name": "__init__",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "int",
+              "default": "2000",
+              "name": "max_cache_size"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "rule_version"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "clear_cache",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "evaluate",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str",
+              "default": null,
+              "name": "file_path"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "text_content"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "filename"
+            }
+          ],
+          "returns": "SensitivityEvaluationResult"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "invalidate",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str",
+              "default": null,
+              "name": "file_path"
+            }
+          ],
+          "returns": "None"
+        }
+      ]
+    }
+  ],
+  "functions": [
+    {
+      "async": false,
+      "decorators": [],
+      "name": "clear_shared_snippet_cache",
+      "parameters": [],
+      "returns": "None"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "compare_sensitivity_ratings",
+      "parameters": [
+        {
+          "annotation": "str | None",
+          "default": null,
+          "name": "rating_a"
+        },
+        {
+          "annotation": "str | None",
+          "default": null,
+          "name": "rating_b"
+        }
+      ],
+      "returns": "int"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "extract_fast_snippet",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "file_path"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "text_content"
+        },
+        {
+          "annotation": "tuple[str, float, int] | None",
+          "default": "None",
+          "name": "stat_key"
+        }
+      ],
+      "returns": "str"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "get_file_stat_key",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "file_path"
+        }
+      ],
+      "returns": "tuple[str, float, int] | None"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "invalidate_shared_snippet",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "file_path"
+        }
+      ],
+      "returns": "None"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "sensitivity_tier_rank",
+      "parameters": [
+        {
+          "annotation": "str | None",
+          "default": null,
+          "name": "rating"
+        }
+      ],
+      "returns": "int"
+    }
+  ]
+}

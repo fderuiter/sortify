@@ -1007,6 +1007,12 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
 
         return SharedModelRegistry.get_instance().get_jev_classifier()
 
+    @staticmethod
+    def _load_sensitivity_evaluator() -> Any:
+        from app.core.model_registry import SharedModelRegistry
+
+        return SharedModelRegistry.get_instance().get_sensitivity_evaluator()
+
     def _should_skip_event_locked(
         self,
         norm_p: str,
@@ -2001,12 +2007,19 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         except (ImportError, RuntimeError, OSError, ValueError):
             shared_jev_classifier = None
 
+        shared_sensitivity_evaluator = None
+        try:
+            shared_sensitivity_evaluator = self._load_sensitivity_evaluator()
+        except (ImportError, RuntimeError, OSError, ValueError):
+            shared_sensitivity_evaluator = None
+
         interceptor = QuarantineInterceptorService(
             db=app_session.db,
             policies=policies,
             worker_timeout=worker_timeout,
             jev_classifier=shared_jev_classifier,
             runtime_settings=scoped_settings,
+            sensitivity_evaluator=shared_sensitivity_evaluator,
         )
 
         def _execute_phase0() -> tuple[dict[str, Any], Any]:
