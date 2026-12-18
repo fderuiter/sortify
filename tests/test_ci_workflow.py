@@ -14,11 +14,51 @@ UPLOAD_PAGES_ARTIFACT_SHA = "fc324d3547104276b827a68afc52ff2a11cc49c9"
 DEPLOY_PAGES_SHA = "368f82528645a54fb793d4d04e342629a3f51346"
 
 
-def _load_ci_workflow():
-    workflow_path = Path(".github/workflows/ci.yml")
-    assert workflow_path.exists(), f"Workflow file missing: {workflow_path}"
-    with open(workflow_path, encoding="utf-8") as f:
+def _load_workflow(workflow_path: str | Path) -> dict:
+    path = Path(workflow_path)
+    assert path.exists(), f"Workflow file missing: {path}"
+    with open(path, encoding="utf-8") as f:
         return yaml.safe_load(f)
+
+
+def _load_ci_workflow():
+    return _load_workflow(".github/workflows/ci.yml")
+
+
+def _resolve_reusable_job(job: dict) -> dict:
+    """Resolve a caller job to its backing reusable workflow job when `uses` is a local workflow."""
+    uses = job.get("uses")
+    if isinstance(uses, str) and uses.startswith("./.github/workflows/"):
+        reusable_wf = _load_workflow(uses.removeprefix("./"))
+        reusable_jobs = reusable_wf.get("jobs") or {}
+        assert len(reusable_jobs) == 1, (
+            f"Expected single job in reusable workflow {uses!r}, got {list(reusable_jobs)}"
+        )
+        return next(iter(reusable_jobs.values()))
+    return job
+
+
+def _effective_runs_on(job: dict) -> object:
+    """Return a job's effective `runs-on`, resolving local reusable workflow `inputs.runs-on`."""
+    uses = job.get("uses")
+    if isinstance(uses, str) and uses.startswith("./.github/workflows/"):
+        reusable_wf = _load_workflow(uses.removeprefix("./"))
+        reusable_job = next(iter((reusable_wf.get("jobs") or {}).values()))
+        runs_on = reusable_job.get("runs-on")
+        if runs_on == "${{ inputs.runs-on }}":
+            caller_with = job.get("with") or {}
+            if "runs-on" in caller_with:
+                return caller_with["runs-on"]
+            triggers = reusable_wf.get("on") or reusable_wf.get(True) or {}
+            wf_call_inputs = (triggers.get("workflow_call") or {}).get("inputs") or {}
+            return (wf_call_inputs.get("runs-on") or {}).get("default")
+        return runs_on
+    return job.get("runs-on")
+
+
+def _resolve_job_steps(job: dict) -> list[dict]:
+    """Return a job's steps, following local reusable workflow delegation."""
+    return list(_resolve_reusable_job(job).get("steps") or [])
 
 
 def _load_docs_workflow():
@@ -554,7 +594,7 @@ def _needs_set(job: dict) -> set[str]:
 def _ubuntu_latest_allocations(jobs: dict[str, dict]) -> int:
     total = 0
     for job in jobs.values():
-        runs_on = job.get("runs-on")
+        runs_on = _effective_runs_on(job)
         matrix = (job.get("strategy") or {}).get("matrix") or {}
         if runs_on == "ubuntu-latest":
             multiplier = 1
@@ -589,7 +629,7 @@ def test_fast_stage_jobs_run_in_parallel_with_least_privilege():
     )
     for job_name in PARALLEL_CI_JOBS:
         assert job_name in jobs, f"Missing parallel CI job {job_name!r} in ci.yml"
-        assert jobs[job_name].get("runs-on") == "ubuntu-latest"
+        assert _effective_runs_on(jobs[job_name]) == "ubuntu-latest"
         assert _needs_set(jobs[job_name]) == {"changes"}, (
             f"Parallel CI job {job_name!r} must depend only on 'changes'"
         )
@@ -671,7 +711,7 @@ def test_required_ci_gate_depends_on_all_upstream_jobs_and_fails_closed():
     assert _needs_set(job) == expected_upstream
     assert _ubuntu_latest_allocations(jobs) == 11
     assert [
-        name for name, cfg in jobs.items() if cfg.get("runs-on") == "ubuntu-latest"
+        name for name, cfg in jobs.items() if _effective_runs_on(cfg) == "ubuntu-latest"
     ] == [
         "changes",
         "static-checks",
@@ -716,8 +756,13 @@ def test_heavy_tests_runs_single_uv_sync_with_ml_extra():
     workflow = _load_ci_workflow()
     jobs = workflow.get("jobs", {})
     assert "heavy-tests" in jobs, "Missing 'heavy-tests' job in ci.yml"
+    assert (
+        jobs["heavy-tests"].get("uses")
+        == "./.github/workflows/reusable-heavy-tests.yml"
+    )
+    assert "steps" not in jobs["heavy-tests"]
 
-    steps = jobs["heavy-tests"].get("steps", [])
+    steps = _resolve_job_steps(jobs["heavy-tests"])
     setup_steps = [
         s for s in steps if s.get("uses") == "./.github/actions/setup-python-uv"
     ]
@@ -753,7 +798,7 @@ def test_no_ci_job_executes_duplicate_uv_sync():
                 step.get("uses") == "./.github/actions/setup-python-uv"
                 and bool(str((step.get("with") or {}).get("sync-args", "")).strip())
             )
-            for step in job.get("steps", [])
+            for step in _resolve_job_steps(job)
         )
         assert sync_count <= 1, (
             f"Job {job_name!r} runs 'uv sync' {sync_count} times; expected at most once"
@@ -766,8 +811,13 @@ def test_verify_offline_bundle_frozen_and_ml_verification():
     jobs = workflow.get("jobs", {})
     assert "verify-offline-bundle" in jobs
     assert "verify-offline-bundle" in _needs_set(jobs["required-ci"])
+    assert (
+        jobs["verify-offline-bundle"].get("uses")
+        == "./.github/workflows/reusable-verify-offline-bundle.yml"
+    )
+    assert "steps" not in jobs["verify-offline-bundle"]
 
-    steps = jobs["verify-offline-bundle"].get("steps", [])
+    steps = _resolve_job_steps(jobs["verify-offline-bundle"])
     run_scripts = "\n".join(s.get("run", "") for s in steps)
 
     verify_step = next(
@@ -1632,7 +1682,7 @@ def _validate_offline_ci_gate_parity(
     for gate in _OFFLINE_CI_GATE_SPECS:
         job_name = str(gate["job"])
         step_name = str(gate["step_name"])
-        steps = jobs.get(job_name, {}).get("steps", [])
+        steps = _resolve_job_steps(jobs.get(job_name, {}))
         step = next((s for s in steps if s.get("name") == step_name), None)
         assert step is not None, (
             f"Missing expected CI gate step {step_name!r} in job {job_name!r}"
@@ -2371,7 +2421,7 @@ def test_security_and_audit_scopes_gitleaks_on_workflow_dispatch(tmp_path: Path)
 def test_ci_heavy_tests_model_weights_cache_excludes_pyproject_toml():
     """Verify heavy-tests isolates setup-uv and model-weights caches with runtime model paths and no restore-keys."""
     workflow = _load_ci_workflow()
-    steps = workflow["jobs"]["heavy-tests"]["steps"]
+    steps = _resolve_job_steps(workflow["jobs"]["heavy-tests"])
     cache_step = next(
         (
             s
@@ -2431,7 +2481,7 @@ def test_ci_heavy_tests_model_weights_cache_excludes_pyproject_toml():
         "build-lite-executable",
         "verify-offline-bundle",
     ):
-        for other_step in workflow["jobs"][other_job].get("steps", []):
+        for other_step in _resolve_job_steps(workflow["jobs"][other_job]):
             if other_step.get("uses") == "./.github/actions/setup-python-uv":
                 other_with = other_step.get("with") or {}
                 assert other_with.get("cache-suffix") != "ml"
@@ -2477,7 +2527,7 @@ def test_ci_jobs_scope_uv_groups_drop_notebooks_and_deduplicate_checks():
     jobs = workflow["jobs"]
 
     for job_name, job in jobs.items():
-        for step in job.get("steps", []):
+        for step in _resolve_job_steps(job):
             run_cmd = step.get("run", "")
             sync_args = str((step.get("with") or {}).get("sync-args", ""))
             assert "--all-groups" not in run_cmd and "--all-groups" not in sync_args, (
@@ -2504,7 +2554,7 @@ def test_ci_jobs_scope_uv_groups_drop_notebooks_and_deduplicate_checks():
 
     lite_setup = next(
         s
-        for s in jobs["build-lite-executable"]["steps"]
+        for s in _resolve_job_steps(jobs["build-lite-executable"])
         if s.get("uses") == "./.github/actions/setup-python-uv"
     )
     assert (lite_setup.get("with") or {}).get("cache-suffix") == "build"
@@ -2513,12 +2563,12 @@ def test_ci_jobs_scope_uv_groups_drop_notebooks_and_deduplicate_checks():
     cfg_occurrences = [
         (job_name, s.get("name"))
         for job_name, job in jobs.items()
-        for s in job.get("steps", [])
+        for s in _resolve_job_steps(job)
         if "scripts/validate_config.py" in s.get("run", "")
     ]
     assert cfg_occurrences == [("static-checks", "Validate Configuration Schema")]
 
-    offline_steps = jobs["verify-offline-bundle"]["steps"]
+    offline_steps = _resolve_job_steps(jobs["verify-offline-bundle"])
     offline_cache = next(
         s
         for s in offline_steps
@@ -2616,12 +2666,8 @@ def test_setup_python_uv_cache_suffixes_match_distinct_sync_profiles():
         ("ci.yml", "build-and-test"): {"dev"},
         ("ci.yml", "cross-os-smoke"): {"dev"},
         ("ci.yml", "coverage-gate"): {"dev"},
-        ("ci.yml", "build-lite-executable"): {"build"},
-        ("ci.yml", "heavy-tests"): {"ml"},
-        ("ci.yml", "verify-offline-bundle"): {"offline-bundle"},
         ("docs.yml", "build-docs"): {"docs"},
         ("maintenance.yml", "cross-os-tests"): {"dev"},
-        ("maintenance.yml", "cross-os-lite-smoke"): {"build"},
         ("maintenance.yml", "audit-and-stage"): {"dev"},
         ("maintenance.yml", "publish-remediation"): {"dev"},
         ("maintenance.yml", "link-audit"): {"dev"},
@@ -2629,11 +2675,14 @@ def test_setup_python_uv_cache_suffixes_match_distinct_sync_profiles():
         ("maintenance.yml", "sync-main-ruleset"): {"dev"},
         ("maintenance.yml", "metadata-audit"): {"dev"},
         ("maintenance.yml", "metadata-sync"): {"dev"},
-        ("maintenance.yml", "nightly-heavy-tests"): {"ml"},
-        ("maintenance.yml", "nightly-verify-offline-bundle"): {"offline-bundle"},
         ("maintenance.yml", "refresh-readme-assets"): {"dev"},
         ("pypi.yml", "build-pypi"): {"pypi-build"},
         ("release.yml", "build-binaries"): {"ml-build"},
+        ("reusable-build-lite-executable.yml", "build-lite-executable"): {"build"},
+        ("reusable-heavy-tests.yml", "heavy-tests"): {"ml"},
+        ("reusable-verify-offline-bundle.yml", "verify-offline-bundle"): {
+            "offline-bundle"
+        },
     }
 
     suffix_to_profiles: dict[str, set[str]] = {}
@@ -4280,10 +4329,17 @@ def test_build_and_test_linux_only_coverage_and_failure_artifacts() -> None:
 
     # CLI smoke test, Lite build, and compiled smoke test live in parallel build-lite-executable
     lite_job = jobs["build-lite-executable"]
-    assert lite_job.get("runs-on") == "ubuntu-latest"
+    assert (
+        lite_job.get("uses") == "./.github/workflows/reusable-build-lite-executable.yml"
+    )
+    assert (lite_job.get("with") or {}).get("runs-on") == "ubuntu-latest"
+    assert "steps" not in lite_job
+    assert _effective_runs_on(lite_job) == "ubuntu-latest"
     assert lite_job.get("permissions") == {"contents": "read"}
     assert _needs_set(lite_job) == {"changes"}
-    lite_by_name = {s.get("name"): s for s in lite_job["steps"] if s.get("name")}
+    lite_by_name = {
+        s.get("name"): s for s in _resolve_job_steps(lite_job) if s.get("name")
+    }
     for required_step in (
         "CLI Smoke Tests",
         "Build executable (Lite)",
@@ -4385,8 +4441,14 @@ def test_scheduled_cross_os_tests_workflow_runs_full_non_slow_suite_without_cove
     smoke_job = jobs["cross-os-lite-smoke"]
     assert smoke_job.get("if") == job.get("if")
     assert smoke_job.get("permissions") == {"contents": "read"}
-    assert smoke_job.get("runs-on") == "${{ matrix.os }}"
-    assert smoke_job.get("timeout-minutes") == 30
+    assert (
+        smoke_job.get("uses")
+        == "./.github/workflows/reusable-build-lite-executable.yml"
+    )
+    assert (smoke_job.get("with") or {}).get("runs-on") == "${{ matrix.os }}"
+    assert "steps" not in smoke_job
+    assert _effective_runs_on(smoke_job) == "${{ matrix.os }}"
+    assert _resolve_reusable_job(smoke_job).get("timeout-minutes") == 30
     smoke_strategy = smoke_job.get("strategy") or {}
     assert smoke_strategy.get("fail-fast") is False
     assert (smoke_strategy.get("matrix") or {}).get("os") == [
@@ -4395,7 +4457,7 @@ def test_scheduled_cross_os_tests_workflow_runs_full_non_slow_suite_without_cove
     ]
     assert "shard" not in (smoke_strategy.get("matrix") or {})
 
-    smoke_steps = smoke_job.get("steps") or []
+    smoke_steps = _resolve_job_steps(smoke_job)
     smoke_checkout = next(
         (s for s in smoke_steps if "actions/checkout@" in s.get("uses", "")), None
     )
@@ -5535,3 +5597,124 @@ def test_maintenance_detect_sync_targets_scopes_push_by_manifest(
         "ruleset_changed": "true",
         "metadata_changed": "false",
     }
+
+
+def test_reusable_verification_workflows_and_caller_delegation() -> None:
+    """Verify ci.yml and maintenance.yml delegate all three shared verification workloads to reusable workflows."""
+    ci_wf = _load_ci_workflow()
+    maint_wf = _load_workflow(".github/workflows/maintenance.yml")
+
+    ci_jobs = ci_wf["jobs"]
+    maint_jobs = maint_wf["jobs"]
+
+    expected_delegations = [
+        (
+            ci_jobs["build-lite-executable"],
+            "./.github/workflows/reusable-build-lite-executable.yml",
+            {"runs-on": "ubuntu-latest"},
+        ),
+        (
+            maint_jobs["cross-os-lite-smoke"],
+            "./.github/workflows/reusable-build-lite-executable.yml",
+            {"runs-on": "${{ matrix.os }}"},
+        ),
+        (
+            ci_jobs["heavy-tests"],
+            "./.github/workflows/reusable-heavy-tests.yml",
+            {"artifact-name": "heavy-tests-pytest-failures"},
+        ),
+        (
+            maint_jobs["nightly-heavy-tests"],
+            "./.github/workflows/reusable-heavy-tests.yml",
+            {"artifact-name": "nightly-heavy-tests-pytest-failures"},
+        ),
+        (
+            ci_jobs["verify-offline-bundle"],
+            "./.github/workflows/reusable-verify-offline-bundle.yml",
+            None,
+        ),
+        (
+            maint_jobs["nightly-verify-offline-bundle"],
+            "./.github/workflows/reusable-verify-offline-bundle.yml",
+            None,
+        ),
+    ]
+
+    for caller_job, expected_uses, expected_with in expected_delegations:
+        assert caller_job.get("uses") == expected_uses
+        assert caller_job.get("permissions") == {"contents": "read"}
+        assert "steps" not in caller_job
+        assert "runs-on" not in caller_job
+        assert "timeout-minutes" not in caller_job
+        if expected_with is None:
+            assert "with" not in caller_job
+        else:
+            assert caller_job.get("with") == expected_with
+
+    # Verify maintenance.yml schedule/dispatch gating and downstream report-nightly-failures dependency remain intact
+    for maint_job_id, dispatch_task in (
+        ("nightly-heavy-tests", "heavy-tests"),
+        ("nightly-verify-offline-bundle", "verify-offline-bundle"),
+    ):
+        job_if = str(maint_jobs[maint_job_id].get("if") or "")
+        assert "github.event.schedule == '0 6 * * *'" in job_if
+        assert f"inputs.task == '{dispatch_task}'" in job_if
+    assert "cross-os-lite-smoke" in _needs_set(maint_jobs["report-nightly-failures"])
+
+    # Verify reusable-heavy-tests.yml enforces PYTHON_KEYRING_BACKEND and failure artifact upload for both PR and nightly callers
+    heavy_wf = _load_workflow(".github/workflows/reusable-heavy-tests.yml")
+    heavy_triggers = heavy_wf.get("on") or heavy_wf.get(True) or {}
+    assert "workflow_call" in heavy_triggers
+    heavy_inputs = (heavy_triggers["workflow_call"] or {}).get("inputs") or {}
+    assert heavy_inputs["artifact-name"]["type"] == "string"
+    assert heavy_wf.get("permissions") == {}
+
+    heavy_job = heavy_wf["jobs"]["heavy-tests"]
+    assert heavy_job.get("permissions") == {"contents": "read"}
+    assert heavy_job.get("timeout-minutes") == 60
+    assert (heavy_job.get("env") or {}).get(
+        "PYTHON_KEYRING_BACKEND"
+    ) == "keyring.backends.fail.Keyring"
+
+    heavy_upload = next(
+        (
+            s
+            for s in heavy_job["steps"]
+            if s.get("name") == "Upload Pytest Failure Artifacts"
+        ),
+        None,
+    )
+    assert heavy_upload is not None
+    assert heavy_upload.get("if") == "failure()"
+    assert "actions/upload-artifact@" in heavy_upload.get("uses", "")
+    assert (heavy_upload.get("with") or {}).get("name") == "${{ inputs.artifact-name }}"
+    assert (heavy_upload.get("with") or {}).get("path") == "pytest_failures.txt"
+
+    # Verify reusable-build-lite-executable.yml typed runs-on input and environment
+    lite_wf = _load_workflow(".github/workflows/reusable-build-lite-executable.yml")
+    lite_triggers = lite_wf.get("on") or lite_wf.get(True) or {}
+    assert "workflow_call" in lite_triggers
+    lite_inputs = (lite_triggers["workflow_call"] or {}).get("inputs") or {}
+    assert lite_inputs["runs-on"]["type"] == "string"
+    assert lite_wf.get("permissions") == {}
+    lite_reusable_job = lite_wf["jobs"]["build-lite-executable"]
+    assert lite_reusable_job.get("runs-on") == "${{ inputs.runs-on }}"
+    assert lite_reusable_job.get("permissions") == {"contents": "read"}
+    assert lite_reusable_job.get("timeout-minutes") == 30
+    assert (lite_reusable_job.get("defaults") or {}).get("run", {}).get(
+        "shell"
+    ) == "bash"
+    assert (lite_reusable_job.get("env") or {}).get(
+        "PYTHON_KEYRING_BACKEND"
+    ) == "keyring.backends.fail.Keyring"
+    assert (lite_reusable_job.get("env") or {}).get("UV_NO_SYNC") == "1"
+
+    # Verify reusable-verify-offline-bundle.yml permissions and timeout
+    offline_wf = _load_workflow(".github/workflows/reusable-verify-offline-bundle.yml")
+    offline_triggers = offline_wf.get("on") or offline_wf.get(True) or {}
+    assert "workflow_call" in offline_triggers
+    assert offline_wf.get("permissions") == {}
+    offline_reusable_job = offline_wf["jobs"]["verify-offline-bundle"]
+    assert offline_reusable_job.get("runs-on") == "ubuntu-latest"
+    assert offline_reusable_job.get("permissions") == {"contents": "read"}
+    assert offline_reusable_job.get("timeout-minutes") == 45

@@ -688,3 +688,63 @@ def test_conditional_transitive_ancestor_guard_flags_unprotected_release_publish
         workflow
     )
     assert violations == [("publish", ["check-packaging-changes", "validate-release"])]
+
+
+def test_reusable_workflows_enforce_least_privilege_valid_callers_and_safe_inputs():
+    """Reusable workflows must use workflow_call, least-privilege permissions, valid local caller targets, and no inline inputs interpolation in run blocks."""
+    reusable_paths = sorted(Path(".github/workflows").glob("reusable-*.yml"))
+    assert {p.name for p in reusable_paths} >= {
+        "reusable-build-lite-executable.yml",
+        "reusable-heavy-tests.yml",
+        "reusable-verify-offline-bundle.yml",
+    }
+
+    inline_inputs_re = re.compile(r"\$\{\{\s*inputs\.")
+    for path in reusable_paths:
+        workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+        triggers = workflow.get("on") or workflow.get(True) or {}
+        assert "workflow_call" in triggers, (
+            f"{path.name} must declare a workflow_call trigger"
+        )
+        assert workflow.get("permissions") == {}, (
+            f"{path.name} must declare top-level permissions: {{}}"
+        )
+        jobs = workflow.get("jobs") or {}
+        assert jobs, f"{path.name} must define at least one job"
+        for job_name, job in jobs.items():
+            assert job.get("permissions") == {"contents": "read"}, (
+                f"{path.name}:{job_name} must declare job-level permissions: {{contents: read}}"
+            )
+            for step in job.get("steps") or []:
+                run_script = str(step.get("run") or "")
+                assert not inline_inputs_re.search(run_script), (
+                    f"{path.name}:{job_name} step {step.get('name')!r} must pass workflow_call inputs via env: rather than inline ${{{{ inputs.* }}}} in run:"
+                )
+
+    caller_pairs = 0
+    for wf_path in WORKFLOWS:
+        workflow = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+        for job_name, job in (workflow.get("jobs") or {}).items():
+            uses = job.get("uses")
+            if not isinstance(uses, str):
+                continue
+            assert uses.startswith("./.github/workflows/"), (
+                f"{wf_path.name}:{job_name} must call local reusable workflows under ./.github/workflows/, got {uses!r}"
+            )
+            target_path = Path(uses.removeprefix("./"))
+            assert target_path.is_file(), (
+                f"{wf_path.name}:{job_name} references missing reusable workflow {uses!r}"
+            )
+            target_wf = yaml.safe_load(target_path.read_text(encoding="utf-8"))
+            target_triggers = target_wf.get("on") or target_wf.get(True) or {}
+            assert "workflow_call" in target_triggers, (
+                f"{wf_path.name}:{job_name} calls {uses!r} which lacks workflow_call trigger"
+            )
+            assert "steps" not in job, (
+                f"{wf_path.name}:{job_name} must not define inline steps when calling {uses!r}"
+            )
+            caller_pairs += 1
+
+    assert caller_pairs >= 6, (
+        f"Expected at least 6 reusable workflow caller jobs across ci.yml and maintenance.yml, found {caller_pairs}"
+    )

@@ -598,9 +598,19 @@ def test_release_workflow_smoke_test_before_archiving():
     ci_workflow = yaml.safe_load(
         Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
     )
+    ci_lite_job = ci_workflow["jobs"]["build-lite-executable"]
+    if isinstance(ci_lite_job.get("uses"), str) and ci_lite_job["uses"].startswith(
+        "./.github/workflows/"
+    ):
+        reusable_lite_wf = yaml.safe_load(
+            Path(ci_lite_job["uses"].removeprefix("./")).read_text(encoding="utf-8")
+        )
+        ci_lite_steps = next(iter(reusable_lite_wf["jobs"].values()))["steps"]
+    else:
+        ci_lite_steps = ci_lite_job["steps"]
     ci_smoke_step = next(
         s
-        for s in ci_workflow["jobs"]["build-lite-executable"]["steps"]
+        for s in ci_lite_steps
         if s.get("name") == "Verify compiled executable (Smoke Test)"
     )
     assert ci_smoke_step.get("run", "").strip() == run_script
