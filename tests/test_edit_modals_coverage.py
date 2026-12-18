@@ -177,13 +177,19 @@ async def test_interactive_collision_resolver_modal(tmp_path):
         modal._update_layout(80)
         assert "narrow" not in modal.classes
 
-        # Test batch action apply to all
+        # Batch apply 'overwrite' leaves incoming-only group unchanged
         batch_sel = modal.query_one("#batch-action-select", Select)
         batch_sel.value = "overwrite"
         btn_apply = modal.query_one("#btn-apply-all", Button)
         btn_apply.press()
         await pilot.pause(0.05)
-        assert modal.user_selections["g1"] == "overwrite"
+        assert modal.user_selections["g1"] == "rename"
+
+        # Batch apply 'keep_both' updates incoming-only group
+        batch_sel.value = "keep_both"
+        btn_apply.press()
+        await pilot.pause(0.05)
+        assert modal.user_selections["g1"] == "keep_both"
 
         # Change select directly
         sel_g1 = modal.query_one("#select-action-g1", Select)
