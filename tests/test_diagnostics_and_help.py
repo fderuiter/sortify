@@ -6,8 +6,10 @@ import asyncio
 import json
 import os
 import stat
+import threading
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from textual.widgets import Button, Input, Select
@@ -30,6 +32,7 @@ from app.ui.modals.session import RollbackErrorModal
 from app.ui.notifications import TROUBLESHOOTING_URL
 from app.ui.tui import AutoSorterTUI
 from tests.cli_harness import run_cli
+from tests.conftest import settle_tui
 from tests.synthetic_secrets import make_github_pat, make_stripe_key
 
 pytestmark = pytest.mark.xdist_group(name="tui_recovery_quarantine")
@@ -219,7 +222,8 @@ def test_troubleshooting_help_modal_search_topic_nav_and_export(
             assert "CRO" in modal.section_title
 
             # Export Diagnostics button writes 0o600 scrubbed file
-            exported_path = modal.action_export_diagnostics()
+            exported_path = await modal.action_export_diagnostics()
+            assert exported_path is not None
             exported = Path(exported_path)
             assert exported.exists()
             if os.name != "nt":
@@ -305,7 +309,8 @@ def test_audit_report_modal_help_and_export_diagnostics(
             assert app.screen is modal
 
             # Export Diagnostics writes 0o600 scrubbed report with audit failure summary
-            out_path = modal.action_export_diagnostics()
+            out_path = await modal.action_export_diagnostics()
+            assert out_path is not None
             exported = Path(out_path)
             assert exported.exists()
             if os.name != "nt":
@@ -350,7 +355,8 @@ def test_command_registry_and_tui_handlers_for_help_and_diagnostics(
             app.screen.action_close()
             await pilot.pause(0.05)
 
-            exported_path = app.action_export_diagnostics()
+            exported_path = await app.action_export_diagnostics()
+            assert exported_path is not None
             exported = Path(exported_path)
             assert exported.exists()
             if os.name != "nt":
@@ -384,7 +390,8 @@ def test_rollback_error_modal_uses_shared_diagnostics_service(
             await pilot.pause(0.05)
             app.push_screen(modal)
             await pilot.pause(0.05)
-            out_path = modal.action_export_diagnostics()
+            out_path = await modal.action_export_diagnostics()
+            assert out_path is not None
             assert Path(out_path).exists()
             assert called.get("kwargs", {}).get("event_title") == "Undo Failed"
 
@@ -780,3 +787,165 @@ def test_daemon_ignores_rotated_autosorter_log_backups(tmp_path: Path) -> None:
         "autosorter.log.3",
     ):
         assert daemon._should_ignore_path_with_filter(str(tmp_path / name)) is True
+
+
+def test_tui_diagnostics_export_oserror_guards_across_all_handlers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """All four TUI diagnostics handlers catch OSError cleanly without crashing or overwriting last path."""
+    import app.core.diagnostics as diag_mod
+
+    def _raise_export_error(*_args: Any, **_kwargs: Any) -> Any:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(diag_mod, "export_scrubbed_diagnostics", _raise_export_error)
+    monkeypatch.setattr(diag_mod, "write_secure_diagnostic_file", _raise_export_error)
+
+    settings = AppSettings()
+    settings._settings_model.AI_CONSENT_GRANTED = True
+    report_data = generate_audit_report(str(tmp_path), [])
+
+    async def _test() -> None:
+        app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
+        async with app.run_test(size=(100, 32)) as pilot:
+            await settle_tui(app, pilot)
+
+            # 1. AutoSorterTUI.action_export_diagnostics
+            with (
+                patch.object(app, "notify") as mock_app_notify,
+                patch.object(app, "announce") as mock_app_announce,
+            ):
+                res = await app.action_export_diagnostics()
+                assert res is None
+                assert app.is_running
+                mock_app_notify.assert_called_once()
+                assert mock_app_notify.call_args.kwargs.get("severity") == "error"
+                assert "disk full" in str(mock_app_notify.call_args.args[0])
+                mock_app_announce.assert_called_once()
+                assert mock_app_announce.call_args.kwargs.get("priority") == "assertive"
+                assert "disk full" in str(mock_app_announce.call_args.args[0])
+
+            # 2. TroubleshootingHelpModal.action_export_diagnostics
+            help_modal = TroubleshootingHelpModal()
+            help_modal.last_exported_diagnostics_path = "/previous/help.log"
+            app.push_screen(help_modal)
+            await settle_tui(app, pilot)
+            with (
+                patch("app.ui.modals.help.notify") as mock_help_notify,
+                patch.object(help_modal, "announce") as mock_help_announce,
+            ):
+                res_help = await help_modal.action_export_diagnostics()
+                assert res_help is None
+                assert help_modal.last_exported_diagnostics_path == "/previous/help.log"
+                mock_help_notify.assert_called_once()
+                assert mock_help_notify.call_args.kwargs.get("type") == "error"
+                assert "disk full" in str(mock_help_notify.call_args.args[0])
+                mock_help_announce.assert_called_once()
+                assert (
+                    mock_help_announce.call_args.kwargs.get("priority") == "assertive"
+                )
+            help_modal.action_close()
+            await settle_tui(app, pilot)
+
+            # 3. AuditReportModal.action_export_diagnostics
+            report_modal = AuditReportModal(report_data=report_data)
+            report_modal.last_exported_diagnostics_path = "/previous/audit.log"
+            app.push_screen(report_modal)
+            await settle_tui(app, pilot)
+            with (
+                patch.object(report_modal, "notify") as mock_rep_notify,
+                patch.object(report_modal, "announce") as mock_rep_announce,
+            ):
+                res_rep = await report_modal.action_export_diagnostics()
+                assert res_rep is None
+                assert (
+                    report_modal.last_exported_diagnostics_path == "/previous/audit.log"
+                )
+                mock_rep_notify.assert_called_once()
+                assert mock_rep_notify.call_args.kwargs.get("severity") == "error"
+                assert "disk full" in str(mock_rep_notify.call_args.args[0])
+                mock_rep_announce.assert_called_once()
+                assert mock_rep_announce.call_args.kwargs.get("priority") == "assertive"
+            report_modal.action_cancel()
+            await settle_tui(app, pilot)
+
+            # 4. RollbackErrorModal.action_export_diagnostics
+            err_modal = RollbackErrorModal(
+                "Undo Failed", "Permission denied", settings=settings
+            )
+            err_modal.last_exported_diagnostics_path = "/previous/rollback.log"
+            app.push_screen(err_modal)
+            await settle_tui(app, pilot)
+            with (
+                patch("app.ui.modals.session.notify") as mock_sess_notify,
+                patch.object(err_modal, "announce") as mock_sess_announce,
+            ):
+                res_sess = await err_modal.action_export_diagnostics()
+                assert res_sess is None
+                assert (
+                    err_modal.last_exported_diagnostics_path == "/previous/rollback.log"
+                )
+                mock_sess_notify.assert_called_once()
+                assert mock_sess_notify.call_args.kwargs.get("type") == "error"
+                assert "disk full" in str(mock_sess_notify.call_args.args[0])
+                mock_sess_announce.assert_called_once()
+                assert (
+                    mock_sess_announce.call_args.kwargs.get("priority") == "assertive"
+                )
+
+    asyncio.run(_test())
+
+
+def test_tui_diagnostics_export_offloads_off_thread_and_deduplicates_in_flight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TUI diagnostics export runs off the UI event loop thread and suppresses duplicate in-flight writes."""
+    import app.core.diagnostics as diag_mod
+
+    started = threading.Event()
+    release = threading.Event()
+    observed_threads: list[int] = []
+    out_file = tmp_path / "diag.log"
+
+    def _slow_export(*_args: Any, **_kwargs: Any) -> diag_mod.DiagnosticExportResult:
+        observed_threads.append(threading.get_ident())
+        started.set()
+        release.wait(timeout=5.0)
+        return diag_mod.DiagnosticExportResult(
+            output_path=str(out_file),
+            log_loaded=True,
+            bytes_written=42,
+        )
+
+    monkeypatch.setattr(diag_mod, "export_scrubbed_diagnostics", _slow_export)
+
+    settings = AppSettings()
+    settings._settings_model.AI_CONSENT_GRANTED = True
+
+    async def _test() -> None:
+        ui_thread_id = threading.get_ident()
+        app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
+        async with app.run_test(size=(100, 32)) as pilot:
+            await settle_tui(app, pilot)
+
+            first_task = asyncio.create_task(app.action_export_diagnostics())
+            assert await asyncio.to_thread(started.wait, 5.0)
+
+            # Concurrent second invocation is ignored while the first is in flight
+            duplicate_result = await app.action_export_diagnostics()
+            assert duplicate_result is None
+            assert len(observed_threads) == 1
+
+            release.set()
+            first_result = await first_task
+            assert first_result == str(out_file)
+            assert observed_threads[0] != ui_thread_id
+
+            # Subsequent invocation after completion executes normally
+            started.clear()
+            second_result = await app.action_export_diagnostics()
+            assert second_result == str(out_file)
+            assert len(observed_threads) == 2
+            assert observed_threads[1] != ui_thread_id
+
+    asyncio.run(_test())

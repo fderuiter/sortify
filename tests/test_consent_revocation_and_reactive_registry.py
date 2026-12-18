@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import struct
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -21,6 +23,7 @@ from app.core.model_registry import SharedModelRegistry
 from app.ui.modals.models import ModelManagerModal
 from app.ui.modals.settings import ConsentRevocationModal
 from app.ui.tui import AutoSorterTUI
+from tests.conftest import settle_tui
 
 pytestmark = [
     pytest.mark.xdist_group(name="tui_onboarding_models"),
@@ -558,3 +561,86 @@ def test_app_settings_observers_invalidate_shared_model_registry(
     assert not registry.is_model_loaded("onnx")
     assert not registry.is_model_loaded("easyocr")
     assert not registry.is_model_loaded("generative_naming")
+
+
+def test_prompt_consent_revocation_runs_off_thread_and_skips_stale_dismissed_screen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Consent revocation inspection runs off the UI thread and cancels cleanly if the screen is dismissed."""
+    import app.core.downloader as downloader_mod
+    import app.ui.modals.consent_coordinator as coord_mod
+
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    settings.AI_CONSENT_GRANTED = True
+
+    # 1. Off-thread vector count and local model bundle inspection
+    observed_threads: dict[str, list[int]] = {"vectors": [], "bundle": []}
+
+    def _fake_vector_count(_db: Any = None) -> int:
+        observed_threads["vectors"].append(threading.get_ident())
+        return 7
+
+    def _fake_inspect_bundle(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        observed_threads["bundle"].append(threading.get_ident())
+        return {"size_bytes": 4 * 1024 * 1024, "verified": True}
+
+    monkeypatch.setattr(coord_mod, "get_vector_count", _fake_vector_count)
+    monkeypatch.setattr(
+        downloader_mod, "inspect_local_model_bundle", _fake_inspect_bundle
+    )
+
+    async def _run_off_thread() -> None:
+        ui_thread_id = threading.get_ident()
+        app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
+        async with app.run_test(size=(100, 34)) as pilot:
+            await settle_tui(app, pilot)
+            app.action_open_model_manager()
+            await settle_tui(app, pilot)
+            modal = app.screen
+            assert isinstance(modal, ModelManagerModal)
+
+            modal.query_one("#switch-ai-consent", Switch).value = False
+            await settle_tui(app, pilot)
+
+            revoke_modal = app.screen
+            assert isinstance(revoke_modal, ConsentRevocationModal)
+            assert revoke_modal.vector_count == 7
+            assert revoke_modal.cache_size_mb == pytest.approx(4.0)
+            assert observed_threads["vectors"]
+            assert observed_threads["bundle"]
+            assert observed_threads["vectors"][0] != ui_thread_id
+            assert observed_threads["bundle"][0] != ui_thread_id
+
+    asyncio.run(_run_off_thread())
+
+    # 2. Dismissing ModelManagerModal while inspection is in flight prevents stale ConsentRevocationModal push
+    started = threading.Event()
+    release = threading.Event()
+
+    def _blocking_vector_count(_db: Any = None) -> int:
+        started.set()
+        release.wait(timeout=5.0)
+        return 3
+
+    monkeypatch.setattr(coord_mod, "get_vector_count", _blocking_vector_count)
+
+    async def _run_dismissed() -> None:
+        app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
+        async with app.run_test(size=(100, 34)) as pilot:
+            await settle_tui(app, pilot)
+            app.action_open_model_manager()
+            await settle_tui(app, pilot)
+            modal = app.screen
+            assert isinstance(modal, ModelManagerModal)
+
+            modal.query_one("#switch-ai-consent", Switch).value = False
+            assert await asyncio.to_thread(started.wait, 5.0)
+
+            modal.dismiss(None)
+            release.set()
+            await settle_tui(app, pilot)
+
+            assert not isinstance(app.screen, ConsentRevocationModal)
+            assert not isinstance(app.screen, ModelManagerModal)
+
+    asyncio.run(_run_dismissed())

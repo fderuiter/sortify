@@ -443,8 +443,10 @@ def test_wizard_modal_action_finish_decline_runs_core_revocation(
                 await pilot.pause(0.05)
 
                 with patch.object(DownloadManager, "delete_model_async") as mock_delete:
+                    from tests.conftest import settle_tui
+
                     modal.action_finish()
-                    await pilot.pause(0.1)
+                    await settle_tui(app, pilot)
                     # ConsentRevocationModal must prompt before deleting anything
                     from textual.widgets import Button
 
@@ -453,7 +455,7 @@ def test_wizard_modal_action_finish_decline_runs_core_revocation(
                     assert isinstance(app.screen, ConsentRevocationModal)
                     mock_delete.assert_not_called()
                     app.screen.query_one("#btn-confirm-revoke", Button).press()
-                    await pilot.pause(0.1)
+                    await settle_tui(app, pilot)
                     mock_delete.assert_called_once()
 
         asyncio.run(_run())

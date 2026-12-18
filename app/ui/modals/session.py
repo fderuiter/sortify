@@ -1,5 +1,6 @@
 """Session history, rollback confirmation and interrupted-session recovery dialogs."""
 
+import asyncio
 import contextlib
 import logging
 import os
@@ -1936,6 +1937,7 @@ class RollbackErrorModal(ResponsiveModalScreen[None]):
         self.settings = settings
         self.help_url = f"{TROUBLESHOOTING_URL}#session-recovery"
         self.last_exported_diagnostics_path: str | None = None
+        self._diagnostics_export_in_flight: bool = False
 
     def compose(self) -> ComposeResult:
         """Compose error modal widgets."""
@@ -1995,14 +1997,29 @@ class RollbackErrorModal(ResponsiveModalScreen[None]):
         return write_secure_diagnostic_file(payload, app_dir=resolved_app_dir)
 
     @on(Button.Pressed, "#btn-export-diagnostics")
-    def action_export_diagnostics(self) -> str:
+    async def action_export_diagnostics(self) -> str | None:
         """Export scrubbed diagnostic log report with ``0o600`` permissions."""
-        app_obj = self._resolve_app_instance()
-        settings_obj = getattr(self, "settings", None) or getattr(
-            app_obj, "settings", None
-        )
-        payload = self._build_scrubbed_diagnostics_payload(settings_obj)
-        out_path = self._write_secure_diagnostic_file(payload, app_obj)
+        if getattr(self, "_diagnostics_export_in_flight", False):
+            return None
+        self._diagnostics_export_in_flight = True
+        try:
+            app_obj = self._resolve_app_instance()
+            settings_obj = getattr(self, "settings", None) or getattr(
+                app_obj, "settings", None
+            )
+            payload = await asyncio.to_thread(
+                self._build_scrubbed_diagnostics_payload, settings_obj
+            )
+            out_path = await asyncio.to_thread(
+                self._write_secure_diagnostic_file, payload, app_obj
+            )
+        except OSError as exc:
+            err_msg = f"Failed to export diagnostics: {exc}"
+            notify(err_msg, type="error")
+            self.announce(err_msg, priority="assertive")
+            return None
+        finally:
+            self._diagnostics_export_in_flight = False
         self.last_exported_diagnostics_path = out_path
         notify(f"Exported scrubbed diagnostics: {out_path}", type="positive")
         self.announce(f"Exported scrubbed diagnostics: {out_path}")

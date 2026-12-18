@@ -1,5 +1,6 @@
 """Keyboard shortcut cheat sheet and offline troubleshooting help dialogs."""
 
+import asyncio
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -493,6 +494,7 @@ class TroubleshootingHelpModal(ResponsiveModalScreen[None]):
         self._last_search_query: str | None = None
         self._syncing_topic_select: bool = False
         self.last_exported_diagnostics_path: str | None = None
+        self._diagnostics_export_in_flight: bool = False
 
     @staticmethod
     def _topic_option_label(topic: TroubleshootingTopic) -> str:
@@ -817,16 +819,28 @@ class TroubleshootingHelpModal(ResponsiveModalScreen[None]):
         self.query_one("#help-search-input", Input).focus()
 
     @on(Button.Pressed, "#btn-export-diagnostics")
-    def action_export_diagnostics(self) -> str:
+    async def action_export_diagnostics(self) -> str | None:
         """Export scrubbed diagnostic log report with ``0o600`` permissions."""
-        from app.core.diagnostics import export_scrubbed_diagnostics
+        if getattr(self, "_diagnostics_export_in_flight", False):
+            return None
+        self._diagnostics_export_in_flight = True
+        try:
+            from app.core.diagnostics import export_scrubbed_diagnostics
 
-        app_obj = self._resolve_app_instance()
-        settings_obj = getattr(app_obj, "settings", None)
-        result = export_scrubbed_diagnostics(
-            settings=settings_obj,
-            event_title=f"Troubleshooting: {self.section_title}",
-        )
+            app_obj = self._resolve_app_instance()
+            settings_obj = getattr(app_obj, "settings", None)
+            result = await asyncio.to_thread(
+                export_scrubbed_diagnostics,
+                settings=settings_obj,
+                event_title=f"Troubleshooting: {self.section_title}",
+            )
+        except OSError as exc:
+            err_msg = f"Failed to export diagnostics: {exc}"
+            notify(err_msg, type="error")
+            self.announce(err_msg, priority="assertive")
+            return None
+        finally:
+            self._diagnostics_export_in_flight = False
         self.last_exported_diagnostics_path = result.output_path
         msg = f"Exported scrubbed diagnostics: {result.output_path}"
         notify(msg, type="positive")

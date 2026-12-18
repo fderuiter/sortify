@@ -3349,7 +3349,7 @@ def test_tui_rollback_error_modal_help_and_scrubbed_diagnostics_export(
             assert app.screen is err_modal
 
             # 2. Export Diagnostics writes 0o600 scrubbed report into <app_dir>/exports, never workspace
-            exported_path = err_modal.action_export_diagnostics()
+            exported_path = await err_modal.action_export_diagnostics()
             await pilot.pause(0.05)
             assert exported_path is not None
             exported = Path(exported_path)
@@ -3371,7 +3371,7 @@ def test_tui_rollback_error_modal_help_and_scrubbed_diagnostics_export(
             settings._settings_model.LOG_FILE = str(tmp_path / "nonexistent.log")
             app.base_dir = str(tmp_path / "nonexistent_workspace_dir")
 
-            fallback_export = err_modal.action_export_diagnostics()
+            fallback_export = await err_modal.action_export_diagnostics()
             assert fallback_export is not None
             fb_file = Path(fallback_export)
             assert fb_file.exists()
@@ -3389,7 +3389,7 @@ def test_tui_rollback_error_modal_help_and_scrubbed_diagnostics_export(
             (blocked_app_dir / "exports").write_text("not a dir", encoding="utf-8")
             monkeypatch.setattr(session_mod, "get_app_dir", lambda: blocked_app_dir)
 
-            blocked_export = err_modal.action_export_diagnostics()
+            blocked_export = await err_modal.action_export_diagnostics()
             assert blocked_export is not None
             blocked_file = Path(blocked_export)
             assert blocked_file.exists()
