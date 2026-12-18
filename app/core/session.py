@@ -201,6 +201,8 @@ class AppSession:
                         ) and callable(unload_fn):
                             unload_fn()
                         setattr(gen_strat, "model_path", gen_model_path)
+                        if hasattr(gen_strat, "embedding_model_path"):
+                            setattr(gen_strat, "embedding_model_path", model_path)
                         setattr(
                             gen_strat, "_custom_generative_path", is_custom_gen_path
                         )
