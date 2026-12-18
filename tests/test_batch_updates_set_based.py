@@ -1,6 +1,7 @@
 """Regression tests for set-based execute_batch_updates and aggregated TF-IDF updates."""
 
 import os
+import threading
 from collections import Counter
 from unittest.mock import patch
 
@@ -8,6 +9,8 @@ import pytest
 
 from app.core.db import Database, get_db_connection
 from app.core.db_worker import DBWorker
+from app.core.moves import _build_post_move_db_updates
+from app.core.resilient_file_ops import resilient_file_hash
 
 
 @pytest.fixture
@@ -417,3 +420,170 @@ def test_large_custom_batch_exceeding_sqlite_chunk_limit(db_env):
     doc_terms_after, vocab_after = _fetch_tfidf_snapshot(db_path, base_dir)
     assert doc_terms_after == {}
     assert vocab_after == {}
+
+
+def test_document_path_precomputed_file_hash_skips_disk_hashing_and_clears_ephemeral(
+    db_env,
+):
+    """Caller-supplied file_hash avoids disk hashing on unindexed files and clears ephemeral state."""
+    db, base_dir, _, _ = db_env
+    sorted_dir = os.path.join(base_dir, "Sorted")
+    os.makedirs(sorted_dir, exist_ok=True)
+    disk_file = os.path.join(sorted_dir, "prehashed.bin")
+    with open(disk_file, "wb") as f:
+        f.write(b"binary payload")
+
+    db._record_ephemeral_bypass({base_dir: {"prehashed.bin": "ephem_hash_value"}})
+    assert (
+        db._peek_ephemeral_bypass_hash(base_dir, "prehashed.bin") == "ephem_hash_value"
+    )
+
+    with patch(
+        "app.core.resilient_file_ops.resilient_file_hash",
+        wraps=resilient_file_hash,
+    ) as mock_hash:
+        db.execute_batch_updates(
+            [
+                {
+                    "type": "document_path",
+                    "args": (base_dir, "prehashed.bin", "Sorted/prehashed.bin"),
+                    "file_hash": "caller_supplied_sha256",
+                }
+            ]
+        )
+
+    assert mock_hash.call_count == 0
+    assert db._peek_ephemeral_bypass_hash(base_dir, "prehashed.bin") == ""
+    docs = {row[0]: (row[2], row[3]) for row in db.get_all_documents(base_dir)}
+    assert docs["Sorted/prehashed.bin"] == ("caller_supplied_sha256", "Sorted")
+
+
+def test_document_path_omitted_hash_precomputes_outside_db_worker_and_transaction(
+    db_env,
+):
+    """Omitted-hash fallback computes resilient_file_hash off DBWorkerThread and outside any SQLite tx."""
+    db, base_dir, db_path, worker = db_env
+    sorted_dir = os.path.join(base_dir, "Sorted")
+    os.makedirs(sorted_dir, exist_ok=True)
+
+    updates = []
+    expected_hashes: dict[str, str] = {}
+    for i in range(3):
+        rel_dst = f"Sorted/unindexed_{i}.bin"
+        disk_file = os.path.join(base_dir, rel_dst)
+        with open(disk_file, "wb") as f:
+            f.write(f"unindexed payload {i}".encode())
+        expected_hashes[rel_dst] = resilient_file_hash(disk_file, skip_media_tags=True)
+        updates.append(
+            {
+                "type": "document_path",
+                "args": (base_dir, f"unindexed_{i}.bin", rel_dst),
+            }
+        )
+
+    call_contexts: list[tuple[bool, bool]] = []
+
+    def _recording_hash(path: str, *args, **kwargs) -> str:
+        on_worker = threading.current_thread() is worker.thread
+        in_tx = bool(get_db_connection(db_path).in_transaction)
+        call_contexts.append((on_worker, in_tx))
+        return resilient_file_hash(path, *args, **kwargs)
+
+    with patch(
+        "app.core.resilient_file_ops.resilient_file_hash",
+        side_effect=_recording_hash,
+    ):
+        db.execute_batch_updates(updates)
+
+    assert len(call_contexts) == 3
+    assert all(not on_worker and not in_tx for on_worker, in_tx in call_contexts)
+
+    docs = {row[0]: (row[2], row[3]) for row in db.get_all_documents(base_dir)}
+    for rel_dst, expected_hash in expected_hashes.items():
+        assert docs[rel_dst] == (expected_hash, "Sorted")
+
+
+def test_document_path_prehash_edge_cases_clear_vt_chain_and_unreadable(db_env):
+    """clear_verified_target skips pre-hashing, intra-batch chains avoid redundant hashing, OSError is suppressed."""
+    db, base_dir, _, _ = db_env
+    for sub in ("Mid", "Final", "Broken"):
+        os.makedirs(os.path.join(base_dir, sub), exist_ok=True)
+
+    undo_file = os.path.join(base_dir, "undo_unindexed.bin")
+    with open(undo_file, "wb") as f:
+        f.write(b"undo payload")
+
+    mid_file = os.path.join(base_dir, "Mid", "chain_raw.bin")
+    final_file = os.path.join(base_dir, "Final", "chain_raw.bin")
+    with open(mid_file, "wb") as f:
+        f.write(b"chain payload")
+    with open(final_file, "wb") as f:
+        f.write(b"chain payload")
+
+    broken_file = os.path.join(base_dir, "Broken", "unreadable.bin")
+    with open(broken_file, "wb") as f:
+        f.write(b"broken payload")
+
+    hashed_paths: list[str] = []
+
+    def _selective_hash(path: str, *args, **kwargs) -> str:
+        hashed_paths.append(os.path.normpath(path))
+        if os.path.normpath(path) == os.path.normpath(broken_file):
+            raise OSError("simulated unreadable file")
+        return resilient_file_hash(path, *args, **kwargs)
+
+    with patch(
+        "app.core.resilient_file_ops.resilient_file_hash",
+        side_effect=_selective_hash,
+    ):
+        db.execute_batch_updates(
+            [
+                {
+                    "type": "document_path",
+                    "args": (base_dir, "Mid/undo_unindexed.bin", "undo_unindexed.bin"),
+                    "clear_verified_target": True,
+                },
+                {
+                    "type": "document_path",
+                    "args": (base_dir, "chain_raw.bin", "Mid/chain_raw.bin"),
+                },
+                {
+                    "type": "document_path",
+                    "args": (base_dir, "Mid/chain_raw.bin", "Final/chain_raw.bin"),
+                },
+                {
+                    "type": "document_path",
+                    "args": (base_dir, "unreadable.bin", "Broken/unreadable.bin"),
+                },
+            ]
+        )
+
+    assert os.path.normpath(undo_file) not in hashed_paths
+    assert os.path.normpath(mid_file) in hashed_paths
+    assert os.path.normpath(final_file) not in hashed_paths
+
+    docs = {row[0]: (row[2], row[3]) for row in db.get_all_documents(base_dir)}
+    assert "undo_unindexed.bin" not in docs
+    assert "Final/chain_raw.bin" in docs
+    assert docs["Final/chain_raw.bin"][0] == resilient_file_hash(
+        mid_file, skip_media_tags=True
+    )
+    assert docs["Final/chain_raw.bin"][1] == "Final"
+    assert docs["Broken/unreadable.bin"] == (None, "Broken")
+
+
+def test_build_post_move_db_updates_attaches_file_hash():
+    """_build_post_move_db_updates attaches file_hash when truthy while keeping 3-tuple args."""
+    with_hash = _build_post_move_db_updates(
+        "/base", "a.bin", "Sorted/a.bin", file_hash="deadbeef"
+    )
+    doc_upd = [u for u in with_hash if u["type"] == "document_path"][0]
+    assert doc_upd["args"] == ("/base", "a.bin", "Sorted/a.bin")
+    assert doc_upd["file_hash"] == "deadbeef"
+
+    without_hash = _build_post_move_db_updates(
+        "/base", "a.bin", "Sorted/a.bin", file_hash=None
+    )
+    doc_upd_none = [u for u in without_hash if u["type"] == "document_path"][0]
+    assert doc_upd_none["args"] == ("/base", "a.bin", "Sorted/a.bin")
+    assert "file_hash" not in doc_upd_none
