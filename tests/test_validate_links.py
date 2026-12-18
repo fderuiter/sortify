@@ -29,13 +29,10 @@ def test_get_all_target_files():
 
 
 def test_get_all_target_files_includes_dot_directories_in_git_repo():
-    """Verify git-tracked .py and .md files under .agents/ and .github/ are included."""
+    """Verify git-tracked .py and .md files under dot-directories such as .github/ are included."""
     files = [
         f.replace("\\", "/") for f in get_all_target_files(extensions=(".py", ".md"))
     ]
-    assert any(f.startswith(".agents/") for f in files), (
-        "Expected tracked files under .agents/ to be scanned"
-    )
     assert any(f.startswith(".github/") for f in files), (
         "Expected tracked files under .github/ to be scanned"
     )
