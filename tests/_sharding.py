@@ -124,11 +124,13 @@ def assign_buckets_to_shards(
     bucket_weights: Mapping[str, int | float],
     shard_count: int,
 ) -> dict[str, int]:
-    """Assign each bucket to a 1-based shard index using greedy LPT balancing.
+    """Assign each bucket to a 1-based shard index using two-phase greedy LPT balancing.
 
-    Buckets are ordered by descending weight with alphabetical bucket-key
-    tie-breaking, and each bucket is placed onto the shard with the lowest
-    current total weight (breaking ties by lowest shard index).
+    ``xdist_group:tui_*`` buckets are placed first by descending weight (with
+    alphabetical bucket-key tie-breaking) so serially-executed Textual TUI
+    groups stay evenly distributed across shards regardless of non-TUI module
+    test count changes. All remaining buckets are then placed onto the same
+    shard loads by descending weight to keep overall shard weights balanced.
     """
     if shard_count < 1:
         msg = f"shard_count must be >= 1, got {shard_count}."
@@ -139,7 +141,11 @@ def assign_buckets_to_shards(
 
     sorted_buckets = sorted(
         bucket_weights.items(),
-        key=lambda pair: (-float(pair[1]), pair[0]),
+        key=lambda pair: (
+            0 if pair[0].startswith("xdist_group:tui_") else 1,
+            -float(pair[1]),
+            pair[0],
+        ),
     )
     for bucket, weight in sorted_buckets:
         target_idx = min(range(shard_count), key=lambda idx: (shard_loads[idx], idx))

@@ -102,6 +102,25 @@ def test_assign_buckets_to_shards_is_deterministic_and_balanced() -> None:
     assert max(loads) - min(loads) <= 25
 
 
+def test_assign_buckets_to_shards_balances_small_tui_groups_before_non_tui_modules() -> (
+    None
+):
+    """Verify non-TUI module weights cannot push small TUI xdist_groups onto TUI-heavy shards."""
+    bucket_weights = {
+        "xdist_group:tui_a": 1000.0,
+        "xdist_group:tui_b": 800.0,
+        "module:tests/test_heavy_unit.py": 250.0,
+        "xdist_group:tui_small_1": 136.0,
+        "xdist_group:tui_small_2": 64.0,
+    }
+    assignments = assign_buckets_to_shards(bucket_weights, 2)
+    # Without TUI-first LPT, test_heavy_unit (250) would land on tui_b's shard (800 -> 1050),
+    # forcing both small TUI groups onto tui_a's already heavier shard (1000 -> 1200).
+    assert assignments["xdist_group:tui_a"] != assignments["xdist_group:tui_b"]
+    assert assignments["xdist_group:tui_small_1"] == assignments["xdist_group:tui_b"]
+    assert assignments["xdist_group:tui_small_2"] == assignments["xdist_group:tui_b"]
+
+
 def test_select_shard_items_partition_complete_disjoint_and_group_intact() -> None:
     """Verify synthetic items partition cleanly with zero overlap and intact xdist_groups."""
     items: list[_FakeItem] = []
