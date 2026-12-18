@@ -945,6 +945,19 @@ class Database:
                 return ""
             return str(bucket.pop(norm_rel, "") or "")
 
+    def _peek_ephemeral_bypass_hash(
+        self, base_dir: str | None, filepath: str | None
+    ) -> str:
+        """Return any ephemerally recorded file hash for ``(base_dir, filepath)`` without removing it."""
+        if not base_dir or not filepath:
+            return ""
+        norm_rel = str(filepath).replace("\\", "/")
+        with self._ephemeral_lock:
+            bucket = self._ephemeral_bypassed.get(self._norm_ephemeral_root(base_dir))
+            if bucket is None:
+                return ""
+            return str(bucket.get(norm_rel, "") or "")
+
     def _get_ephemeral_bypass(
         self,
         base_dir: str | None,
@@ -2674,9 +2687,17 @@ class Database:
                 (base_dir,),
             )
 
-    def _apply_batch_updates_on_conn(self, conn, updates, precomputed_updates_map=None):
+    def _apply_batch_updates_on_conn(
+        self,
+        conn,
+        updates,
+        precomputed_updates_map=None,
+        precomputed_hashes_map=None,
+    ):
         if precomputed_updates_map is None:
             precomputed_updates_map = {}
+        if precomputed_hashes_map is None:
+            precomputed_hashes_map = {}
         if not updates:
             return
 
@@ -2943,7 +2964,12 @@ class Database:
                     base_raw[new_filepath] = new_filepath
                 else:
                     if new_dir and base_dir and new_filepath:
-                        f_hash = ephem_hash
+                        f_hash: str | None = (
+                            item.get("file_hash")
+                            or ephem_hash
+                            or precomputed_hashes_map.get((base_dir, new_filepath))
+                            or None
+                        )
                         if not f_hash:
                             disk_dst = os.path.join(base_dir, new_filepath)
                             if os.path.isfile(disk_dst):
@@ -3072,10 +3098,15 @@ class Database:
             return
 
         precomputed_updates_map: dict[tuple[str, str], dict[str, int]] = {}
+        precomputed_hashes_map: dict[tuple[str, str], str] = {}
         if updates:
             vt_hashes_by_base: dict[str, set[str]] = defaultdict(set)
             dp_moves_by_base: dict[str, list[tuple[str, str]]] = defaultdict(list)
+            dp_hash_candidates_by_base: dict[str, list[tuple[str, str]]] = defaultdict(
+                list
+            )
             origin_fp_by_base: dict[str, dict[str, str]] = defaultdict(dict)
+            prior_targets_by_base: dict[str, set[str]] = defaultdict(set)
 
             for item in updates:
                 item_type = item["type"]
@@ -3100,9 +3131,31 @@ class Database:
                     )
                     if new_dir and self._is_tfidf_eligible_extension(new_fp):
                         dp_moves_by_base[base_dir].append((src_origin, new_fp))
+                    prior_targets = prior_targets_by_base[base_dir]
+                    if (
+                        new_dir
+                        and not clear_vt
+                        and base_dir
+                        and new_fp
+                        and not item.get("file_hash")
+                        and old_fp not in prior_targets
+                        and not self._peek_ephemeral_bypass_hash(base_dir, old_fp)
+                    ):
+                        dp_hash_candidates_by_base[base_dir].append(
+                            (src_origin, new_fp)
+                        )
+                    if new_dir and base_dir and new_fp:
+                        prior_targets.add(new_fp)
+                elif item_type == "document_delete":
+                    base_dir, del_filepath = item["args"]
+                    del_fp = del_filepath.replace("\\", "/")
+                    prior_targets_by_base[base_dir].discard(del_fp)
+                    origin_fp_by_base[base_dir].pop(del_fp, None)
 
-            precompute_bases = set(vt_hashes_by_base.keys()) | set(
-                dp_moves_by_base.keys()
+            precompute_bases = (
+                set(vt_hashes_by_base.keys())
+                | set(dp_moves_by_base.keys())
+                | set(dp_hash_candidates_by_base.keys())
             )
             conn_read = None
             _unset = object()
@@ -3204,6 +3257,56 @@ class Database:
                     if counts is not None:
                         precomputed_updates_map[(base_dir, new_fp)] = counts
 
+                hash_candidates = dp_hash_candidates_by_base.get(base_dir, ())
+                if hash_candidates:
+                    unresolved_src_fps = {
+                        src_fp
+                        for src_fp, _ in hash_candidates
+                        if src_fp not in cached_text_by_fp
+                        and src_fp not in enc_text_by_fp
+                    }
+                    existing_src_fps: set[str] = set()
+                    if unresolved_src_fps:
+                        query_paths: list[str] = []
+                        for fp in unresolved_src_fps:
+                            query_paths.append(fp)
+                            if "/" in fp:
+                                query_paths.append(fp.replace("/", "\\"))
+                        with contextlib.suppress(Exception):
+                            if conn_read is None:
+                                conn_read = get_db_connection(self.db_path)
+                            for chunk in _iter_chunks(
+                                query_paths, _SQLITE_IN_CHUNK_SIZE
+                            ):
+                                placeholders = ",".join(["?"] * len(chunk))
+                                cursor = conn_read.execute(
+                                    f"SELECT filepath FROM documents WHERE base_dir = ? AND filepath IN ({placeholders})",
+                                    (base_dir, *chunk),
+                                )
+                                for (fp,) in cursor.fetchall():
+                                    existing_src_fps.add(fp.replace("\\", "/"))
+
+                    for src_fp, new_fp in hash_candidates:
+                        if (
+                            src_fp in cached_text_by_fp
+                            or src_fp in enc_text_by_fp
+                            or src_fp in existing_src_fps
+                        ):
+                            continue
+                        key = (base_dir, new_fp)
+                        if key in precomputed_hashes_map:
+                            continue
+                        disk_dst = os.path.join(base_dir, new_fp)
+                        if os.path.isfile(disk_dst):
+                            from app.core.resilient_file_ops import (
+                                resilient_file_hash,
+                            )
+
+                            with contextlib.suppress(OSError, ValueError):
+                                precomputed_hashes_map[key] = resilient_file_hash(
+                                    disk_dst, skip_media_tags=True
+                                )
+
         def _write():
             conn = get_db_connection(self.db_path)
             with conn:
@@ -3211,7 +3314,10 @@ class Database:
                     extra_conn_ops(conn)
                 if updates:
                     self._apply_batch_updates_on_conn(
-                        conn, updates, precomputed_updates_map
+                        conn,
+                        updates,
+                        precomputed_updates_map,
+                        precomputed_hashes_map,
                     )
             if updates:
                 self.invalidate_cache()

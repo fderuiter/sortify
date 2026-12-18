@@ -2413,7 +2413,7 @@ def _execute_special_policy_move(
                 arch_dir, os.path.basename(source_path), source_path
             )
             if not _is_same_path(source_path, arch_dst):
-                archive_final_path, _ = _execute_ledger_move(
+                archive_final_path, archive_post_hash = _execute_ledger_move(
                     moves, session_id, base_dir, source_path, arch_dst, pre_hash
                 )
                 rel_arch_dst = (
@@ -2421,13 +2421,15 @@ def _execute_special_policy_move(
                     if path_resolver is not None
                     else safe_relpath(archive_final_path, base_dir)
                 ).replace("\\", "/")
+                archive_doc_update: dict[str, Any] = {
+                    "type": "document_path",
+                    "args": (base_dir, source_rel_path, rel_arch_dst),
+                }
+                archive_hash = archive_post_hash or pre_hash
+                if archive_hash:
+                    archive_doc_update["file_hash"] = archive_hash
                 with db_lock:
-                    db_updates_batch.append(
-                        {
-                            "type": "document_path",
-                            "args": (base_dir, source_rel_path, rel_arch_dst),
-                        }
-                    )
+                    db_updates_batch.append(archive_doc_update)
             _update_path_map_entry(
                 path_map, source_path, archive_final_path, lock=db_lock
             )
@@ -2602,13 +2604,15 @@ def _execute_special_policy_move(
                 if path_resolver is not None
                 else safe_relpath(actual_q_dst, base_dir)
             ).replace("\\", "/")
+            q_doc_update: dict[str, Any] = {
+                "type": "document_path",
+                "args": (base_dir, source_rel_path, rel_q_dst),
+            }
+            q_hash = post_q_hash or pre_hash or file_hash
+            if q_hash:
+                q_doc_update["file_hash"] = q_hash
             with db_lock:
-                db_updates_batch.append(
-                    {
-                        "type": "document_path",
-                        "args": (base_dir, source_rel_path, rel_q_dst),
-                    }
-                )
+                db_updates_batch.append(q_doc_update)
             _record_policy_quarantine_audit(
                 db,
                 db_lock,
@@ -3069,12 +3073,14 @@ def _execute_prepared_move_group(
                     ),
                 }
             )
-        item_db_updates.append(
-            {
-                "type": "document_path",
-                "args": (base_dir, p["source_rel_path"], rel_dest),
-            }
-        )
+        doc_path_update: dict[str, Any] = {
+            "type": "document_path",
+            "args": (base_dir, p["source_rel_path"], rel_dest),
+        }
+        resolved_doc_hash = post_hash or pre_hash or file_hash
+        if resolved_doc_hash:
+            doc_path_update["file_hash"] = resolved_doc_hash
+        item_db_updates.append(doc_path_update)
 
         p["outcome"] = {
             "state": final_state,
@@ -3404,12 +3410,14 @@ def _stage_disposal_chunk(
             if path_resolver is not None
             else safe_relpath(final_dest, base_dir)
         ).replace("\\", "/")
-        disp_db_updates.append(
-            {
-                "type": "document_path",
-                "args": (base_dir, pd["source_rel_path"], rel_dest),
-            }
-        )
+        disp_doc_update: dict[str, Any] = {
+            "type": "document_path",
+            "args": (base_dir, pd["source_rel_path"], rel_dest),
+        }
+        disp_hash = post_hash or pd["pre_hash"]
+        if disp_hash:
+            disp_doc_update["file_hash"] = disp_hash
+        disp_db_updates.append(disp_doc_update)
         if audit_records is not None:
             with db_lock:
                 audit_records.append(
