@@ -1,10 +1,15 @@
 site_name: Sortify
+site_description: Local, offline-first document organizer that sorts folders by rules and content clustering
+site_author: Frederick de Ruiter
 site_url: https://fderuiter.github.io/sortify/
 repo_url: https://github.com/fderuiter/sortify
 repo_name: fderuiter/sortify
 edit_uri: edit/main/docs/
 theme:
   name: material
+  custom_dir: overrides
+  logo: assets/logo.svg
+  favicon: assets/logo.svg
   features:
     - navigation.tabs
     - navigation.top
@@ -12,10 +17,14 @@ theme:
     - content.action.edit
   palette:
     - scheme: default
+      primary: blue
+      accent: amber
       toggle:
         icon: material/brightness-7
         name: Switch to dark mode
     - scheme: slate
+      primary: blue
+      accent: amber
       toggle:
         icon: material/brightness-4
         name: Switch to light mode

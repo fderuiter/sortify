@@ -1,3 +1,7 @@
+---
+description: Offline CLI cookbook for inspecting starter rule templates, previewing and running a verified Downloads sort, and rolling back with undo --latest.
+---
+
 # Cookbook: Downloads Cleanup and Safe Rollback
 
 This cookbook walks through an end-to-end offline Downloads cleanup workflow using the `sortify` CLI: inspecting built-in starter rule templates, staging or enabling a starter pack, previewing a sorting plan, executing verified file moves, and rolling the entire session back with `undo --latest`.

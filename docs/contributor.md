@@ -1,3 +1,7 @@
+---
+description: Contributor guide for Sortify covering local uv development setup, git hooks, CLI demo mode, testing workflows, and architecture conventions.
+---
+
 # Contributor Guide
 
 Welcome to the Smart AutoSorter AI Pro project! This page covers local setup and the architectural rules contributors must follow. Checks, baselines and pull request conventions are described in `CONTRIBUTING.md` at the repository root.

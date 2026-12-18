@@ -1,3 +1,7 @@
+---
+description: Generated Python API reference for Sortify core modules, configuration, rule engine, text extraction, clustering, and storage.
+---
+
 # API Reference
 
 This document is automatically generated. Do not edit manually.

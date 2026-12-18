@@ -34,6 +34,45 @@ def extract_md_logo_href(html_text: str) -> tuple[bool, str | None]:
     return parser.found_logo_anchor, parser.logo_href
 
 
+class _MetaTagParser(HTMLParser):
+    """Collect ``<meta>`` tag ``content`` values keyed by lowercased ``name`` and ``property``."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.by_name: dict[str, list[str]] = {}
+        self.by_property: dict[str, list[str]] = {}
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() != "meta":
+            return
+        attr_map = {k.lower(): v for k, v in attrs}
+        content = attr_map.get("content") or ""
+        name = attr_map.get("name")
+        if name:
+            self.by_name.setdefault(name.strip().lower(), []).append(content)
+        prop = attr_map.get("property")
+        if prop:
+            self.by_property.setdefault(prop.strip().lower(), []).append(content)
+
+
+def extract_meta_tags(
+    html_text: str,
+) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """Return ``(by_name, by_property)`` mappings of ``<meta>`` ``content`` values."""
+    parser = _MetaTagParser()
+    parser.feed(html_text)
+    return parser.by_name, parser.by_property
+
+
+_REQUIRED_META_TAGS: tuple[tuple[str, str], ...] = (
+    ("name", "description"),
+    ("property", "og:title"),
+    ("property", "og:description"),
+    ("property", "og:image"),
+    ("name", "twitter:card"),
+)
+
+
 def _is_external_or_scheme_href(href: str) -> bool:
     """Return True when *href* uses a URL scheme or protocol-relative prefix."""
     if href.startswith("//"):
@@ -48,7 +87,7 @@ def validate_mkdocs_site_artifacts(
     *,
     canonical_site_url: str,
 ) -> list[str]:
-    """Validate built MkDocs site artifacts (root index, ``md-logo`` links, and canonical ``sitemap.xml``)."""
+    """Validate built MkDocs site artifacts (root index, ``md-logo`` links, SEO/OG metadata, ``robots.txt``, and canonical ``sitemap.xml``)."""
     from defusedxml import ElementTree as ET
     from defusedxml.common import DefusedXmlException
 
@@ -82,6 +121,19 @@ def validate_mkdocs_site_artifacts(
             errors.append(f"Could not read MkDocs page {page_path.as_posix()}: {exc}")
             continue
 
+        by_name, by_property = extract_meta_tags(page_html)
+        for attr_kind, attr_key in _REQUIRED_META_TAGS:
+            bucket = by_name if attr_kind == "name" else by_property
+            values = bucket.get(attr_key)
+            if values is None:
+                errors.append(
+                    f'Missing <meta {attr_kind}="{attr_key}"> in {page_path.as_posix()}'
+                )
+            elif not any(val.strip() for val in values):
+                errors.append(
+                    f'Empty <meta {attr_kind}="{attr_key}"> in {page_path.as_posix()}'
+                )
+
         found_logo, raw_href = extract_md_logo_href(page_html)
         if not found_logo or raw_href is None:
             errors.append(f"Missing md-logo anchor in {page_path.as_posix()}")
@@ -111,6 +163,32 @@ def validate_mkdocs_site_artifacts(
                 f"Logo link '{raw_href}' in {page_path.as_posix()} resolved to "
                 f"{target_index.as_posix()}, expected {index_path.as_posix()}"
             )
+
+    robots_path = site_path / "robots.txt"
+    expected_sitemap_url = f"{canonical_prefix}sitemap.xml"
+    if not robots_path.is_file():
+        errors.append(f"Missing MkDocs robots.txt: {robots_path.as_posix()}")
+    else:
+        try:
+            robots_content = robots_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            errors.append(
+                f"Could not read MkDocs robots.txt {robots_path.as_posix()}: {exc}"
+            )
+        else:
+            if not robots_content.strip():
+                errors.append(f"Empty MkDocs robots.txt: {robots_path.as_posix()}")
+            else:
+                has_canonical_sitemap = any(
+                    line.strip().lower().startswith("sitemap:")
+                    and line.strip().split(":", 1)[1].strip() == expected_sitemap_url
+                    for line in robots_content.splitlines()
+                )
+                if not has_canonical_sitemap:
+                    errors.append(
+                        f"MkDocs robots.txt missing canonical Sitemap '{expected_sitemap_url}': "
+                        f"{robots_path.as_posix()}"
+                    )
 
     sitemap_path = site_path / "sitemap.xml"
     if not sitemap_path.is_file():
