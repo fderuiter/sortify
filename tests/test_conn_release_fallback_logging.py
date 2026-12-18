@@ -7,8 +7,10 @@ import pytest
 from app.main import run_smoke_test, write_smoke_test_error
 
 
-def test_run_smoke_test_closes_and_clears_cache_on_success():
+def test_run_smoke_test_closes_and_clears_cache_on_success(monkeypatch):
     """Verify that a successful smoke test explicitly closes active connections and clears the cache before deleting temp_dir."""
+    monkeypatch.delenv("LITE_BUILD", raising=False)
+    monkeypatch.delenv("CPU_BUILD", raising=False)
     mock_conn = MagicMock()
     mock_cursor = MagicMock()
     # Mock row return for selectivity and cipher_version

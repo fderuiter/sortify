@@ -1,3 +1,4 @@
+import os
 import sys
 from unittest.mock import MagicMock, patch
 
@@ -15,14 +16,19 @@ mock_pyinstaller.__main__ = mock_pyinstaller_main
 @pytest.fixture(autouse=True)
 def _setup_pyinstaller_mock(monkeypatch, request):
     """Automatically mock PyInstaller for build execution tests unless disabled."""
-    if "no_pyinstaller" in request.node.name or "help" in request.node.name:
-        monkeypatch.delitem(sys.modules, "PyInstaller", raising=False)
-        monkeypatch.delitem(sys.modules, "PyInstaller.__main__", raising=False)
-        yield
-    else:
-        monkeypatch.setitem(sys.modules, "PyInstaller", mock_pyinstaller)
-        monkeypatch.setitem(sys.modules, "PyInstaller.__main__", mock_pyinstaller_main)
-        yield
+    with patch.dict(os.environ, {}, clear=False):
+        os.environ.pop("CPU_BUILD", None)
+        os.environ.pop("LITE_BUILD", None)
+        if "no_pyinstaller" in request.node.name or "help" in request.node.name:
+            monkeypatch.delitem(sys.modules, "PyInstaller", raising=False)
+            monkeypatch.delitem(sys.modules, "PyInstaller.__main__", raising=False)
+            yield
+        else:
+            monkeypatch.setitem(sys.modules, "PyInstaller", mock_pyinstaller)
+            monkeypatch.setitem(
+                sys.modules, "PyInstaller.__main__", mock_pyinstaller_main
+            )
+            yield
 
 
 def test_build_script_lite_no_checks():
