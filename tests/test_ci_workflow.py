@@ -3456,10 +3456,15 @@ def test_audit_live_ruleset_triage_fallbacks_and_preflight_helper(
     assert report["live_ruleset_errors"]
     assert any("RULESET_SYNC_APP_ID" in s for s in report["recovery_steps"])
     assert any("task=ruleset-sync" in s for s in report["recovery_steps"])
+    assert any(
+        "gh api repos/fderuiter/sortify/rulesets" in s for s in report["recovery_steps"]
+    )
+    assert any("reopens" in s.lower() for s in report["recovery_steps"])
     formatted = format_preflight_report(report)
     assert "has_issues: false" in formatted
     assert "missing or drifted" in formatted
     assert "sync-main-ruleset" in formatted
+    assert "gh api repos/fderuiter/sortify/rulesets" in formatted
 
     # 2. validate_ruleset preflight helper: compliant + has_issues=true
     canonical = json.loads(
@@ -3506,6 +3511,8 @@ def test_audit_live_ruleset_triage_fallbacks_and_preflight_helper(
         "has_issues: false",
         "GITHUB_STEP_SUMMARY",
         "--preflight",
+        "gh api repos/fderuiter/sortify/rulesets",
+        "automatically reopens",
     ):
         assert required_token in branch_doc
 
@@ -3552,12 +3559,21 @@ def test_audit_live_ruleset_triage_fallbacks_and_preflight_helper(
             f"const issues410 = {json.dumps(issues_410)};\n"
             "const err410 = () => { const e = new Error('Issues are disabled for this repo'); e.status = 410; return e; };\n"
             "const github = {\n"
-            "  paginate: async () => { if (issues410) throw err410(); return state.issues; },\n"
+            "  paginate: async (_fn, params = {}) => {\n"
+            "    if (issues410) throw err410();\n"
+            "    const wantedState = params.state || 'open';\n"
+            "    return state.issues.filter((i) => (i.state || 'open') === wantedState);\n"
+            "  },\n"
             "  rest: {\n"
             "    repos: { get: async () => ({ data: { has_issues: hasIssues } }) },\n"
             "    issues: {\n"
-            "      listForRepo: async () => { if (issues410) throw err410(); return { data: state.issues }; },\n"
+            "      listForRepo: async (params = {}) => {\n"
+            "        if (issues410) throw err410();\n"
+            "        const wantedState = params.state || 'open';\n"
+            "        return { data: state.issues.filter((i) => (i.state || 'open') === wantedState) };\n"
+            "      },\n"
             "      create: async (p) => { if (issues410) throw err410(); state.actions.push({op: 'create', ...p}); return { data: { number: 101 } }; },\n"
+            "      createComment: async (p) => { if (issues410) throw err410(); state.actions.push({op: 'comment', ...p}); return { data: p }; },\n"
             "      update: async (p) => { if (issues410) throw err410(); state.actions.push({op: 'update', ...p}); return { data: p }; },\n"
             "    },\n"
             "  },\n"
@@ -3589,10 +3605,14 @@ def test_audit_live_ruleset_triage_fallbacks_and_preflight_helper(
             work_dir / "ruleset-triage-reports" / "ruleset-drift-triage.md",
         )
 
-    # 5a. has_issues: true creates drift issue and still fails closed
+    # 5a. has_issues: true creates drift issue with live verification checklist and still fails closed
     actions_true, _, _ = _run_audit_script(tmp_path / "audit_true", has_issues=True)
     assert [a["op"] for a in actions_true] == ["create", "fail"]
-    assert "<!-- ruleset-drift-triage -->" in actions_true[0]["body"]
+    created_body = actions_true[0]["body"]
+    assert "<!-- ruleset-drift-triage -->" in created_body
+    assert "gh api repos/fderuiter/sortify/rulesets" in created_body
+    assert "uv run python scripts/validate_ruleset.py --live" in created_body
+    assert "Do not close this issue manually" in created_body
 
     # 5b. has_issues: false skips issues.create, writes summary + report + error annotation, and still fails closed
     actions_false, summary_false, report_false = _run_audit_script(
@@ -3615,6 +3635,69 @@ def test_audit_live_ruleset_triage_fallbacks_and_preflight_helper(
     assert [a["op"] for a in actions_410] == ["error", "fail"]
     assert "Main Branch Ruleset Drift Detected" in summary_410
     assert report_410.is_file()
+
+    # 5d. has_issues: true reopens the most recent prematurely closed drift issue and posts a warning comment instead of creating a duplicate
+    closed_issues = [
+        {
+            "number": 1499,
+            "state": "closed",
+            "title": "[Governance] Main branch ruleset drift detected",
+            "body": "<!-- ruleset-drift-triage -->\nolder drift issue",
+            "closed_at": "2026-12-10T01:00:00Z",
+        },
+        {
+            "number": 1545,
+            "state": "closed",
+            "title": "[Governance] Main branch ruleset drift detected",
+            "body": "<!-- ruleset-drift-triage -->\nrecent drift issue",
+            "closed_at": "2026-12-17T20:36:18Z",
+        },
+        {
+            "number": 1599,
+            "state": "closed",
+            "pull_request": {
+                "url": "https://api.github.com/repos/fderuiter/sortify/pulls/1599"
+            },
+            "title": "PR mentioning marker",
+            "body": "<!-- ruleset-drift-triage -->",
+            "closed_at": "2026-12-17T23:59:00Z",
+        },
+    ]
+    actions_reopen, _, _ = _run_audit_script(
+        tmp_path / "audit_reopen",
+        has_issues=True,
+        initial_issues=closed_issues,
+    )
+    assert [a["op"] for a in actions_reopen] == ["update", "comment", "warning", "fail"]
+    assert actions_reopen[0]["issue_number"] == 1545
+    assert actions_reopen[0]["state"] == "open"
+    assert "gh api repos/fderuiter/sortify/rulesets" in actions_reopen[0]["body"]
+    assert actions_reopen[1]["issue_number"] == 1545
+    assert "no branch rulesets returned by GitHub API" in actions_reopen[1]["body"]
+    assert "gh api repos/fderuiter/sortify/rulesets" in actions_reopen[1]["body"]
+    assert (
+        "Reopened prematurely closed ruleset drift triage issue #1545."
+        in actions_reopen[2]["m"]
+    )
+
+    # 5e. has_issues: true updates existing open drift issue in place even when closed drift issues exist
+    mixed_issues = [
+        *closed_issues,
+        {
+            "number": 1601,
+            "state": "open",
+            "title": "[Governance] Main branch ruleset drift detected",
+            "body": "<!-- ruleset-drift-triage -->\nopen drift issue",
+        },
+    ]
+    actions_update_open, _, _ = _run_audit_script(
+        tmp_path / "audit_update_open",
+        has_issues=True,
+        initial_issues=mixed_issues,
+    )
+    assert [a["op"] for a in actions_update_open] == ["update", "fail"]
+    assert actions_update_open[0]["issue_number"] == 1601
+    assert "state" not in actions_update_open[0]
 
 
 def test_audit_live_rulesets_error_classification_and_recovery_workflows(
@@ -3698,14 +3781,45 @@ def test_audit_live_rulesets_error_classification_and_recovery_workflows(
     assert all("[ruleset_drift]" in e for e in errs_drift)
     assert any("enforcement" in e for e in errs_drift)
 
-    # 6. Workflow contract: sync-main-ruleset emits structured recovery guidance to GITHUB_STEP_SUMMARY on failure
+    # 6. Workflow contract: sync-main-ruleset runs pre-flight credential/live-state check before apply and emits recovery guidance on failure
     workflow = yaml.safe_load(
         Path(".github/workflows/maintenance.yml").read_text(encoding="utf-8")
     )
     sync_steps = workflow["jobs"]["sync-main-ruleset"]["steps"]
-    recovery_summary_step = next(
-        s for s in sync_steps if s.get("name") == "Publish Sync Recovery Guidance"
+    step_names = [s.get("name") for s in sync_steps]
+    preflight_idx = step_names.index("Pre-Flight Credential and Live-State Check")
+    apply_idx = step_names.index("Apply and Verify Main Branch Ruleset")
+    recovery_idx = step_names.index("Publish Sync Recovery Guidance")
+    assert preflight_idx < apply_idx < recovery_idx
+
+    preflight_step = sync_steps[preflight_idx]
+    preflight_env = preflight_step.get("env") or {}
+    assert (
+        preflight_env.get("RULESET_SYNC_APP_ID") == "${{ secrets.RULESET_SYNC_APP_ID }}"
     )
+    assert (
+        preflight_env.get("RULESET_SYNC_APP_PRIVATE_KEY")
+        == "${{ secrets.RULESET_SYNC_APP_PRIVATE_KEY }}"
+    )
+    assert preflight_env.get("GITHUB_TOKEN") == "${{ secrets.GITHUB_TOKEN }}"
+    assert preflight_env.get("GITHUB_REPOSITORY") == "${{ github.repository }}"
+    preflight_run = preflight_step.get("run", "")
+    assert (
+        "uv run --no-sync python scripts/validate_ruleset.py --preflight || true"
+        in preflight_run
+    )
+    assert "::error" in preflight_run
+    assert "GITHUB_STEP_SUMMARY" in preflight_run
+    assert "RULESET_SYNC_APP_ID" in preflight_run
+    assert "RULESET_SYNC_APP_PRIVATE_KEY" in preflight_run
+
+    apply_step = sync_steps[apply_idx]
+    assert (
+        "uv run --no-sync python scripts/validate_ruleset.py --apply --require-app-token"
+        in apply_step.get("run", "")
+    )
+
+    recovery_summary_step = sync_steps[recovery_idx]
     assert recovery_summary_step.get("if") == "failure()"
     recovery_run = recovery_summary_step.get("run", "")
     assert "GITHUB_STEP_SUMMARY" in recovery_run
@@ -3713,6 +3827,82 @@ def test_audit_live_rulesets_error_classification_and_recovery_workflows(
     assert "RULESET_SYNC_APP_ID" in recovery_run
     assert "RULESET_SYNC_APP_PRIVATE_KEY" in recovery_run
     assert "missing_app_secrets" in recovery_run
+
+    # 6b. Execute sync-main-ruleset pre-flight bash script with missing vs populated secrets
+    bash = shutil.which("bash")
+    if bash is not None:
+        stub_bin = tmp_path / "stub_bin"
+        stub_bin.mkdir(parents=True, exist_ok=True)
+        uv_stub = stub_bin / "uv"
+        uv_stub.write_text(
+            "#!/usr/bin/env bash\n"
+            "echo '## Repository Governance Preflight (`fderuiter/sortify`)'\n"
+            "echo '- **Live main ruleset status**: missing or drifted'\n"
+            "exit 1\n",
+            encoding="utf-8",
+        )
+        uv_stub.chmod(0o755)
+
+        missing_summary = tmp_path / "preflight_missing_summary.md"
+        missing_output = tmp_path / "preflight_missing_output.txt"
+        missing_proc = subprocess.run(
+            [bash, "-e", "-c", preflight_run],
+            cwd=tmp_path,
+            env={
+                **os.environ,
+                "PATH": f"{stub_bin}{os.pathsep}{os.environ.get('PATH', '')}",
+                "RULESET_SYNC_APP_ID": "",
+                "RULESET_SYNC_APP_PRIVATE_KEY": "",
+                "GITHUB_TOKEN": "tok",
+                "GITHUB_REPOSITORY": "fderuiter/sortify",
+                "GITHUB_STEP_SUMMARY": str(missing_summary),
+                "GITHUB_OUTPUT": str(missing_output),
+                "RUNNER_TEMP": str(tmp_path),
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert missing_proc.returncode == 1
+        assert "::error" in missing_proc.stdout
+        assert "RULESET_SYNC_APP_ID" in missing_proc.stdout
+        assert "RULESET_SYNC_APP_PRIVATE_KEY" in missing_proc.stdout
+        assert "failure_reason=missing_app_secrets" in missing_output.read_text(
+            encoding="utf-8"
+        )
+        missing_summary_text = missing_summary.read_text(encoding="utf-8")
+        assert "RULESET_SYNC_APP_ID" in missing_summary_text
+        assert "RULESET_SYNC_APP_PRIVATE_KEY" in missing_summary_text
+        assert (
+            'validate_ruleset.py --apply --token "$RULESET_ADMIN_TOKEN"'
+            in missing_summary_text
+        )
+        assert "gh api repos/fderuiter/sortify/rulesets" in missing_summary_text
+        assert "Repository Governance Preflight" in missing_summary_text
+
+        ok_summary = tmp_path / "preflight_ok_summary.md"
+        ok_output = tmp_path / "preflight_ok_output.txt"
+        ok_proc = subprocess.run(
+            [bash, "-e", "-c", preflight_run],
+            cwd=tmp_path,
+            env={
+                **os.environ,
+                "PATH": f"{stub_bin}{os.pathsep}{os.environ.get('PATH', '')}",
+                "RULESET_SYNC_APP_ID": "123456",
+                "RULESET_SYNC_APP_PRIVATE_KEY": "stub-key",
+                "GITHUB_TOKEN": "tok",
+                "GITHUB_REPOSITORY": "fderuiter/sortify",
+                "GITHUB_STEP_SUMMARY": str(ok_summary),
+                "GITHUB_OUTPUT": str(ok_output),
+                "RUNNER_TEMP": str(tmp_path),
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert ok_proc.returncode == 0, ok_proc.stderr
+        assert "Repository Governance Preflight" in ok_proc.stdout
+        assert "failure_reason=ok" in ok_output.read_text(encoding="utf-8")
 
     # 7. Workflow contract + Node execution: audit-live-ruleset auto-closes drift issue #1545 on success
     audit_steps = workflow["jobs"]["audit-live-ruleset"]["steps"]

@@ -413,8 +413,10 @@ def build_sync_recovery_steps(repo: str = DEFAULT_REPOSITORY) -> list[str]:
             "Enforcement Status to **Active**, and save."
         ),
         (
-            "Verify live enforcement with `uv run python scripts/validate_ruleset.py --live` "
-            "(or `--preflight`)."
+            f"Verify live enforcement with `gh api repos/{repo}/rulesets` and "
+            "`uv run python scripts/validate_ruleset.py --live` (or `--preflight`). "
+            "Do not close the drift triage issue until both pass; `audit-live-ruleset` "
+            "reopens a closed drift triage issue if live enforcement is still failing."
         ),
     ]
 

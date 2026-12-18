@@ -44,7 +44,7 @@ Activating live protection on `main` requires a one-time repository-admin action
 1. Create or install a GitHub App on `fderuiter/sortify` with **Repository permissions > Administration: Read and write** (no broader write scopes required).
 2. Add the App ID and PEM private key as repository secrets named `RULESET_SYNC_APP_ID` and `RULESET_SYNC_APP_PRIVATE_KEY`.
 3. Run an initial **Nightly Maintenance** (`.github/workflows/maintenance.yml`) `workflow_dispatch` on `refs/heads/main` with `task=ruleset-sync` (or `apply_ruleset=true`) to create `Protect Main Branch` and verify live enforcement. Alternatively, import `.github/rulesets/main.json` manually in the GitHub UI (see below).
-4. Confirm `uv run python scripts/validate_ruleset.py --preflight` (or `--live`) exits with code `0`.
+4. Confirm `gh api repos/fderuiter/sortify/rulesets` returns the active `Protect Main Branch` ruleset and `uv run python scripts/validate_ruleset.py --preflight` (or `--live`) exits with code `0`.
 
 ### Maintainer CLI Runbook: Preview and Apply Live Ruleset
 
@@ -57,11 +57,12 @@ uv run python scripts/validate_ruleset.py --apply --dry-run
 # 2. Apply .github/rulesets/main.json live and immediately re-verify via the Rulesets API
 uv run python scripts/validate_ruleset.py --apply --token "$RULESET_ADMIN_TOKEN"
 
-# 3. Confirm active live enforcement (exits 0 when live rulesets match .github/rulesets/main.json)
+# 3. Confirm active live enforcement (non-empty Protect Main Branch ruleset and exit code 0)
+gh api repos/fderuiter/sortify/rulesets
 uv run python scripts/validate_ruleset.py --live
 ```
 
-Alternatively, configure the `RULESET_SYNC_APP_ID` and `RULESET_SYNC_APP_PRIVATE_KEY` repository secrets and dispatch **Nightly Maintenance** (`.github/workflows/maintenance.yml`) on `main` with `task=ruleset-sync` (or `apply_ruleset=true`) to run `sync-main-ruleset`. Once live enforcement is active, the next `audit-live-ruleset` run verifies compliance and automatically closes the drift triage issue (`#1545`).
+Alternatively, configure the `RULESET_SYNC_APP_ID` and `RULESET_SYNC_APP_PRIVATE_KEY` repository secrets and dispatch **Nightly Maintenance** (`.github/workflows/maintenance.yml`) on `main` with `task=ruleset-sync` (or `apply_ruleset=true`) to run `sync-main-ruleset`. Do not close the drift triage issue (`#1545`) before live verification passes—if a drift triage issue is closed while live rulesets remain empty or drifted, `audit-live-ruleset` automatically reopens it with a warning comment on the next run. Once live enforcement is active, the next `audit-live-ruleset` run verifies compliance and automatically closes the drift triage issue.
 
 ### Issues-Disabled Triage Fallback Behavior
 
