@@ -4372,16 +4372,7 @@ class AutoSorterTUI(
         """Open the Quarantine Vault Modal Screen."""
         db = self.app_session.db if self.app_session else None
         base_dir = self.base_dir
-        active_settings = (
-            self.get_active_settings()
-            if hasattr(self, "get_active_settings")
-            else getattr(self, "settings", None)
-        )
-        policies = (
-            list(getattr(active_settings, "POLICIES", []) or [])
-            if active_settings is not None
-            else []
-        )
+        runtime_settings = getattr(self, "settings", None)
 
         def _on_vault_closed(changed: bool | None) -> None:
             if changed and getattr(self, "base_dir", None):
@@ -4393,8 +4384,8 @@ class AutoSorterTUI(
             QuarantineVaultModal(
                 db=db,
                 base_dir=base_dir,
-                policies=policies,
-                runtime_settings=active_settings,
+                policies=None,
+                runtime_settings=runtime_settings,
             ),
             _on_vault_closed,
         )

@@ -5,14 +5,27 @@ import os
 from unittest import mock
 
 import pytest
-from textual.widgets import Button, Checkbox, DataTable, Input, Label, Select, Static
+from textual.widgets import (
+    Button,
+    Checkbox,
+    DataTable,
+    Input,
+    Label,
+    RadioButton,
+    RadioSet,
+    Select,
+    Static,
+)
 
 from app.config import AppSettings
 from app.core.db import Database
 from app.core.db_conn import clear_connection_cache
 from app.core.db_worker import DBWorker
 from app.core.quarantine_interceptor import QuarantineInterceptorService
-from app.ui.modals.quarantine import QuarantineDismissConfirmModal
+from app.ui.modals.quarantine import (
+    QuarantineDismissConfirmModal,
+    QuarantineReleaseConfirmModal,
+)
 from app.ui.tui import AutoSorterTUI, QuarantineVaultModal
 
 pytestmark = pytest.mark.xdist_group(name="tui_recovery_quarantine")
@@ -178,10 +191,10 @@ def test_quarantine_vault_modal_release_action(staged_quarantine_item, tmp_path)
     asyncio.run(_test())
 
 
-def test_quarantine_vault_release_button_opens_directory_picker(
+def test_quarantine_vault_release_button_opens_release_confirm_and_custom_picker(
     staged_quarantine_item, tmp_path
 ):
-    """Pressing Release opens the folder picker and releases into the chosen folder."""
+    """Pressing Release opens QuarantineReleaseConfirmModal; custom folder mode opens DirectorySelectModal and releases after confirm."""
     from app.ui.tui import DirectorySelectModal
 
     staged, db, base_dir = staged_quarantine_item
@@ -204,9 +217,20 @@ def test_quarantine_vault_release_button_opens_directory_picker(
             modal.selected_job_id = job_id
             modal.query_one("#btn-quarantine-release", Button).press()
             await pilot.pause()
+            assert isinstance(app.screen, QuarantineReleaseConfirmModal)
+            confirm_modal = app.screen
+
+            confirm_modal.query_one("#radio-release-custom", RadioButton).toggle()
+            await pilot.pause()
+            confirm_modal.query_one("#btn-release-choose-dir", Button).press()
+            await pilot.pause()
             assert isinstance(app.screen, DirectorySelectModal)
 
             app.screen.dismiss(str(dest_dir))
+            await pilot.pause()
+            assert app.screen is confirm_modal
+
+            confirm_modal.query_one("#btn-release-confirm", Button).press()
             await pilot.pause()
             await app.workers.wait_for_complete()
             await pilot.pause()
@@ -506,9 +530,11 @@ def test_quarantine_vault_batch_actions_target_only_visible_selected_records(
             ) as mock_release:
                 modal.action_release_selected()
                 await pilot.pause()
-                app.screen.dismiss(str(dest_dir))
+                assert isinstance(app.screen, QuarantineReleaseConfirmModal)
+                assert [r.get("job_id") for r in app.screen.target_records] == [job1]
+                app.screen.query_one("#btn-release-confirm", Button).press()
                 await pilot.pause()
-                mock_release.assert_called_once_with([job1], str(dest_dir))
+                mock_release.assert_called_once_with([job1], None, allow_external=False)
 
     asyncio.run(_test())
 
@@ -607,9 +633,15 @@ def test_quarantine_vault_keyboard_navigation_updates_selection_and_actions(
             ) as mock_release:
                 modal.action_release_selected()
                 await pilot.pause()
-                app.screen.dismiss(str(dest_dir))
+                assert isinstance(app.screen, QuarantineReleaseConfirmModal)
+                assert [r.get("job_id") for r in app.screen.target_records] == [
+                    second_job
+                ]
+                app.screen.query_one("#btn-release-confirm", Button).press()
                 await pilot.pause()
-                mock_release.assert_called_once_with([second_job], str(dest_dir))
+                mock_release.assert_called_once_with(
+                    [second_job], None, allow_external=False
+                )
 
     asyncio.run(_test())
 
@@ -1086,6 +1118,14 @@ def test_quarantine_vault_release_real_directory_modal_with_base_dir(
             modal.query_one("#btn-quarantine-release", Button).press()
             await pilot.pause(0.1)
 
+            confirm_modal = app.screen
+            assert isinstance(confirm_modal, QuarantineReleaseConfirmModal)
+            confirm_modal.query_one("#radio-release-custom", RadioButton).toggle()
+            await pilot.pause(0.05)
+            confirm_modal.query_one("#btn-release-choose-dir", Button).press()
+            await pilot.pause(0.1)
+            await pilot.pause(0.1)
+
             picker = app.screen
             assert isinstance(picker, DirectorySelectModal)
             assert picker.multi_select is False
@@ -1096,6 +1136,10 @@ def test_quarantine_vault_release_real_directory_modal_with_base_dir(
             picker.query_one("#input-dir", Input).value = str(dest_dir)
             picker.query_one("#btn-confirm", Button).press()
             await pilot.pause(0.1)
+
+            assert app.screen is confirm_modal
+            confirm_modal.query_one("#btn-release-confirm", Button).press()
+            await pilot.pause(0.1)
             await app.workers.wait_for_complete()
             await pilot.pause(0.1)
 
@@ -1104,5 +1148,429 @@ def test_quarantine_vault_release_real_directory_modal_with_base_dir(
             assert rec["status"] == "RELEASED"
             assert (dest_dir / "confidential_record.pdf").exists()
             assert not os.path.exists(os.path.join(base_dir, "confidential_record.pdf"))
+
+    asyncio.run(_test())
+
+
+def test_quarantine_vault_reinspect_uses_per_workspace_scoped_policies(
+    temp_db, tmp_path
+):
+    """Re-inspecting a Workspace B hold from a vault opened in Workspace A evaluates Workspace B's FOLDER_RULE_SCOPES."""
+    ws_a = tmp_path / "workspace_a"
+    ws_b = tmp_path / "workspace_b"
+    ws_a.mkdir()
+    ws_b.mkdir()
+
+    src_b = tmp_path / "client_b_doc.txt"
+    src_b.write_text("Contains workspace_b_only_marker", encoding="utf-8")
+
+    svc = QuarantineInterceptorService(db=temp_db, policies=[])
+    staged_b = svc.stage_incoming_file(
+        source_path=str(src_b),
+        base_dir=str(ws_b),
+        original_relative_path="nested/client_b_doc.txt",
+        policy_action="QUARANTINE_STAGING",
+    )
+    job_b = str(staged_b["job_id"])
+
+    settings = AppSettings()
+    settings._settings_model.AI_CONSENT_GRANTED = True
+    settings._settings_model.POLICIES = []
+    settings._settings_model.FOLDER_RULE_SCOPES = {
+        str(ws_a): {
+            "POLICIES": [
+                {
+                    "type": "keyword",
+                    "expression": "workspace_a_only_marker",
+                    "action": "quarantine",
+                    "target_path": "_Compliance_Quarantine",
+                    "priority": 100,
+                }
+            ]
+        },
+        str(ws_b): {
+            "POLICIES": [
+                {
+                    "type": "keyword",
+                    "expression": "workspace_b_only_marker",
+                    "action": "quarantine",
+                    "target_path": "_Compliance_Quarantine",
+                    "priority": 100,
+                }
+            ]
+        },
+    }
+
+    async def _test() -> None:
+        app = AutoSorterTUI(settings=settings, base_dir=str(ws_a), skip_wizard=True)
+        app.app_session = mock.MagicMock(db=temp_db)
+
+        async with app.run_test(size=(120, 35)) as pilot:
+            await pilot.pause()
+            app.action_open_quarantine_vault()
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            vault = app.screen
+            assert isinstance(vault, QuarantineVaultModal)
+            assert vault.policies is None
+            assert vault.runtime_settings is settings
+
+            # Switch to All Workspaces to inspect Workspace B's hold
+            vault.query_one("#quarantine-scope-filter", Select).value = "ALL"
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            vault.selected_job_id = job_b
+            vault.action_reinspect_selected()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            rec_b = temp_db.get_quarantine_record(job_b)
+            assert rec_b is not None
+            assert rec_b["status"] == "QUARANTINED"
+            assert rec_b["policy_action"] == "quarantine"
+
+    asyncio.run(_test())
+
+
+def test_quarantine_vault_explicit_policies_override_scoped_policies(temp_db, tmp_path):
+    """Passing explicit policies=[...] to QuarantineVaultModal overrides FOLDER_RULE_SCOPES during re-inspection."""
+    ws_b = tmp_path / "workspace_b"
+    ws_b.mkdir()
+    src_b = tmp_path / "explicit_override.txt"
+    src_b.write_text("Contains scoped_hold_marker", encoding="utf-8")
+
+    svc = QuarantineInterceptorService(db=temp_db, policies=[])
+    staged_b = svc.stage_incoming_file(
+        source_path=str(src_b),
+        base_dir=str(ws_b),
+        original_relative_path="docs/explicit_override.txt",
+        policy_action="QUARANTINE_STAGING",
+    )
+    job_b = str(staged_b["job_id"])
+
+    settings = AppSettings()
+    settings._settings_model.AI_CONSENT_GRANTED = True
+    settings._settings_model.FOLDER_RULE_SCOPES = {
+        str(ws_b): {
+            "POLICIES": [
+                {
+                    "type": "keyword",
+                    "expression": "scoped_hold_marker",
+                    "action": "quarantine",
+                    "target_path": "_Compliance_Quarantine",
+                    "priority": 100,
+                }
+            ]
+        }
+    }
+
+    async def _test() -> None:
+        # Explicit empty policy list overrides Workspace B's quarantine scope -> releases file
+        modal = QuarantineVaultModal(
+            db=temp_db,
+            base_dir="",
+            policies=[],
+            runtime_settings=settings,
+        )
+        assert modal.policies == []
+        app = AutoSorterTUI(settings=settings)
+
+        async with app.run_test(size=(120, 35)) as pilot:
+            await app.push_screen(modal)
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            modal.selected_job_id = job_b
+            modal.action_reinspect_selected()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            rec_b = temp_db.get_quarantine_record(job_b)
+            assert rec_b is not None
+            assert rec_b["status"] == "RELEASED"
+            assert (ws_b / "docs" / "explicit_override.txt").exists()
+
+    asyncio.run(_test())
+
+
+def test_quarantine_release_default_restores_original_workspace_and_subpath(
+    temp_db, tmp_path
+):
+    """Default release mode restores nested/sub/client_contract.txt into workspace_b with allow_external=False."""
+    ws_a = tmp_path / "workspace_a"
+    ws_b = tmp_path / "workspace_b"
+    ws_a.mkdir()
+    ws_b.mkdir()
+    src_b = tmp_path / "client_contract.txt"
+    src_b.write_text("client contract contents", encoding="utf-8")
+
+    svc = QuarantineInterceptorService(db=temp_db)
+    staged_b = svc.stage_incoming_file(
+        source_path=str(src_b),
+        base_dir=str(ws_b),
+        original_relative_path="nested/sub/client_contract.txt",
+        policy_action="QUARANTINE_STAGING",
+    )
+    job_b = str(staged_b["job_id"])
+
+    async def _test() -> None:
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        app = AutoSorterTUI(settings=settings, base_dir=str(ws_a), skip_wizard=True)
+        modal = QuarantineVaultModal(db=temp_db, base_dir=str(ws_a))
+
+        orig_release = QuarantineInterceptorService.release_quarantine_batch
+        captured_calls: list[dict[str, object]] = []
+
+        def _spy_release(
+            self_svc,
+            job_ids,
+            dest_dir=None,
+            conflict_policy=None,
+            allow_external=False,
+            **kwargs,
+        ):
+            captured_calls.append(
+                {
+                    "job_ids": list(job_ids),
+                    "dest_dir": dest_dir,
+                    "allow_external": allow_external,
+                }
+            )
+            return orig_release(
+                self_svc,
+                job_ids,
+                dest_dir=dest_dir,
+                conflict_policy=conflict_policy,
+                allow_external=allow_external,
+                **kwargs,
+            )
+
+        with mock.patch.object(
+            QuarantineInterceptorService, "release_quarantine_batch", _spy_release
+        ):
+            async with app.run_test(size=(120, 35)) as pilot:
+                await app.push_screen(modal)
+                await pilot.pause()
+                await app.workers.wait_for_complete()
+                await pilot.pause()
+
+                modal.query_one("#quarantine-scope-filter", Select).value = "ALL"
+                await pilot.pause()
+                await app.workers.wait_for_complete()
+                await pilot.pause()
+
+                modal.selected_job_id = job_b
+                modal.query_one("#btn-quarantine-release", Button).press()
+                await pilot.pause()
+
+                confirm_modal = app.screen
+                assert isinstance(confirm_modal, QuarantineReleaseConfirmModal)
+                rset = confirm_modal.query_one("#release-mode-radioset", RadioSet)
+                assert rset.pressed_index == 0
+
+                confirm_modal.query_one("#btn-release-confirm", Button).press()
+                await pilot.pause()
+                await app.workers.wait_for_complete()
+                await pilot.pause()
+
+                assert captured_calls == [
+                    {
+                        "job_ids": [job_b],
+                        "dest_dir": None,
+                        "allow_external": False,
+                    }
+                ]
+                expected_dest = ws_b / "nested" / "sub" / "client_contract.txt"
+                assert expected_dest.exists()
+                assert not (ws_a / "client_contract.txt").exists()
+                rec = temp_db.get_quarantine_record(job_b)
+                assert rec is not None
+                assert rec["status"] == "RELEASED"
+
+    asyncio.run(_test())
+
+
+def test_quarantine_release_custom_folder_seeding_warning_and_explicit_confirm(
+    temp_db, tmp_path
+):
+    """Custom folder mode seeds DirectorySelectModal properly, warns on cross-workspace/flattening, and requires explicit confirm."""
+    from app.ui.modals.edit import DirectorySelectModal
+
+    ws_a = tmp_path / "workspace_a"
+    ws_b = tmp_path / "workspace_b"
+    custom_export = tmp_path / "export_[red]folder[1]"
+    ws_a.mkdir()
+    ws_b.mkdir()
+    custom_export.mkdir()
+
+    src_a = tmp_path / "doc_a.txt"
+    src_b = tmp_path / "doc_b.txt"
+    src_a.write_text("a", encoding="utf-8")
+    src_b.write_text("b", encoding="utf-8")
+
+    svc = QuarantineInterceptorService(db=temp_db)
+    staged_a = svc.stage_incoming_file(
+        source_path=str(src_a),
+        base_dir=str(ws_a),
+        original_relative_path="nested/sub/doc_a.txt",
+        policy_action="QUARANTINE_STAGING",
+    )
+    staged_b = svc.stage_incoming_file(
+        source_path=str(src_b),
+        base_dir=str(ws_b),
+        original_relative_path="nested/sub/doc_b.txt",
+        policy_action="QUARANTINE_STAGING",
+    )
+    job_a = str(staged_a["job_id"])
+    job_b = str(staged_b["job_id"])
+
+    async def _test() -> None:
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        app = AutoSorterTUI(settings=settings, base_dir=str(ws_a), skip_wizard=True)
+        modal = QuarantineVaultModal(db=temp_db, base_dir=str(ws_a))
+
+        async with app.run_test(size=(120, 35)) as pilot:
+            await app.push_screen(modal)
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            modal.query_one("#quarantine-scope-filter", Select).value = "ALL"
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            # 1. Single-workspace selection (ws_b) while active base_dir is ws_a -> seeds DirectorySelectModal with ws_b
+            modal.selected_job_ids = {job_b}
+            modal.action_release_selected()
+            await pilot.pause()
+            confirm_b = app.screen
+            assert isinstance(confirm_b, QuarantineReleaseConfirmModal)
+            confirm_b.query_one("#radio-release-custom", RadioButton).toggle()
+            await pilot.pause()
+            confirm_b.query_one("#btn-release-choose-dir", Button).press()
+            await pilot.pause()
+            picker_b = app.screen
+            assert isinstance(picker_b, DirectorySelectModal)
+            assert os.path.normcase(
+                os.path.abspath(picker_b.current_dir)
+            ) == os.path.normcase(os.path.abspath(str(ws_b)))
+            picker_b.dismiss(None)
+            await pilot.pause()
+            confirm_b.dismiss(None)
+            await pilot.pause()
+
+            # 2. Mixed-workspace selection (ws_a + ws_b) -> seeds DirectorySelectModal with self.base_dir (ws_a)
+            modal.selected_job_ids = {job_a, job_b}
+            modal.action_release_selected()
+            await pilot.pause()
+            confirm_mixed = app.screen
+            assert isinstance(confirm_mixed, QuarantineReleaseConfirmModal)
+            confirm_mixed.query_one("#radio-release-custom", RadioButton).toggle()
+            await pilot.pause()
+            confirm_mixed.query_one("#btn-release-choose-dir", Button).press()
+            await pilot.pause()
+            picker_mixed = app.screen
+            assert isinstance(picker_mixed, DirectorySelectModal)
+            assert os.path.normcase(
+                os.path.abspath(picker_mixed.current_dir)
+            ) == os.path.normcase(os.path.abspath(str(ws_a)))
+
+            # Pick external custom export folder -> must warn and NOT release yet
+            picker_mixed.dismiss(str(custom_export))
+            await pilot.pause()
+            assert app.screen is confirm_mixed
+            warning_text = str(
+                confirm_mixed.query_one("#release-warning-banner", Static).render()
+            )
+            assert "across workspace boundaries" in warning_text
+            assert "flattens relative subpaths" in warning_text
+            assert "export_[red]folder[1]" in warning_text
+            assert not (custom_export / "doc_a.txt").exists()
+            assert not (custom_export / "doc_b.txt").exists()
+
+            # Explicit confirmation releases both files to custom_export with allow_external=True
+            confirm_mixed.query_one("#btn-release-confirm", Button).press()
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert (custom_export / "doc_a.txt").exists()
+            assert (custom_export / "doc_b.txt").exists()
+            assert temp_db.get_quarantine_record(job_a)["status"] == "RELEASED"
+            assert temp_db.get_quarantine_record(job_b)["status"] == "RELEASED"
+
+    asyncio.run(_test())
+
+
+def test_quarantine_vault_workspace_column_and_workspace_search(temp_db, tmp_path):
+    """QuarantineVaultModal displays a Workspace column and filters records by workspace path or folder name."""
+    ws_alpha = tmp_path / "workspace_alpha"
+    ws_beta = tmp_path / "workspace_beta"
+    ws_alpha.mkdir()
+    ws_beta.mkdir()
+
+    f_alpha = tmp_path / "shared_name_1.pdf"
+    f_beta = tmp_path / "shared_name_2.pdf"
+    f_alpha.write_text("alpha", encoding="utf-8")
+    f_beta.write_text("beta", encoding="utf-8")
+
+    svc = QuarantineInterceptorService(db=temp_db)
+    s_alpha = svc.stage_incoming_file(
+        source_path=str(f_alpha),
+        base_dir=str(ws_alpha),
+        original_relative_path="docs/shared_name_1.pdf",
+        policy_action="QUARANTINE_STAGING",
+    )
+    s_beta = svc.stage_incoming_file(
+        source_path=str(f_beta),
+        base_dir=str(ws_beta),
+        original_relative_path="docs/shared_name_2.pdf",
+        policy_action="QUARANTINE_STAGING",
+    )
+    job_alpha = str(s_alpha["job_id"])
+    job_beta = str(s_beta["job_id"])
+
+    async def _test() -> None:
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        app = AutoSorterTUI(settings=settings)
+        modal = QuarantineVaultModal(db=temp_db, base_dir="")
+
+        async with app.run_test(size=(120, 35)) as pilot:
+            await app.push_screen(modal)
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            table = modal.query_one("#quarantine-table", DataTable)
+            col_labels = [col.label.plain for col in table.ordered_columns]
+            assert "Workspace" in col_labels
+            ws_col_idx = col_labels.index("Workspace")
+
+            row_alpha = table.get_row(job_alpha)
+            row_beta = table.get_row(job_beta)
+            assert str(row_alpha[ws_col_idx]) == "workspace_alpha"
+            assert str(row_beta[ws_col_idx]) == "workspace_beta"
+
+            # Search by workspace folder name
+            search_inp = modal.query_one("#quarantine-search-input", Input)
+            search_inp.value = "workspace_beta"
+            await pilot.pause(0.1)
+            assert table.row_count == 1
+            assert [r["job_id"] for r in modal.filtered_records] == [job_beta]
+
+            # Search by full base_dir path
+            search_inp.value = str(ws_alpha)
+            await pilot.pause(0.1)
+            assert table.row_count == 1
+            assert [r["job_id"] for r in modal.filtered_records] == [job_alpha]
 
     asyncio.run(_test())

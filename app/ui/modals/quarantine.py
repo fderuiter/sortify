@@ -28,6 +28,8 @@ from app.core.domain_contracts import (
     TERMINAL_QUARANTINE_STATES,
     UI_VISIBLE_QUARANTINE_STATES,
 )
+from app.core.mover import is_subpath_or_equal
+from app.core.path_utils import safe_relpath
 from app.ui.heading import Heading
 from app.ui.layout import ModalActionBar, ModalBox, ResponsiveModalScreen
 from app.ui.markup_utils import (
@@ -74,6 +76,460 @@ def format_quarantine_job_label(raw_job_id: Any) -> str:
         if text.startswith(prefix):
             return f"Hold {text.removeprefix(prefix)}"
     return text
+
+
+def format_quarantine_workspace_label(raw_base_dir: Any) -> str:
+    """Format a quarantine record base directory into a compact workspace label for table display."""
+    text = str(raw_base_dir or "").strip()
+    if not text:
+        return "-"
+    stripped = text.rstrip("/\\")
+    if not stripped:
+        return text
+    name = os.path.basename(stripped)
+    return name or stripped
+
+
+class QuarantineReleaseConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
+    """Confirmation dialog for releasing quarantined items to original workspaces or a custom folder."""
+
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel release", show=True),
+        Binding("question_mark", "open_help_overlay(True)", "Help", show=False),
+        Binding("f1", "open_help_overlay(False)", "Help", show=False),
+    ]
+
+    MODAL_CSS = """
+    .release-confirm-box {
+        border: thick $success;
+        width: 74;
+        max-width: 94%;
+        height: auto;
+        max-height: 92%;
+        padding: 1 2;
+        layout: vertical;
+        overflow-y: hidden;
+    }
+    .release-confirm-title {
+        text-style: bold;
+        color: $success;
+        margin-bottom: 1;
+    }
+    .release-target-info {
+        margin-bottom: 1;
+        color: $text;
+    }
+    .release-mode-label {
+        text-style: bold;
+        color: $text-muted;
+        margin-bottom: 0;
+    }
+    #release-mode-radioset {
+        width: 100%;
+        height: auto;
+        margin-bottom: 1;
+        border: solid $primary;
+        padding: 0 1;
+    }
+    #release-custom-controls {
+        display: none;
+        width: 100%;
+        height: auto;
+        margin-bottom: 1;
+        layout: vertical;
+    }
+    #release-custom-controls.visible {
+        display: block;
+    }
+    .release-custom-dir-row {
+        width: 100%;
+        height: auto;
+        margin-bottom: 1;
+        layout: horizontal;
+        align: left middle;
+    }
+    #release-custom-dir-label {
+        width: 1fr;
+        color: $text;
+        margin-right: 1;
+    }
+    #btn-release-choose-dir {
+        width: auto;
+        min-width: 16;
+    }
+    .release-warning-banner {
+        display: none;
+        width: 100%;
+        height: auto;
+        border: solid $warning;
+        padding: 0 1;
+        margin-bottom: 1;
+        color: $warning;
+    }
+    .release-warning-banner.visible {
+        display: block;
+    }
+    .release-warning-banner.info {
+        border: solid $primary;
+        color: $text-muted;
+    }
+    QuarantineReleaseConfirmModal {
+        background: rgba(0, 0, 0, 0.75);
+        &.compact .release-confirm-box, &.narrow .release-confirm-box {
+            width: 96%;
+            max-height: 96%;
+            padding: 0 1;
+        }
+        &.compact .release-confirm-title,
+        &.compact .release-target-info,
+        &.compact #release-mode-radioset,
+        &.compact #release-custom-controls,
+        &.compact .release-custom-dir-row,
+        &.compact .release-warning-banner {
+            margin-bottom: 0;
+        }
+        &.narrow .release-custom-dir-row {
+            layout: vertical;
+            align: left top;
+        }
+        &.narrow #release-custom-dir-label {
+            width: 100%;
+            margin-right: 0;
+        }
+        &.compact #btn-release-choose-dir {
+            height: 1;
+            min-height: 1;
+            border: none;
+        }
+    }
+    """
+
+    _MAX_PREVIEW_ITEMS: ClassVar[int] = 5
+
+    def __init__(
+        self,
+        target_records: list[dict[str, Any]] | None = None,
+        *,
+        fallback_base_dir: str = "",
+    ) -> None:
+        super().__init__()
+        self.target_records: list[dict[str, Any]] = list(target_records or [])
+        self.fallback_base_dir: str = fallback_base_dir
+        self.custom_dir: str | None = None
+
+    def _compute_seed_dir(self) -> str:
+        """Return shared workspace base_dir if all selected records share one, else fallback_base_dir."""
+        record_bases = [
+            str(rec.get("base_dir") or "").strip() for rec in self.target_records
+        ]
+        non_empty = [b for b in record_bases if b]
+        if non_empty and len(non_empty) == len(self.target_records):
+            normalized = {os.path.normcase(os.path.abspath(b)) for b in non_empty}
+            if len(normalized) == 1:
+                return non_empty[0]
+        return self.fallback_base_dir or "."
+
+    @classmethod
+    def _format_target_preview(cls, target_records: list[dict[str, Any]]) -> str:
+        """Format single- or multi-item release target summary with workspace context."""
+        count = max(len(target_records), 1)
+        if len(target_records) == 1:
+            single = target_records[0]
+            orig_path = str(single.get("original_filepath") or "")
+            fname = os.path.basename(orig_path) if orig_path else ""
+            job_id = str(single.get("job_id") or "")
+            ws_label = format_quarantine_workspace_label(single.get("base_dir"))
+            base_part = f"{fname or job_id} ({job_id})" if job_id else (fname or "-")
+            if ws_label != "-":
+                return f"Target file: {base_part} [Workspace: {ws_label}]"
+            return f"Target file: {base_part}"
+
+        if not target_records:
+            noun = "item" if count == 1 else "items"
+            return f"Target selection: {count} quarantined {noun}"
+
+        unique_ws = list(
+            dict.fromkeys(
+                ws
+                for rec in target_records
+                if (ws := format_quarantine_workspace_label(rec.get("base_dir"))) != "-"
+            )
+        )
+        ws_suffix = f" across {len(unique_ws)} workspace(s)" if unique_ws else ""
+        lines = [f"Target selection: {count} quarantined items{ws_suffix}"]
+        for rec in target_records[: cls._MAX_PREVIEW_ITEMS]:
+            rec_orig = str(rec.get("original_filepath") or "")
+            rec_job_id = str(rec.get("job_id") or "")
+            rec_fname = os.path.basename(rec_orig) if rec_orig else rec_job_id
+            ws_label = format_quarantine_workspace_label(rec.get("base_dir"))
+            ws_tag = f" [{ws_label}]" if ws_label != "-" else ""
+            if rec_job_id and rec_fname != rec_job_id:
+                lines.append(f"- {rec_fname} ({rec_job_id}){ws_tag}")
+            else:
+                lines.append(f"- {rec_fname or rec_job_id or '-'}{ws_tag}")
+        overflow = len(target_records) - cls._MAX_PREVIEW_ITEMS
+        if overflow > 0:
+            lines.append(f"(+{overflow} more)")
+        return "\n".join(lines)
+
+    @staticmethod
+    def _record_has_nested_subpath(rec: dict[str, Any]) -> bool:
+        """Return True if the record's original path contains a nested relative subdirectory."""
+        orig = str(rec.get("original_filepath") or "").strip()
+        if not orig:
+            return False
+        base_dir = str(rec.get("base_dir") or "").strip()
+        effective_base = os.path.abspath(base_dir) if base_dir else ""
+        if os.path.isabs(orig):
+            if effective_base and is_subpath_or_equal(orig, effective_base):
+                rel_candidate = safe_relpath(orig, effective_base)
+            else:
+                return False
+        else:
+            rel_candidate = orig
+        norm_rel = rel_candidate.replace("\\", "/").lstrip("/")
+        return "/" in norm_rel
+
+    def _analyze_custom_target(self, target_dir: str) -> tuple[int, int]:
+        """Return (cross_workspace_count, flattened_subpath_count) for a chosen custom folder."""
+        norm_target = os.path.normcase(os.path.abspath(target_dir))
+        cross_workspace = 0
+        flattened = 0
+        for rec in self.target_records:
+            base_dir = str(rec.get("base_dir") or "").strip()
+            effective_base = os.path.abspath(base_dir) if base_dir else ""
+            differs_from_base = (
+                bool(effective_base) and os.path.normcase(effective_base) != norm_target
+            )
+            if differs_from_base:
+                cross_workspace += 1
+                if self._record_has_nested_subpath(rec):
+                    flattened += 1
+        return cross_workspace, flattened
+
+    def compose(self) -> ComposeResult:
+        """Compose release confirmation dialog widgets."""
+        count = max(len(self.target_records), 1)
+        noun = "item" if count == 1 else "items"
+
+        with ModalBox(classes="release-confirm-box modal-box"):
+            yield Heading(
+                f"Confirm Quarantine Release ({count} {noun})",
+                level=1,
+                classes="release-confirm-title",
+                id="release-modal-title",
+            )
+            with Vertical(classes="modal-body"):
+                target_text = self._format_target_preview(self.target_records)
+                yield Label(
+                    literal_content(target_text),
+                    classes="release-target-info",
+                    id="release-target-info",
+                )
+                yield Label(
+                    "Select release destination:",
+                    classes="release-mode-label",
+                )
+                with RadioSet(id="release-mode-radioset") as rset:
+                    rset.tooltip = "Choose whether to release each file to its original workspace or a custom folder"
+                    yield RadioButton(
+                        "Release to each item's original workspace (preserves subpaths)",
+                        value=True,
+                        id="radio-release-original",
+                    )
+                    yield RadioButton(
+                        "Release to a custom folder...",
+                        id="radio-release-custom",
+                    )
+
+                with Vertical(id="release-custom-controls"):
+                    with Horizontal(classes="release-custom-dir-row"):
+                        yield Label(
+                            literal_content("Custom folder: (not selected)"),
+                            id="release-custom-dir-label",
+                        )
+                        btn_choose = Button(
+                            "Choose Folder...",
+                            id="btn-release-choose-dir",
+                            variant="primary",
+                        )
+                        btn_choose.tooltip = "Browse for a custom destination directory"
+                        yield btn_choose
+                    yield Static(
+                        "",
+                        id="release-warning-banner",
+                        classes="release-warning-banner",
+                    )
+
+            btn_cancel = Button("Cancel (Esc)", id="btn-release-cancel")
+            btn_cancel.tooltip = "Abort release and return to quarantine vault"
+
+            btn_confirm = Button(
+                "Confirm Release",
+                id="btn-release-confirm",
+                variant="success",
+            )
+            btn_confirm.tooltip = (
+                "Release selected quarantine item(s) using the chosen destination mode"
+            )
+
+            yield ModalActionBar(
+                left=[btn_cancel],
+                right=[btn_confirm],
+                classes="release-button-row",
+            )
+
+    def on_mount(self) -> None:
+        """Focus the release mode radio set and announce the confirmation dialog."""
+        super().on_mount()
+        self.query_one("#release-mode-radioset", RadioSet).focus()
+        self._sync_custom_mode_ui()
+        count = max(len(self.target_records), 1)
+        self.announce(
+            f"Confirm release of {count} quarantine item(s). Choose original workspace or a custom folder."
+        )
+
+    def _selected_mode(self) -> str:
+        rset = self.query_one("#release-mode-radioset", RadioSet)
+        if rset.pressed_index == 1:
+            return "custom"
+        return "original"
+
+    def _sync_custom_mode_ui(self) -> None:
+        """Show or hide custom folder controls and update cross-workspace/flattening warnings."""
+        is_custom = self._selected_mode() == "custom"
+        controls = self.query_one("#release-custom-controls", Vertical)
+        controls.set_class(is_custom, "visible")
+        warning = self.query_one("#release-warning-banner", Static)
+        dir_label = self.query_one("#release-custom-dir-label", Label)
+
+        if not is_custom:
+            warning.set_class(False, "visible")
+            warning.set_class(False, "info")
+            return
+
+        if not self.custom_dir:
+            dir_label.update(literal_content("Custom folder: (not selected)"))
+            warning.update(
+                literal_content(
+                    "Choose a custom destination folder. Releasing to a folder other than an item's "
+                    "original workspace will move files across workspaces and flatten relative subpaths."
+                )
+            )
+            warning.set_class(True, "visible")
+            warning.set_class(False, "info")
+            return
+
+        dir_label.update(literal_content(f"Custom folder: {self.custom_dir}"))
+        cross_ws, flattened = self._analyze_custom_target(self.custom_dir)
+        if cross_ws > 0 or flattened > 0:
+            parts: list[str] = []
+            if cross_ws > 0:
+                parts.append(f"moves {cross_ws} item(s) across workspace boundaries")
+            if flattened > 0:
+                parts.append(f"flattens relative subpaths for {flattened} item(s)")
+            else:
+                parts.append("flattens relative subpaths into a single folder")
+            warning_msg = (
+                f"Warning: Releasing to '{self.custom_dir}' "
+                + " and ".join(parts)
+                + ". Confirm to proceed."
+            )
+            warning.update(literal_content(warning_msg))
+            warning.set_class(True, "visible")
+            warning.set_class(False, "info")
+        else:
+            warning.update(
+                literal_content(
+                    "Target folder matches the original workspace; relative subpaths will be preserved."
+                )
+            )
+            warning.set_class(True, "visible")
+            warning.set_class(True, "info")
+
+    @on(RadioSet.Changed, "#release-mode-radioset")
+    def _on_mode_changed(self, _event: RadioSet.Changed) -> None:
+        self._sync_custom_mode_ui()
+        if self._selected_mode() == "custom":
+            self.announce(
+                "Custom folder release selected. Choose a destination folder and review any cross-workspace warning before confirming."
+            )
+        else:
+            self.announce(
+                "Original workspace release selected. Each item will restore to its own workspace."
+            )
+
+    @on(Button.Pressed, "#btn-release-choose-dir")
+    def action_choose_custom_dir(self) -> None:
+        """Open DirectorySelectModal seeded with the shared workspace or fallback base_dir."""
+        seed_dir = self.custom_dir or self._compute_seed_dir()
+
+        def _on_dir_selected(target_dir: str | list[str] | None) -> None:
+            if not isinstance(target_dir, str) or not target_dir:
+                self.announce("Custom folder selection cancelled.")
+                return
+            if not os.path.exists(target_dir) or not os.path.isdir(target_dir):
+                from app.ui.notifications import notify
+
+                err_msg = f"Target directory does not exist: {target_dir}"
+                self.announce(err_msg, priority="assertive")
+                notify(err_msg, type="error")
+                return
+            self.custom_dir = target_dir
+            self._sync_custom_mode_ui()
+            cross_ws, flattened = self._analyze_custom_target(target_dir)
+            if cross_ws > 0 or flattened > 0:
+                self.announce(
+                    f"Selected custom folder {target_dir}. Warning: files will move across workspaces or flatten relative subpaths. Press Confirm Release to proceed.",
+                    priority="assertive",
+                )
+            else:
+                self.announce(
+                    f"Selected custom folder {target_dir}. Press Confirm Release to proceed."
+                )
+
+        self.app.push_screen(
+            DirectorySelectModal(current_dir=seed_dir, multi_select=False),
+            _on_dir_selected,
+        )
+
+    @on(Button.Pressed, "#btn-release-cancel")
+    def action_cancel(self) -> None:
+        """Cancel quarantine release."""
+        self.dismiss(None)
+
+    @on(Button.Pressed, "#btn-release-confirm")
+    def action_confirm(self) -> None:
+        """Confirm quarantine release using the selected destination mode."""
+        if self._selected_mode() == "original":
+            self.dismiss(
+                {
+                    "mode": "original",
+                    "dest_dir": None,
+                    "allow_external": False,
+                }
+            )
+            return
+
+        if not self.custom_dir:
+            self.action_choose_custom_dir()
+            return
+
+        if not os.path.exists(self.custom_dir) or not os.path.isdir(self.custom_dir):
+            from app.ui.notifications import notify
+
+            err_msg = f"Target directory does not exist: {self.custom_dir}"
+            self.announce(err_msg, priority="assertive")
+            notify(err_msg, type="error")
+            return
+
+        self.dismiss(
+            {
+                "mode": "custom",
+                "dest_dir": self.custom_dir,
+                "allow_external": True,
+            }
+        )
 
 
 class QuarantineDismissConfirmModal(ResponsiveModalScreen[str | None]):
@@ -534,7 +990,9 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
         super().__init__()
         self.db = db
         self.base_dir = base_dir
-        self.policies = policies or []
+        self.policies: list[dict[str, Any]] | None = (
+            list(policies) if policies is not None else None
+        )
         self.runtime_settings = runtime_settings
         self.records: list[dict[str, Any]] = []
         self.filtered_records: list[dict[str, Any]] = []
@@ -583,10 +1041,10 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
             with Vertical(classes="modal-body"):
                 with Horizontal(classes="quarantine-filter-row"):
                     inp = Input(
-                        placeholder="Search by job ID, filename, policy reason... (/)",
+                        placeholder="Search job ID, filename, workspace, policy... (/)",
                         id="quarantine-search-input",
                     )
-                    inp.tooltip = "Filter quarantine records by job ID, filename, or policy reason (press / to focus)"
+                    inp.tooltip = "Filter quarantine records by job ID, filename, workspace, or policy reason (press / to focus)"
                     yield inp
 
                     scope_sel = Select(
@@ -702,6 +1160,7 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
             "Filename",
             "Status",
             "Policy Action",
+            "Workspace",
             "Created",
         )
         dt.focus()
@@ -881,6 +1340,10 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
                 job_id = (r.get("job_id") or "").lower()
                 orig_file = (r.get("original_filepath") or "").lower()
                 staged_file = (r.get("staged_filepath") or "").lower()
+                base_dir_text = (r.get("base_dir") or "").lower()
+                workspace_label = format_quarantine_workspace_label(
+                    r.get("base_dir")
+                ).lower()
                 action = (r.get("policy_action") or "").lower()
                 status_label = format_quarantine_status_label(st).lower()
                 action_label = format_policy_action_label(action).lower()
@@ -888,6 +1351,8 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
                     search_term not in job_id
                     and search_term not in orig_file
                     and search_term not in staged_file
+                    and search_term not in base_dir_text
+                    and search_term not in workspace_label
                     and search_term not in action
                     and search_term not in action_label
                     and search_term not in st.lower()
@@ -907,6 +1372,7 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
             job_display = format_quarantine_job_label(job_id)
             orig_path = r.get("original_filepath", "")
             fname = os.path.basename(orig_path) if orig_path else job_display
+            workspace_display = format_quarantine_workspace_label(r.get("base_dir"))
             st = format_quarantine_status_label(r.get("status", ""))
             raw_act = r.get("policy_action") or ""
             act = format_policy_action_label(raw_act) if raw_act else "-"
@@ -923,6 +1389,7 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
                 escape_textual_markup(fname),
                 st,
                 act,
+                escape_textual_markup(workspace_display),
                 created_str,
                 key=job_id,
             )
@@ -1107,7 +1574,7 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
 
     @on(Button.Pressed, "#btn-quarantine-release")
     def action_release_selected(self) -> None:
-        """Prompt target directory and trigger batch release for selected quarantine items."""
+        """Open workspace-aware release confirmation modal and trigger batch release."""
         if self.is_busy:
             return
         job_ids = self._get_target_job_ids()
@@ -1115,27 +1582,48 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
             self.announce("No quarantine item selected for release.")
             return
 
-        base_dir = self.base_dir or "."
+        target_records = [
+            rec
+            for jid in job_ids
+            if (rec := self._get_selected_record(jid)) is not None
+        ]
+        if not target_records:
+            target_records = [{"job_id": jid} for jid in job_ids]
 
-        def _dir_selected_callback(target_dir: str | list[str] | None) -> None:
+        def _release_confirmed_callback(choice: dict[str, Any] | None) -> None:
             if self.is_busy:
                 return
-            if not isinstance(target_dir, str) or not target_dir:
+            if not isinstance(choice, dict):
                 self.announce("Release operation cancelled.")
                 return
-            if not os.path.exists(target_dir) or not os.path.isdir(target_dir):
-                from app.ui.notifications import notify
+            mode = choice.get("mode")
+            dest_dir = choice.get("dest_dir")
+            allow_external = bool(choice.get("allow_external", False))
+            if mode == "custom":
+                if not isinstance(dest_dir, str) or not dest_dir:
+                    self.announce("Release operation cancelled.")
+                    return
+                if not os.path.exists(dest_dir) or not os.path.isdir(dest_dir):
+                    from app.ui.notifications import notify
 
-                err_msg = f"Target directory does not exist: {target_dir}"
-                self.announce(err_msg, priority="assertive")
-                notify(err_msg, type="error")
+                    err_msg = f"Target directory does not exist: {dest_dir}"
+                    self.announce(err_msg, priority="assertive")
+                    notify(err_msg, type="error")
+                    return
+                self.announce(f"Releasing {len(job_ids)} quarantine item(s)...")
+                self.execute_batch_release_async(
+                    job_ids, dest_dir, allow_external=allow_external
+                )
                 return
+
             self.announce(f"Releasing {len(job_ids)} quarantine item(s)...")
-            self.execute_batch_release_async(job_ids, target_dir)
+            self.execute_batch_release_async(job_ids, None, allow_external=False)
 
         self.app.push_screen(
-            DirectorySelectModal(current_dir=base_dir, multi_select=False),
-            _dir_selected_callback,
+            QuarantineReleaseConfirmModal(
+                target_records, fallback_base_dir=self.base_dir
+            ),
+            _release_confirmed_callback,
         )
 
     @staticmethod
@@ -1271,7 +1759,10 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
         self.action_refresh_records()
 
     def execute_batch_release_async(
-        self, job_ids: Any, target_dir: str, allow_external: bool = True
+        self,
+        job_ids: Any,
+        target_dir: str | None = None,
+        allow_external: bool = False,
     ) -> Any:
         """Asynchronously release batch of quarantine items on background worker thread."""
         if not self._begin_batch_busy():
@@ -1282,7 +1773,10 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
 
     @work(thread=True)
     def _run_batch_release_worker(
-        self, job_ids: Any, target_dir: str, allow_external: bool = True
+        self,
+        job_ids: Any,
+        target_dir: str | None = None,
+        allow_external: bool = False,
     ) -> None:
         self._run_batch_operation(
             job_ids,
@@ -1295,7 +1789,10 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
         )
 
     def execute_release_async(
-        self, job_id: Any, dest_dir: str, allow_external: bool = True
+        self,
+        job_id: Any,
+        dest_dir: str | None = None,
+        allow_external: bool = True,
     ) -> None:
         """Compatibility helper for single item release."""
         self.execute_batch_release_async(
