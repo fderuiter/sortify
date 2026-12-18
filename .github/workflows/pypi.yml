@@ -36,6 +36,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+    env:
+      UV_NO_SYNC: "1"
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -76,7 +78,7 @@ jobs:
 
       - name: Validate release notes
         run: |
-          uv run python scripts/validate_release_notes.py
+          python scripts/validate_release_notes.py
 
       - name: Build wheel and sdist
         run: |

@@ -2193,6 +2193,7 @@ def test_pypi_workflow_triggers_permissions_pinning_and_oidc_isolation():
     assert build_job.get("runs-on") == "ubuntu-latest"
     assert build_job.get("timeout-minutes") == 15
     assert build_job.get("permissions") == {"contents": "read"}
+    assert (build_job.get("env") or {}).get("UV_NO_SYNC") == "1"
 
     build_steps = build_job.get("steps") or []
     checkout_steps = _steps_using(build_steps, "actions/checkout@")
@@ -2204,7 +2205,11 @@ def test_pypi_workflow_triggers_permissions_pinning_and_oidc_isolation():
         s for s in build_steps if s.get("uses") == "./.github/actions/setup-python-uv"
     ]
     assert len(setup_steps) == 1
-    assert (setup_steps[0].get("with") or {}).get("cache-suffix") == "pypi-build"
+    setup_with = setup_steps[0].get("with") or {}
+    assert setup_with.get("cache-suffix") == "pypi-build"
+    assert "sync-args" not in setup_with
+    assert not any("uv sync" in s.get("run", "") for s in build_steps)
+    assert not any("uv run" in s.get("run", "") for s in build_steps)
 
     tag_step = next(
         (
@@ -2237,6 +2242,9 @@ def test_pypi_workflow_triggers_permissions_pinning_and_oidc_isolation():
         None,
     )
     assert validate_notes_step is not None
+    validate_notes_run = validate_notes_step.get("run", "")
+    assert "python scripts/validate_release_notes.py" in validate_notes_run
+    assert "uv run" not in validate_notes_run
     assert (
         build_steps.index(tag_step)
         < build_steps.index(validate_notes_step)
