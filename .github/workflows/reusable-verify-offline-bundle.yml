@@ -1,0 +1,107 @@
+name: Reusable Verify Offline Bundle
+
+on:
+  workflow_call: {}
+
+permissions: {}
+
+jobs:
+  verify-offline-bundle:
+    name: Verify Offline Bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Cache Offline Wheel Downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/pip
+          key: offline-wheels-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'uv.lock', 'scripts/prepare_offline.py') }}
+          restore-keys: |
+            offline-wheels-${{ runner.os }}-
+
+      - name: Cache ONNX Model Weights
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.autosorter/model
+            ~/.smart-autosorter/model
+          # No restore-keys: weights saved for another manifest must not be
+          # restored and packaged as if they were the pinned ones.
+          key: model-weights-offline-bundle-${{ runner.os }}-${{ hashFiles('app/core/hashes_registry.py', 'scripts/prepare_offline.py') }}
+
+      - name: Set up Python and uv
+        uses: ./.github/actions/setup-python-uv
+        with:
+          cache-suffix: "offline-bundle"
+          sync-args: "--no-dev"
+          cache-dependency-glob: |
+            pyproject.toml
+            uv.lock
+            scripts/prepare_offline.py
+
+      - name: Verify Offline Manifest Matches Lockfile
+        run: |
+          uv run --no-project python scripts/prepare_offline.py --cpu --verify-lockfile
+
+      - name: Prepare Offline Bundle
+        run: |
+          uv run --frozen --no-dev python scripts/prepare_offline.py --cpu
+
+      - name: Verify Tracked Manifest Unmodified
+        run: |
+          git diff --exit-code
+
+      - name: Verify Offline Bundle Archive Exists
+        run: |
+          if [ ! -f offline_bundle.zip ]; then
+            echo "Error: offline_bundle.zip was not produced by scripts/prepare_offline.py"
+            exit 1
+          fi
+
+      - name: Install Offline Bundle
+        run: |
+          OFFLINE_STAGE="$RUNNER_TEMP/offline-install"
+          rm -rf "$OFFLINE_STAGE"
+          mkdir -p "$OFFLINE_STAGE"
+          cp offline_bundle.zip "$OFFLINE_STAGE/offline_bundle.zip"
+          (
+            cd "$OFFLINE_STAGE"
+            uv run --no-project python "$GITHUB_WORKSPACE"/scripts/install_offline.py offline-install
+          )
+          git diff --exit-code
+
+      - name: Verify Application and ML Imports in Offline Environment
+        env:
+          PYTHON_KEYRING_BACKEND: keyring.backends.fail.Keyring
+        run: |
+          cd "$RUNNER_TEMP/offline-install"
+          test -x .venv/bin/smart-autosorter
+          .venv/bin/smart-autosorter --smoke-test
+          .venv/bin/python - <<'PY'
+          from pathlib import Path
+          import app
+          import app.config
+          import app.core
+          import app.main
+          import easyocr
+          import llama_cpp
+          import onnxruntime
+          import torch
+          import transformers
+          from app.core.verifier import is_ml_available
+
+          venv_root = (Path.cwd() / ".venv").resolve()
+          app_path = Path(app.__file__).resolve()
+          assert app_path.is_relative_to(venv_root), f"Expected installed app inside {venv_root}, got {app_path}"
+          assert is_ml_available(), "Expected is_ml_available() to return True"
+          assert torch.cuda.is_available() is False, "Expected CPU-only PyTorch build"
+          print("Application and ML modules successfully imported from offline bundle environment!")
+          PY

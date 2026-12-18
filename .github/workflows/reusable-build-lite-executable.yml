@@ -1,0 +1,49 @@
+name: Reusable Build Lite Executable
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: Runner label for the lite executable smoke build job
+        required: false
+        type: string
+        default: ubuntu-latest
+
+permissions: {}
+
+jobs:
+  build-lite-executable:
+    name: Build Lite Executable
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHON_KEYRING_BACKEND: keyring.backends.fail.Keyring
+      UV_NO_SYNC: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python and uv
+        uses: ./.github/actions/setup-python-uv
+        with:
+          cache-suffix: "build"
+          sync-args: "--no-dev --group build"
+
+      - name: CLI Smoke Tests
+        run: |
+          uv run python scripts/test_cli.py
+
+      - name: Build executable (Lite)
+        run: |
+          uv run python scripts/build.py --lite
+
+      - name: Verify compiled executable (Smoke Test)
+        run: |
+          python scripts/verify_compiled_executable.py
