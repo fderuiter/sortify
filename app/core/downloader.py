@@ -1611,6 +1611,14 @@ def provision_model_cli(
     """
     import sys
 
+    from app.core.consent import is_ai_consent_granted
+
+    if not is_ai_consent_granted(settings):
+        raise DownloadError(
+            "Model download blocked: AI consent is not granted. "
+            "Pass --accept-ai-consent or enable AI consent in settings first."
+        )
+
     out = stream if stream is not None else sys.stderr
     resolved_dir = os.path.abspath(model_dir or resolve_default_model_dir())
 

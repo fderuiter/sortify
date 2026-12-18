@@ -346,7 +346,7 @@ def test_cli_decline_ai_consent_revokes_scrubs_and_purges_while_transient_overri
 
         with patch.object(DownloadManager, "cancel_download") as mock_cancel:
             apply_global_cli_flags(
-                settings_decline, parser.parse_args(["--decline-ai-consent"])
+                settings_decline, parser.parse_args(["--decline-ai-consent", "--yes"])
             )
 
         mock_cancel.assert_called()
@@ -444,6 +444,15 @@ def test_wizard_modal_action_finish_decline_runs_core_revocation(
 
                 with patch.object(DownloadManager, "delete_model_async") as mock_delete:
                     modal.action_finish()
+                    await pilot.pause(0.1)
+                    # ConsentRevocationModal must prompt before deleting anything
+                    from textual.widgets import Button
+
+                    from app.ui.modals.settings import ConsentRevocationModal
+
+                    assert isinstance(app.screen, ConsentRevocationModal)
+                    mock_delete.assert_not_called()
+                    app.screen.query_one("#btn-confirm-revoke", Button).press()
                     await pilot.pause(0.1)
                     mock_delete.assert_called_once()
 

@@ -193,6 +193,7 @@ def test_cli_model_download_skips_without_onnxruntime_unless_prefetch_flag(
 ) -> None:
     """`smart-autosorter model download` skips without onnxruntime and downloads only with --prefetch-without-runtime."""
     settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    settings.AI_CONSENT_GRANTED = True
     parser = build_parser()
 
     with (

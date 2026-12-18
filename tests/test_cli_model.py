@@ -193,6 +193,7 @@ def test_model_download_saves_proxy_and_handles_failures(tmp_path, capsys):
     """AC 8 / Req 12: `model download` persists --proxy, exits 0 on verified download, and exits 1 on network/hash error."""
     settings_path = str(tmp_path / "settings.json")
     settings = AppSettings(filepath=settings_path)
+    settings.AI_CONSENT_GRANTED = True
     parser = build_parser()
 
     args_dl = parser.parse_args(

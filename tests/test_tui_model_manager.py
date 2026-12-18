@@ -1554,6 +1554,7 @@ def test_model_manager_offline_zip_enter_submits_hydration(tmp_path) -> None:
 
     async def _test() -> None:
         settings = AppSettings(filepath=settings_path)
+        settings.AI_CONSENT_GRANTED = True
         app = AutoSorterTUI(
             settings=settings, base_dir=str(workspace), skip_wizard=True
         )

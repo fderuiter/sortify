@@ -2059,6 +2059,25 @@ class ModelManagerModal(
         """Hydrate verified ONNX weights from an offline bundle or sidecar zip archive."""
         if self.is_busy:
             return
+        from app.ui.notifications import notify
+
+        consent_granted = bool(self.query_one("#switch-ai-consent", Switch).value)
+        if not consent_granted:
+            block_reason = (
+                "Offline hydration blocked: AI consent is disabled. Enable "
+                "'Enable Local AI Consent' in this dialog first."
+            )
+            self._last_block_reason = block_reason
+            self.query_one("#lbl-progress-status", Label).update(block_reason)
+            notify(block_reason, type="warning", help_url=self.HELP_URL)
+            self.announce(block_reason, priority="assertive", help_url=self.HELP_URL)
+            return
+
+        self._last_block_reason = ""
+        if self._commit_staged_ai_consent():
+            self._refresh_ui_state(force=True)
+            self._refresh_app_status()
+
         zip_path = self.query_one("#input-offline-zip", Input).value.strip() or None
         self._active_busy_token = self.set_busy(
             True,
