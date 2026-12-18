@@ -1579,6 +1579,8 @@ _NON_OFFLINE_OR_SETUP_STEPS = frozenset(
         ("static-checks", "Set up Python and uv"),
         ("static-checks", "Run Dependency Audit"),
         ("static-checks", "Scope Secret Scan Commits"),
+        ("static-checks", "Cache Gitleaks CLI"),
+        ("static-checks", "Secret Scanning Guardrails (Scoped CLI)"),
         ("static-checks", "Verify Branch Freshness Against origin/main"),
         ("static-checks", "Lint Markdown Structure"),
         ("static-checks", "Validate README Links and Anchors (Lychee)"),
@@ -2153,15 +2155,68 @@ def test_security_and_audit_scopes_gitleaks_on_workflow_dispatch(tmp_path: Path)
     )
     assert gitleaks_step is not None, "Missing gitleaks-action step in static-checks"
     assert steps.index(scope_step) < steps.index(gitleaks_step)
+    assert gitleaks_step.get("if") == "github.event_name == 'pull_request'"
 
     gitleaks_env = gitleaks_step.get("env") or {}
-    assert (
-        gitleaks_env.get("GITHUB_EVENT_NAME")
-        == "${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group') && 'push' || github.event_name }}"
+    assert "GITHUB_EVENT_NAME" not in gitleaks_env, (
+        "gitleaks-action must not rely on ineffective GITHUB_EVENT_NAME override"
     )
+    assert "GITHUB_EVENT_PATH" not in gitleaks_env, (
+        "gitleaks-action must not rely on synthetic GITHUB_EVENT_PATH override"
+    )
+    assert gitleaks_env.get("GITHUB_TOKEN") == "${{ secrets.GITHUB_TOKEN }}"
+
+    expected_scoped_if = (
+        "(github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group')"
+        " && steps.scope-gitleaks.outputs.skip != 'true'"
+    )
+
+    cache_cli_step = next(
+        (s for s in steps if s.get("name") == "Cache Gitleaks CLI"),
+        None,
+    )
+    assert cache_cli_step is not None, (
+        "Missing 'Cache Gitleaks CLI' step in static-checks"
+    )
+    assert cache_cli_step.get("if") == expected_scoped_if
+    cache_uses = str(cache_cli_step.get("uses", ""))
+    assert cache_uses.startswith("actions/cache@")
+    cache_ref = cache_uses.split("@", 1)[1].split()[0]
+    assert len(cache_ref) == 40 and all(c in "0123456789abcdef" for c in cache_ref), (
+        f"actions/cache must be pinned to a 40-char commit SHA, got {cache_ref!r}"
+    )
+
+    scoped_cli_step = next(
+        (
+            s
+            for s in steps
+            if s.get("name") == "Secret Scanning Guardrails (Scoped CLI)"
+        ),
+        None,
+    )
+    assert scoped_cli_step is not None, (
+        "Missing 'Secret Scanning Guardrails (Scoped CLI)' step in static-checks"
+    )
+    assert steps.index(scope_step) < steps.index(cache_cli_step)
+    assert steps.index(cache_cli_step) < steps.index(scoped_cli_step)
+    assert scoped_cli_step.get("if") == expected_scoped_if
+
+    scoped_env = scoped_cli_step.get("env") or {}
+    assert scoped_env.get("LOG_OPTS") == "${{ steps.scope-gitleaks.outputs.log_opts }}"
+    assert scoped_env.get("GITLEAKS_VERSION") == "8.24.3"
+    gitleaks_sha = str(scoped_env.get("GITLEAKS_SHA256", ""))
+    assert len(gitleaks_sha) == 64 and all(
+        c in "0123456789abcdef" for c in gitleaks_sha
+    ), f"GITLEAKS_SHA256 must be a 64-char hex digest, got {gitleaks_sha!r}"
+
+    scoped_run = str(scoped_cli_step.get("run", ""))
+    assert "${{" not in scoped_run, (
+        "Scoped CLI run script must not interpolate GitHub Actions expressions directly"
+    )
+    assert "sha256sum -c" in scoped_run
     assert (
-        gitleaks_env.get("GITHUB_EVENT_PATH")
-        == "${{ steps.scope-gitleaks.outputs.event_path || github.event_path }}"
+        'detect --redact -v --exit-code=2 --config .gitleaks.toml --log-opts="$LOG_OPTS"'
+        in scoped_run
     )
 
     # Execute the scope-gitleaks Python script against a real git repository
@@ -2189,15 +2244,18 @@ def test_security_and_audit_scopes_gitleaks_on_workflow_dispatch(tmp_path: Path)
 
     _run_git(repo_dir, "update-ref", "refs/remotes/origin/main", main_shas[1])
     _run_git(repo_dir, "merge", "--no-edit", "--quiet", "refs/remotes/origin/main")
-    merged_head_sha = _run_git(repo_dir, "rev-parse", "HEAD")
 
     def run_scope_script(
         git_ref: str,
         *,
         event_name: str = "workflow_dispatch",
         event_payload: dict | None = None,
-    ) -> dict:
-        runner_temp = tmp_path / f"temp_{event_name}_{git_ref.replace('/', '_')}"
+        label: str = "",
+    ) -> dict[str, str]:
+        suffix = f"_{label}" if label else ""
+        runner_temp = (
+            tmp_path / f"temp_{event_name}_{git_ref.replace('/', '_')}{suffix}"
+        )
         runner_temp.mkdir(parents=True, exist_ok=True)
         in_event = runner_temp / "in_event.json"
         in_event.write_text(
@@ -2225,23 +2283,26 @@ def test_security_and_audit_scopes_gitleaks_on_workflow_dispatch(tmp_path: Path)
             env=env,
             check=True,
         )
-        out_lines = dict(
+        return dict(
             line.split("=", 1)
             for line in gh_out.read_text(encoding="utf-8").splitlines()
             if "=" in line
         )
-        scoped_file = Path(out_lines["event_path"])
-        return json.loads(scoped_file.read_text(encoding="utf-8"))
 
-    feat_payload = run_scope_script("refs/heads/feat/branch")
-    assert feat_payload["commits"] == [
-        {"id": feat_shas[0]},
-        {"id": merged_head_sha},
-    ]
+    feat_out = run_scope_script("refs/heads/feat/branch")
+    assert feat_out == {
+        "log_opts": "--no-merges --first-parent refs/remotes/origin/main..HEAD",
+        "skip": "false",
+    }
 
     _run_git(repo_dir, "checkout", "--quiet", "main")
-    main_payload = run_scope_script("refs/heads/main")
-    assert main_payload["commits"] == [{"id": main_shas[1]}]
+    main_out = run_scope_script("refs/heads/main")
+    assert main_out == {"log_opts": "-1", "skip": "false"}
+
+    # Feature branch at origin/main with no new commits emits skip=true
+    _run_git(repo_dir, "checkout", "--quiet", "-b", "feat/empty", main_shas[1])
+    empty_feat_out = run_scope_script("refs/heads/feat/empty")
+    assert empty_feat_out == {"log_opts": "", "skip": "true"}
 
     # Simulate GitHub Merge Queue commit where first parent is main_shas[1] and second parent is feat_shas[1]
     _run_git(
@@ -2254,7 +2315,7 @@ def test_security_and_audit_scopes_gitleaks_on_workflow_dispatch(tmp_path: Path)
     )
     _run_git(repo_dir, "merge", "--no-ff", "--no-edit", "--quiet", feat_shas[1])
     mg_head_sha = _run_git(repo_dir, "rev-parse", "HEAD")
-    mg_payload = run_scope_script(
+    mg_out = run_scope_script(
         "refs/heads/gh-readonly-queue/main/pr-42-sha",
         event_name="merge_group",
         event_payload={
@@ -2264,10 +2325,25 @@ def test_security_and_audit_scopes_gitleaks_on_workflow_dispatch(tmp_path: Path)
             }
         },
     )
-    assert mg_payload["commits"] == [
-        {"id": feat_shas[0]},
-        {"id": mg_head_sha},
-    ]
+    assert mg_out == {
+        "log_opts": f"--no-merges {main_shas[1]}..HEAD",
+        "skip": "false",
+    }
+
+    # Merge group where HEAD == base_sha (no commits) emits skip=true
+    _run_git(repo_dir, "checkout", "--quiet", main_shas[1])
+    mg_empty_out = run_scope_script(
+        "refs/heads/gh-readonly-queue/main/pr-42-empty",
+        event_name="merge_group",
+        event_payload={
+            "merge_group": {
+                "base_sha": main_shas[1],
+                "head_sha": main_shas[1],
+            }
+        },
+        label="empty",
+    )
+    assert mg_empty_out == {"log_opts": "", "skip": "true"}
 
 
 def test_ci_heavy_tests_model_weights_cache_excludes_pyproject_toml():
