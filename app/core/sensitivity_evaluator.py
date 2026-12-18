@@ -1,0 +1,732 @@
+"""Dedicated Content-Based Compliance Sensitivity Evaluator Service.
+
+Provides thread-safe, deterministic, 100% local/offline sensitivity evaluation
+decoupled from folder-routing taxonomy (``JevClassifierEngine``). Evaluates all
+sensitivity tiers independently using token-boundary keywords and structured
+PHI/PII pattern indicators without using file extensions as negative or
+overriding signals.
+"""
+
+import contextlib
+import functools
+import logging
+import os
+import re
+import time
+from collections.abc import Callable
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.core.cache import BoundedMemoryCache
+
+logger = logging.getLogger(__name__)
+
+SENSITIVITY_RULE_VERSION = "1.0.0"
+
+SENSITIVITY_TIER_RANK: dict[str, int] = {
+    "LOW": 0,
+    "MEDIUM": 1,
+    "HIGH": 2,
+    "CRITICAL": 3,
+    "RESTRICTED": 4,
+    "QUARANTINE": 4,
+}
+
+
+def sensitivity_tier_rank(rating: str | None) -> int:
+    """Return numeric severity rank for a sensitivity rating string."""
+    if not rating:
+        return 0
+    return SENSITIVITY_TIER_RANK.get(str(rating).strip().upper(), 0)
+
+
+def compare_sensitivity_ratings(rating_a: str | None, rating_b: str | None) -> int:
+    """Compare two sensitivity ratings; return >0 if A > B, <0 if A < B, 0 if equal."""
+    return sensitivity_tier_rank(rating_a) - sensitivity_tier_rank(rating_b)
+
+
+class SensitivityEvaluationResult(BaseModel):
+    """Typed Pydantic schema for deterministic content-based sensitivity evaluation."""
+
+    sensitivity_rating: str = Field(default="LOW")
+    sensitivity_score: float = Field(default=0.0)
+    matched_rules: list[str] = Field(default_factory=list)
+    rule_version: str = Field(default=SENSITIVITY_RULE_VERSION)
+    tier_matches: dict[str, list[str]] = Field(default_factory=dict)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    def model_dump(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        """Dump the result as a standard dictionary."""
+        return super().model_dump(*args, **kwargs)
+
+    def dict(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        """Backward compatibility method for dict serialization."""
+        return self.model_dump(*args, **kwargs)
+
+    def __getitem__(self, item: str) -> Any:
+        """Support bracket access for dictionary compatibility."""
+        if hasattr(self, item):
+            return getattr(self, item)
+        extra = getattr(self, "__pydantic_extra__", None)
+        if extra and item in extra:
+            return extra[item]
+        raise KeyError(item)
+
+    def get(self, item: str, default: Any = None) -> Any:
+        """Support dictionary get method."""
+        try:
+            return self[item]
+        except KeyError:
+            return default
+
+    def __contains__(self, item: str) -> bool:
+        """Support membership check for dictionary compatibility."""
+        extra = getattr(self, "__pydantic_extra__", None)
+        return hasattr(self, item) or (extra is not None and item in extra)
+
+
+# ---------------------------------------------------------------------------
+# Shared 4 KB Fast Snippet Extraction & Stat-Keyed Cache
+# ---------------------------------------------------------------------------
+
+_SHARED_SNIPPET_CACHE: BoundedMemoryCache[tuple[str, float, int], str] = (
+    BoundedMemoryCache[tuple[str, float, int], str](max_size=2000)
+)
+
+
+def get_file_stat_key(file_path: str) -> tuple[str, float, int] | None:
+    """Calculate a fast file stat key ``(abs_path, mtime, size)`` before reading contents."""
+    try:
+        if (
+            not file_path
+            or not os.path.exists(file_path)
+            or not os.path.isfile(file_path)
+        ):
+            return None
+        abs_path = os.path.abspath(file_path).replace("\\", "/")
+        stat = os.stat(file_path)
+        return (abs_path, round(float(stat.st_mtime), 3), int(stat.st_size))
+    except (OSError, ValueError, TypeError) as e:
+        logger.debug(f"Could not calculate stat key for {file_path}: {e}")
+        return None
+
+
+def invalidate_shared_snippet(file_path: str) -> None:
+    """Remove any cached 4 KB snippet entries for ``file_path``."""
+    try:
+        abs_path = os.path.abspath(file_path).replace("\\", "/")
+        keys_to_purge = [
+            k
+            for k in _SHARED_SNIPPET_CACHE.keys()
+            if (isinstance(k, tuple) and k[0] == abs_path) or k == abs_path
+        ]
+        for k in keys_to_purge:
+            _SHARED_SNIPPET_CACHE.invalidate(k)
+    except (OSError, ValueError, TypeError) as e:
+        logger.debug(f"Could not invalidate shared snippet cache for {file_path}: {e}")
+
+
+def clear_shared_snippet_cache() -> None:
+    """Clear all entries from the shared 4 KB snippet cache."""
+    _SHARED_SNIPPET_CACHE.clear()
+
+
+def _extract_pdf_snippet(file_path: str) -> str:
+    """Extract page 0 text snippet from a PDF file up to 4096 characters."""
+    try:
+        with open(file_path, "rb") as f:
+            header = f.read(1024)
+            if b"%PDF" not in header:
+                return ""
+            try:
+                import pypdf
+            except ImportError:  # pragma: no cover
+                return ""
+            f.seek(0)
+            with pypdf.PdfReader(f) as reader:
+                if reader.pages:
+                    text = reader.pages[0].extract_text() or ""
+                    return text[:4096].lower()
+    except (OSError, ValueError, RuntimeError, KeyError, IndexError) as e:
+        logger.debug(
+            f"Fast PDF snippet extraction failed for {file_path}: {e}",
+            exc_info=True,
+        )
+    return ""
+
+
+_STRATEGY_SNIPPET_SPECS: dict[str, tuple[str, str, str, str | None]] = {
+    "docx": ("DOCX", "_extract_docx_text", "binary_stream", None),
+    "pptx": ("PPTX", "_extract_pptx_text", "binary_stream", None),
+    "eml": ("EML", "_extract_eml_parts", "path_bounded", None),
+    "odt": ("ODT", "_extract_odt_text", "path_bounded", None),
+    "rtf": ("RTF", "_extract_rtf_text", "prefix", "latin-1"),
+    "html": ("HTML", "_strip_html_to_text", "prefix", "utf-8"),
+}
+
+
+def _run_strategy_snippet(kind: str, file_path: str) -> str:
+    """Extract a normalized 4096-character lowercase snippet via a shared strategy spec."""
+    label, fn_name, mode, encoding = _STRATEGY_SNIPPET_SPECS[kind]
+    try:
+        from app.core import extractor_strategies as strategies
+
+        extractor_fn = getattr(strategies, fn_name)
+        if mode == "binary_stream":
+            with open(file_path, "rb") as f:
+                raw_text = extractor_fn(f, max_chars=4096)
+        elif mode == "prefix":
+            raw_prefix, _ = strategies._read_bounded_text_prefix(
+                file_path, 65536, encoding=encoding or "utf-8"
+            )
+            raw_text, _ = extractor_fn(raw_prefix, max_rows=200, max_chars=4096)
+        else:
+            raw_text = extractor_fn(file_path, max_rows=200, max_chars=4096)[0]
+        return " ".join(raw_text.split())[:4096].lower()
+    except (OSError, ValueError, RuntimeError, KeyError, AttributeError) as e:
+        logger.debug(
+            f"Fast {label} snippet extraction failed for {file_path}: {e}",
+            exc_info=True,
+        )
+    return ""
+
+
+_extract_docx_snippet = functools.partial(_run_strategy_snippet, "docx")
+_extract_pptx_snippet = functools.partial(_run_strategy_snippet, "pptx")
+
+
+def _extract_xlsx_snippet(file_path: str) -> str:
+    """Extract first sheet text snippet from an XLSX file up to 4096 characters."""
+    try:
+        from app.core.extractor_strategies import _stream_openpyxl_workbook
+
+        text, _ = _stream_openpyxl_workbook(
+            file_path,
+            max_sheets=1,
+            max_rows=None,
+            max_chars=4096,
+            skip_empty_rows=True,
+            separator=" ",
+        )
+        return text.lower()
+    except (OSError, ValueError, RuntimeError, KeyError) as e:
+        logger.debug(
+            f"Fast XLSX snippet extraction failed for {file_path}: {e}",
+            exc_info=True,
+        )
+    return ""
+
+
+def _extract_xls_snippet(file_path: str) -> str:
+    """Extract first sheet text snippet from an XLS file up to 4096 characters."""
+    try:
+        import xlrd  # type: ignore[import-untyped]
+
+        with open(file_path, "rb") as f:
+            wb = xlrd.open_workbook(file_contents=f.read())
+            if wb.nsheets > 0:
+                sheet = wb.sheet_by_index(0)
+                text_parts = []
+                curr_len = 0
+                for row_idx in range(min(sheet.nrows, 100)):
+                    row_vals = [
+                        str(cell.value)
+                        for cell in sheet.row(row_idx)
+                        if cell.value is not None
+                    ]
+                    row_str = " ".join(row_vals).strip()
+                    if not row_str:
+                        continue
+                    text_parts.append(row_str)
+                    curr_len += len(row_str) + 1
+                    if curr_len >= 4096:
+                        break
+                return " ".join(text_parts)[:4096].lower()
+    except (OSError, ValueError, RuntimeError, ImportError) as e:
+        logger.debug(
+            f"Fast XLS snippet extraction failed for {file_path}: {e}",
+            exc_info=True,
+        )
+    return ""
+
+
+_PLAIN_SNIPPET_EXTENSIONS = frozenset(
+    {
+        ".txt",
+        ".csv",
+        ".tsv",
+        ".json",
+        ".xml",
+        ".yaml",
+        ".yml",
+        ".log",
+        ".md",
+        ".rst",
+        ".py",
+        ".js",
+    }
+)
+
+_SNIPPET_EXTRACTORS: dict[str, Callable[[str], str]] = {
+    ".html": functools.partial(_run_strategy_snippet, "html"),
+    ".htm": functools.partial(_run_strategy_snippet, "html"),
+    ".pdf": _extract_pdf_snippet,
+    ".docx": _extract_docx_snippet,
+    ".xlsx": _extract_xlsx_snippet,
+    ".xls": _extract_xls_snippet,
+    ".pptx": _extract_pptx_snippet,
+    ".eml": functools.partial(_run_strategy_snippet, "eml"),
+    ".rtf": functools.partial(_run_strategy_snippet, "rtf"),
+    ".odt": functools.partial(_run_strategy_snippet, "odt"),
+}
+
+
+def extract_fast_snippet(
+    file_path: str,
+    text_content: str | None = None,
+    *,
+    stat_key: tuple[str, float, int] | None = None,
+) -> str:
+    """Return a normalized lowercase 4 KB text snippet, sharing cached reads across triage services.
+
+    When ``text_content`` is provided, slices and lowercases it directly without touching disk.
+    Otherwise checks the thread-safe stat-keyed snippet cache before reading from disk at most once.
+    """
+    if text_content is not None:
+        return str(text_content)[:4096].lower()
+
+    if not file_path:
+        return ""
+
+    effective_key = stat_key if stat_key is not None else get_file_stat_key(file_path)
+    if effective_key is not None:
+        cached = _SHARED_SNIPPET_CACHE.get(effective_key)
+        if cached is not None:
+            return cached
+
+    snippet = ""
+    if os.path.exists(file_path) and os.path.isfile(file_path):
+        ext = os.path.splitext(file_path)[1].lower()
+        with contextlib.suppress(OSError):
+            if os.path.getsize(file_path) <= 10 * 1024 * 1024:
+                if ext in _PLAIN_SNIPPET_EXTENSIONS:
+                    with open(file_path, encoding="utf-8", errors="ignore") as f:
+                        snippet = f.read(4096).lower()
+                elif snippet_extractor := _SNIPPET_EXTRACTORS.get(ext):
+                    snippet = snippet_extractor(file_path)
+
+    if effective_key is not None:
+        _SHARED_SNIPPET_CACHE.set(effective_key, snippet)
+    return snippet
+
+
+# ---------------------------------------------------------------------------
+# Token-Boundary Keyword Matching
+# ---------------------------------------------------------------------------
+
+
+@functools.lru_cache(maxsize=512)
+def _compile_keyword_pattern(keyword: str) -> re.Pattern[str]:
+    """Compile an ASCII alphanumeric token-boundary regex for a classification keyword.
+
+    Treats underscores, hyphens, dots, slashes, and whitespace as token separators so
+    ``john_cv_2026.pdf`` and ``invoice_001.pdf`` match while substring collisions inside
+    technical identifiers such as ``opencv_tutorial_notes.txt`` or ``syntax_guide.md`` do not.
+    """
+    kw = keyword.strip().lower()
+    if not kw:
+        return re.compile(r"(?!x)x")
+
+    if kw.endswith("_"):
+        stem = re.escape(kw[:-1])
+        return re.compile(rf"(?<![a-z0-9]){stem}_")
+
+    if "_" in kw:
+        parts = [re.escape(part) for part in kw.split("_") if part]
+        joined = r"[\s_\-]+".join(parts)
+        return re.compile(rf"(?<![a-z0-9]){joined}(?:s)?(?![a-z0-9])")
+
+    if kw == "w2":
+        return re.compile(r"(?<![a-z0-9])w-?2(?![a-z0-9])")
+
+    if kw == "tax":
+        return re.compile(r"(?<![a-z0-9])tax(?:es)?(?![a-z0-9])")
+
+    if kw == "diagnosis":
+        return re.compile(r"(?<![a-z0-9])diagnos(?:is|es)(?![a-z0-9])")
+
+    if (
+        len(kw) <= 3
+        or kw.endswith("s")
+        or kw == "hipaa"
+        or any(ch.isdigit() for ch in kw)
+    ):
+        return re.compile(rf"(?<![a-z0-9]){re.escape(kw)}(?![a-z0-9])")
+
+    return re.compile(rf"(?<![a-z0-9]){re.escape(kw)}(?:s)?(?![a-z0-9])")
+
+
+def _keyword_matches_tokens(keyword: str, text_to_check: str) -> bool:
+    """Return True when keyword appears on word/token boundaries in text_to_check."""
+    if not keyword or not text_to_check:
+        return False
+    return _compile_keyword_pattern(keyword).search(text_to_check) is not None
+
+
+# ---------------------------------------------------------------------------
+# Sensitivity Tier Rules (Extension-Agnostic)
+# ---------------------------------------------------------------------------
+
+_CRITICAL_KEYWORDS: tuple[tuple[str, str], ...] = (
+    ("critical.medical_keyword:patient", "patient"),
+    ("critical.medical_keyword:clinical", "clinical"),
+    ("critical.medical_keyword:medical", "medical"),
+    ("critical.medical_keyword:lab_report", "lab_report"),
+    ("critical.medical_keyword:prescription", "prescription"),
+    ("critical.medical_keyword:health", "health"),
+    ("critical.medical_keyword:doctor", "doctor"),
+    ("critical.medical_keyword:hipaa", "hipaa"),
+    ("critical.medical_keyword:diagnosis", "diagnosis"),
+    ("critical.medical_keyword:hospital", "hospital"),
+    ("critical.medical_keyword:pharma", "pharma"),
+    ("critical.medical_keyword:pathology", "pathology"),
+    ("critical.medical_keyword:radiology", "radiology"),
+    ("critical.medical_keyword:blood_work", "blood_work"),
+    ("critical.medical_keyword:ehr", "ehr"),
+    ("critical.medical_keyword:mrn", "mrn"),
+    ("critical.medical_keyword:medical_record", "medical_record"),
+    ("critical.medical_keyword:protected_health", "protected_health"),
+    ("critical.medical_keyword:biopsy", "biopsy"),
+    ("critical.medical_keyword:oncology", "oncology"),
+    ("critical.medical_keyword:immunization", "immunization"),
+    ("critical.medical_keyword:discharge_summary", "discharge_summary"),
+    ("critical.medical_keyword:icd10", "icd10"),
+    ("critical.medical_keyword:icd_10", "icd_10"),
+)
+
+_CRITICAL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "critical.phi_pattern:mrn_identifier",
+        re.compile(
+            r"(?<![a-z0-9])(?:mrn|medical[\s_-]*record[\s_-]*(?:number|no|id|#))\s*[:=#-]?\s*[a-z0-9-]{4,20}(?![a-z0-9])",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "critical.phi_pattern:icd10_code",
+        re.compile(
+            r"(?<![a-z0-9])icd[\s_-]*10(?:\s*cm)?\s*[:=#-]?\s*[a-tv-z][0-9]{2}(?:\.[0-9a-z]{1,4})?(?![a-z0-9])",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "critical.phi_pattern:hipaa_identifier",
+        re.compile(
+            r"(?<![a-z0-9])(?:hipaa[\s_-]*(?:protected|covered|authorization|notice|compliance)|protected[\s_-]+health[\s_-]+information|phi[\s_-]*(?:record|export|data))(?![a-z0-9])",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "critical.phi_pattern:npi_identifier",
+        re.compile(
+            r"(?<![a-z0-9])(?:npi|national[\s_-]+provider[\s_-]+identifier)\s*[:=#-]?\s*\d{10}(?![a-z0-9])",
+            re.IGNORECASE,
+        ),
+    ),
+)
+
+_HIGH_KEYWORDS: tuple[tuple[str, str], ...] = (
+    # Financial
+    ("high.financial_keyword:invoice", "invoice"),
+    ("high.financial_keyword:receipt", "receipt"),
+    ("high.financial_keyword:tax", "tax"),
+    ("high.financial_keyword:statement", "statement"),
+    ("high.financial_keyword:w2", "w2"),
+    ("high.financial_keyword:financial", "financial"),
+    ("high.financial_keyword:payroll", "payroll"),
+    ("high.financial_keyword:accounting", "accounting"),
+    ("high.financial_keyword:balance", "balance"),
+    ("high.financial_keyword:ledger", "ledger"),
+    ("high.financial_keyword:audit", "audit"),
+    ("high.financial_keyword:billing", "billing"),
+    ("high.financial_keyword:expense", "expense"),
+    ("high.financial_keyword:revenue", "revenue"),
+    ("high.financial_keyword:invoice_", "invoice_"),
+    ("high.financial_keyword:receipt_", "receipt_"),
+    # Legal
+    ("high.legal_keyword:contract", "contract"),
+    ("high.legal_keyword:nda", "nda"),
+    ("high.legal_keyword:agreement", "agreement"),
+    ("high.legal_keyword:patent", "patent"),
+    ("high.legal_keyword:compliance", "compliance"),
+    ("high.legal_keyword:legal", "legal"),
+    ("high.legal_keyword:terms", "terms"),
+    ("high.legal_keyword:license", "license"),
+    ("high.legal_keyword:privacy", "privacy"),
+    ("high.legal_keyword:lawsuit", "lawsuit"),
+    ("high.legal_keyword:court", "court"),
+    ("high.legal_keyword:bylaws", "bylaws"),
+    ("high.legal_keyword:affidavit", "affidavit"),
+    ("high.legal_keyword:subpoena", "subpoena"),
+    # Personal PII
+    ("high.pii_keyword:passport", "passport"),
+    ("high.pii_keyword:id_card", "id_card"),
+    ("high.pii_keyword:driver_license", "driver_license"),
+    ("high.pii_keyword:resume", "resume"),
+    ("high.pii_keyword:cv", "cv"),
+    ("high.pii_keyword:ssn", "ssn"),
+    ("high.pii_keyword:tax_return", "tax_return"),
+    ("high.pii_keyword:personal", "personal"),
+    ("high.pii_keyword:birth_certificate", "birth_certificate"),
+)
+
+_HIGH_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "high.pii_pattern:ssn_pattern",
+        re.compile(r"(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)"),
+    ),
+    (
+        "high.pii_pattern:ein_pattern",
+        re.compile(
+            r"(?<![a-z0-9])(?:ein|tin|tax[\s_-]*id)\s*[:=#-]?\s*\d{2}-\d{7}(?!\d)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "high.pii_pattern:credit_card_pattern",
+        re.compile(r"(?<!\d)(?:\d{4}-){3}\d{4}(?!\d)"),
+    ),
+    (
+        "high.pii_pattern:passport_number",
+        re.compile(
+            r"(?<![a-z0-9])passport[\s_-]*(?:number|no|id|#)\s*[:=#-]?\s*[a-z0-9]{6,12}(?![a-z0-9])",
+            re.IGNORECASE,
+        ),
+    ),
+)
+
+_MEDIUM_KEYWORDS: tuple[tuple[str, str], ...] = (
+    ("medium.admin_keyword:memo", "memo"),
+    ("medium.admin_keyword:agenda", "agenda"),
+    ("medium.admin_keyword:minutes", "minutes"),
+    ("medium.admin_keyword:report", "report"),
+    ("medium.admin_keyword:presentation", "presentation"),
+    ("medium.admin_keyword:deck", "deck"),
+    ("medium.admin_keyword:slides", "slides"),
+    ("medium.admin_keyword:meeting", "meeting"),
+    ("medium.admin_keyword:notice", "notice"),
+    ("medium.admin_keyword:schedule", "schedule"),
+    ("medium.admin_keyword:plan", "plan"),
+    ("medium.admin_keyword:confidential", "confidential"),
+    ("medium.admin_keyword:internal_only", "internal_only"),
+)
+
+_LOW_KEYWORDS: tuple[tuple[str, str], ...] = (
+    ("low.technical_keyword:log", "log"),
+    ("low.technical_keyword:config", "config"),
+    ("low.technical_keyword:spec", "spec"),
+    ("low.technical_keyword:build", "build"),
+    ("low.technical_keyword:code", "code"),
+    ("low.technical_keyword:readme", "readme"),
+    ("low.technical_keyword:script", "script"),
+    ("low.technical_keyword:source", "source"),
+    ("low.technical_keyword:repo", "repo"),
+    ("low.technical_keyword:database", "database"),
+    ("low.technical_keyword:schema", "schema"),
+    ("low.technical_keyword:api_spec", "api_spec"),
+)
+
+
+class SensitivityEvaluator:
+    """Thread-safe, deterministic content-based compliance sensitivity evaluator.
+
+    Evaluates all sensitivity tiers (``CRITICAL``, ``HIGH``, ``MEDIUM``, ``LOW``)
+    independently using token-boundary keywords and structured pattern indicators.
+    File extensions are never used as negative or overriding signals.
+    """
+
+    RULE_VERSION: str = SENSITIVITY_RULE_VERSION
+
+    TIER_RULES: dict[str, dict[str, Any]] = {
+        "CRITICAL": {
+            "keywords": _CRITICAL_KEYWORDS,
+            "patterns": _CRITICAL_PATTERNS,
+            "base_score": 0.95,
+            "step_score": 0.01,
+            "max_score": 1.0,
+        },
+        "HIGH": {
+            "keywords": _HIGH_KEYWORDS,
+            "patterns": _HIGH_PATTERNS,
+            "base_score": 0.85,
+            "step_score": 0.02,
+            "max_score": 0.94,
+        },
+        "MEDIUM": {
+            "keywords": _MEDIUM_KEYWORDS,
+            "patterns": (),
+            "base_score": 0.50,
+            "step_score": 0.05,
+            "max_score": 0.75,
+        },
+        "LOW": {
+            "keywords": _LOW_KEYWORDS,
+            "patterns": (),
+            "base_score": 0.20,
+            "step_score": 0.0,
+            "max_score": 0.20,
+        },
+    }
+
+    def __init__(
+        self,
+        max_cache_size: int = 2000,
+        rule_version: str | None = None,
+    ) -> None:
+        """Initialize SensitivityEvaluator with bounded stat-keyed + rule-versioned caching."""
+        self.rule_version = rule_version or self.RULE_VERSION
+        self.memory_cache = BoundedMemoryCache[
+            tuple[str, float, int, str], SensitivityEvaluationResult
+        ](max_size=max_cache_size)
+
+    def clear_cache(self) -> None:
+        """Clear in-memory sensitivity evaluation cache."""
+        self.memory_cache.clear()
+
+    def invalidate(self, file_path: str) -> None:
+        """Invalidate cached evaluation results and shared snippet for ``file_path``."""
+        try:
+            abs_path = os.path.abspath(file_path).replace("\\", "/")
+            keys_to_purge = [
+                k
+                for k in self.memory_cache.keys()
+                if isinstance(k, tuple) and k[0] == abs_path
+            ]
+            for k in keys_to_purge:
+                self.memory_cache.invalidate(k)
+        except (OSError, ValueError, TypeError) as e:
+            logger.debug(f"Could not invalidate sensitivity cache for {file_path}: {e}")
+        invalidate_shared_snippet(file_path)
+
+    def _evaluate_tier(self, tier_name: str, text_to_check: str) -> list[str]:
+        """Return ordered matched rule IDs for a single sensitivity tier."""
+        tier_cfg = self.TIER_RULES[tier_name]
+        matched: list[str] = []
+        for rule_id, kw in tier_cfg["keywords"]:
+            if _keyword_matches_tokens(kw, text_to_check):
+                matched.append(rule_id)
+        for rule_id, pattern in tier_cfg["patterns"]:
+            if pattern.search(text_to_check) is not None:
+                matched.append(rule_id)
+        return matched
+
+    def evaluate(
+        self,
+        file_path: str,
+        text_content: str | None = None,
+        *,
+        filename: str | None = None,
+    ) -> SensitivityEvaluationResult:
+        """Evaluate file sensitivity across all tiers independently.
+
+        Inspects filename stem (without extension bias) and extracted 4 KB text snippet.
+        Caches results by ``(abs_path, mtime, size, rule_version)`` when evaluating
+        directly from disk without caller-supplied text or filename overrides.
+        """
+        start_time = time.perf_counter()
+        try:
+            if not file_path and not filename and text_content is None:
+                return SensitivityEvaluationResult(rule_version=self.rule_version)
+
+            stat_key = get_file_stat_key(file_path) if file_path else None
+            use_cache = (
+                stat_key is not None and text_content is None and filename is None
+            )
+            cache_key = (
+                (stat_key[0], stat_key[1], stat_key[2], self.rule_version)
+                if use_cache and stat_key is not None
+                else None
+            )
+
+            if cache_key is not None:
+                cached_res = self.memory_cache.get(cache_key)
+                if cached_res is not None:
+                    elapsed_ms = (time.perf_counter() - start_time) * 1000.0
+                    if isinstance(cached_res.metadata, dict):
+                        cached_res.metadata["latency_ms"] = elapsed_ms
+                        cached_res.metadata["cache_hit"] = True
+                    return cached_res
+
+            # Strip file extension from filename so extensions never act as signals
+            raw_name = (
+                filename if filename is not None else os.path.basename(file_path or "")
+            )
+            fn_stem = os.path.splitext(raw_name)[0].lower()
+
+            snippet = extract_fast_snippet(
+                file_path,
+                text_content=text_content,
+                stat_key=stat_key,
+            )
+
+            text_to_check = f"{fn_stem} {snippet}".strip()
+
+            # Evaluate all tiers independently
+            tier_matches: dict[str, list[str]] = {}
+            all_matched_rules: list[str] = []
+            for tier_name in ("CRITICAL", "HIGH", "MEDIUM", "LOW"):
+                matches = self._evaluate_tier(tier_name, text_to_check)
+                if matches:
+                    tier_matches[tier_name] = matches
+                    all_matched_rules.extend(matches)
+
+            winning_tier = "LOW"
+            winning_score = 0.0
+            for tier_name in ("CRITICAL", "HIGH", "MEDIUM", "LOW"):
+                matches = tier_matches.get(tier_name)
+                if matches:
+                    cfg = self.TIER_RULES[tier_name]
+                    winning_tier = tier_name
+                    winning_score = round(
+                        min(
+                            cfg["base_score"]
+                            + max(0, len(matches) - 1) * cfg["step_score"],
+                            cfg["max_score"],
+                        ),
+                        4,
+                    )
+                    break
+
+            elapsed_ms = (time.perf_counter() - start_time) * 1000.0
+            result = SensitivityEvaluationResult(
+                sensitivity_rating=winning_tier,
+                sensitivity_score=winning_score,
+                matched_rules=all_matched_rules,
+                rule_version=self.rule_version,
+                tier_matches=tier_matches,
+                metadata={
+                    "latency_ms": elapsed_ms,
+                    "file_path": file_path,
+                    "cache_hit": False,
+                },
+            )
+
+            if cache_key is not None:
+                self.memory_cache.set(cache_key, result)
+
+            return result
+        except (OSError, ValueError, TypeError, RuntimeError) as e:
+            logger.warning(
+                f"SensitivityEvaluator error for {file_path!r}: {e}. Returning LOW fallback.",
+                exc_info=True,
+            )
+            return SensitivityEvaluationResult(
+                sensitivity_rating="LOW",
+                sensitivity_score=0.0,
+                matched_rules=[],
+                rule_version=self.rule_version,
+                metadata={"error": str(e)},
+            )

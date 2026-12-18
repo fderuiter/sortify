@@ -660,14 +660,27 @@ class SharedModelRegistry:
                         raise HashVerificationError(reason)
             else:
                 # Single file
+                basename = os.path.basename(model_path)
+                expected_hash = expected.get(basename)
+                if expected_hash is None:
+                    if len(expected) == 1:
+                        expected_hash = next(iter(expected.values()))
+                    else:
+                        reason = (
+                            f"Integrity check failed for {basename}: file is not registered "
+                            f"in expected hashes for '{model_id}'."
+                        )
+                        self.record_model_health(
+                            model_id,
+                            status="FAILED",
+                            failure_reason=reason,
+                            suggested_recovery_action="RE_DOWNLOAD_MODEL",
+                        )
+                        raise HashVerificationError(reason)
                 actual_hash = self._get_cached_file_hash(model_path)
-                expected_hash = (
-                    expected.get(os.path.basename(model_path))
-                    or list(expected.values())[0]
-                )
                 if actual_hash != expected_hash:
                     reason = (
-                        f"Integrity check failed for {os.path.basename(model_path)}. "
+                        f"Integrity check failed for {basename}. "
                         f"Expected {expected_hash}, got {actual_hash}"
                     )
                     self.record_model_health(
@@ -806,10 +819,60 @@ class SharedModelRegistry:
 
             return reader
 
+    def _verify_pytorch_generative_integrity(self, model_path: str) -> bool:
+        """Verify a HuggingFace/PyTorch generative directory against non-GGUF hashes."""
+        from app.core.exceptions import HashVerificationError
+
+        model_id = "generative_naming"
+        with self._lock:
+            pytorch_expected = self._expected_hashes.get("generative_naming_pytorch")
+            if pytorch_expected is None:
+                raw_expected = self._expected_hashes.get(model_id) or {}
+                pytorch_expected = {
+                    fname: fhash
+                    for fname, fhash in raw_expected.items()
+                    if not fname.lower().endswith(".gguf")
+                }
+
+        for filename, expected_hash in pytorch_expected.items():
+            file_path = os.path.join(model_path, filename)
+            if not os.path.exists(file_path):
+                reason = f"Required model file {file_path} is missing."
+                self.record_model_health(
+                    model_id,
+                    status="FAILED",
+                    failure_reason=reason,
+                    suggested_recovery_action="RE_DOWNLOAD_MODEL",
+                )
+                raise FileNotFoundError(reason)
+
+            actual_hash = self._get_cached_file_hash(file_path)
+            if actual_hash != expected_hash:
+                reason = (
+                    f"Integrity check failed for {filename}. "
+                    f"Expected {expected_hash}, got {actual_hash}"
+                )
+                self.record_model_health(
+                    model_id,
+                    status="FAILED",
+                    failure_reason=reason,
+                    suggested_recovery_action="RE_DOWNLOAD_MODEL",
+                )
+                raise HashVerificationError(reason)
+
+        self.record_model_health(model_id, status="HEALTHY")
+        return True
+
     def get_generative_model(self, model_path: str):
         """Lazily load and return the generative naming model from registry."""
         if not self._is_consent_granted():
             return None, None, None
+        if model_path and str(model_path).lower().endswith(".gguf"):
+            raise ValueError(
+                "SharedModelRegistry.get_generative_model() only supports "
+                f"HuggingFace/PyTorch model directories, not GGUF files ('{model_path}'). "
+                "Load GGUF weights via llama_cpp in GenerativeNamingStrategy."
+            )
         model_id = "generative_naming"
         normalized_path = (
             os.path.abspath(os.path.expanduser(model_path)) if model_path else ""
@@ -854,8 +917,14 @@ class SharedModelRegistry:
                 logging.warning("Offline model bundle path not found.")
                 return None, None, None
 
+            if os.path.isfile(model_path):
+                raise ValueError(
+                    "SharedModelRegistry.get_generative_model() requires a "
+                    f"HuggingFace/PyTorch model directory, not a file ('{model_path}')."
+                )
+
             # Models loaded by the shared registry successfully pass SHA-256 integrity checks before execution [cite:cf_009]
-            self.verify_integrity(model_id, model_path)
+            self._verify_pytorch_generative_integrity(model_path)
 
             try:
                 # Use block_external_network to ensure offline execution boundaries
@@ -928,6 +997,24 @@ class SharedModelRegistry:
             with self._lock:
                 self._models[model_id] = engine
             return engine
+
+    def get_sensitivity_evaluator(self):
+        """Lazily initialize and return the cached singleton SensitivityEvaluator instance."""
+        model_id = "sensitivity_evaluator"
+        if model_id in self._models and self._models[model_id] is not None:
+            return self._models[model_id]
+
+        model_lock = self._get_model_lock(model_id)
+        with model_lock:
+            if model_id in self._models and self._models[model_id] is not None:
+                return self._models[model_id]
+
+            from app.core.sensitivity_evaluator import SensitivityEvaluator
+
+            evaluator = SensitivityEvaluator()
+            with self._lock:
+                self._models[model_id] = evaluator
+            return evaluator
 
     def get_florence_processor(self):
         """Lazily load and return the Florence-2 visual processor wrapper from registry."""

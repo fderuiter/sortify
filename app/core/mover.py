@@ -1870,23 +1870,28 @@ def _resolve_prepared_destination(
                             "details": "Compliance sensitivity inspection",
                         },
                     )
+                    audit_payload: dict[str, Any] = {
+                        "timestamp": time.time(),
+                        "status": "QUARANTINED",
+                        "policy_action": "sensitivity_hold",
+                        "details": (
+                            f"Compliance hold intercepted {prepared['sens_rating_str']} sensitivity file; "
+                            f"redirected to {prepared['quarantine_dir_name']}"
+                        ),
+                        "sensitivity_rating": prepared["sens_rating_str"],
+                        "sensitivity_score": prepared["sens_score"],
+                        "source_path": prepared["source_rel_path"],
+                        "destination_path": rel_dest,
+                    }
+                    if prepared.get("sens_matched_rules"):
+                        audit_payload["matched_rules"] = prepared["sens_matched_rules"]
+                    if prepared.get("sens_rule_version"):
+                        audit_payload["rule_version"] = prepared["sens_rule_version"]
                     db.update_quarantine_status(
                         job_id=job_id,
                         status="QUARANTINED",
                         policy_action="sensitivity_hold",
-                        audit_entry={
-                            "timestamp": time.time(),
-                            "status": "QUARANTINED",
-                            "policy_action": "sensitivity_hold",
-                            "details": (
-                                f"Compliance hold intercepted {prepared['sens_rating_str']} sensitivity file; "
-                                f"redirected to {prepared['quarantine_dir_name']}"
-                            ),
-                            "sensitivity_rating": prepared["sens_rating_str"],
-                            "sensitivity_score": prepared["sens_score"],
-                            "source_path": prepared["source_rel_path"],
-                            "destination_path": rel_dest,
-                        },
+                        audit_entry=audit_payload,
                     )
             except Exception as audit_err:
                 logging.warning(
@@ -2116,6 +2121,8 @@ def _prepare_chunk_move_item(
     # Downstream Barrier: Evaluate Sensitivity Metadata Before Physical Relocation
     sens_rating = _get_val(content, "sensitivity_rating")
     sens_score = _get_val(content, "sensitivity_score") or 0.0
+    sens_matched_rules = _get_val(content, "sensitivity_matched_rules")
+    sens_rule_version = _get_val(content, "sensitivity_rule_version")
 
     sens_rating_str = str(sens_rating or "LOW").upper()
     auto_ratings = [
@@ -2269,6 +2276,8 @@ def _prepare_chunk_move_item(
         "is_sensitivity_hold": is_sensitivity_hold,
         "sens_rating_str": sens_rating_str,
         "sens_score": sens_score,
+        "sens_matched_rules": sens_matched_rules,
+        "sens_rule_version": sens_rule_version,
         "quarantine_dir_name": quarantine_dir_name,
         "candidate_sha256": candidate_sha256,
         "file_hash": file_hash,
@@ -2404,7 +2413,7 @@ def _execute_special_policy_move(
                 arch_dir, os.path.basename(source_path), source_path
             )
             if not _is_same_path(source_path, arch_dst):
-                archive_final_path, _ = _execute_ledger_move(
+                archive_final_path, archive_post_hash = _execute_ledger_move(
                     moves, session_id, base_dir, source_path, arch_dst, pre_hash
                 )
                 rel_arch_dst = (
@@ -2412,13 +2421,15 @@ def _execute_special_policy_move(
                     if path_resolver is not None
                     else safe_relpath(archive_final_path, base_dir)
                 ).replace("\\", "/")
+                archive_doc_update: dict[str, Any] = {
+                    "type": "document_path",
+                    "args": (base_dir, source_rel_path, rel_arch_dst),
+                }
+                archive_hash = archive_post_hash or pre_hash
+                if archive_hash:
+                    archive_doc_update["file_hash"] = archive_hash
                 with db_lock:
-                    db_updates_batch.append(
-                        {
-                            "type": "document_path",
-                            "args": (base_dir, source_rel_path, rel_arch_dst),
-                        }
-                    )
+                    db_updates_batch.append(archive_doc_update)
             _update_path_map_entry(
                 path_map, source_path, archive_final_path, lock=db_lock
             )
@@ -2593,13 +2604,15 @@ def _execute_special_policy_move(
                 if path_resolver is not None
                 else safe_relpath(actual_q_dst, base_dir)
             ).replace("\\", "/")
+            q_doc_update: dict[str, Any] = {
+                "type": "document_path",
+                "args": (base_dir, source_rel_path, rel_q_dst),
+            }
+            q_hash = post_q_hash or pre_hash or file_hash
+            if q_hash:
+                q_doc_update["file_hash"] = q_hash
             with db_lock:
-                db_updates_batch.append(
-                    {
-                        "type": "document_path",
-                        "args": (base_dir, source_rel_path, rel_q_dst),
-                    }
-                )
+                db_updates_batch.append(q_doc_update)
             _record_policy_quarantine_audit(
                 db,
                 db_lock,
@@ -3060,12 +3073,14 @@ def _execute_prepared_move_group(
                     ),
                 }
             )
-        item_db_updates.append(
-            {
-                "type": "document_path",
-                "args": (base_dir, p["source_rel_path"], rel_dest),
-            }
-        )
+        doc_path_update: dict[str, Any] = {
+            "type": "document_path",
+            "args": (base_dir, p["source_rel_path"], rel_dest),
+        }
+        resolved_doc_hash = post_hash or pre_hash or file_hash
+        if resolved_doc_hash:
+            doc_path_update["file_hash"] = resolved_doc_hash
+        item_db_updates.append(doc_path_update)
 
         p["outcome"] = {
             "state": final_state,
@@ -3395,12 +3410,14 @@ def _stage_disposal_chunk(
             if path_resolver is not None
             else safe_relpath(final_dest, base_dir)
         ).replace("\\", "/")
-        disp_db_updates.append(
-            {
-                "type": "document_path",
-                "args": (base_dir, pd["source_rel_path"], rel_dest),
-            }
-        )
+        disp_doc_update: dict[str, Any] = {
+            "type": "document_path",
+            "args": (base_dir, pd["source_rel_path"], rel_dest),
+        }
+        disp_hash = post_hash or pd["pre_hash"]
+        if disp_hash:
+            disp_doc_update["file_hash"] = disp_hash
+        disp_db_updates.append(disp_doc_update)
         if audit_records is not None:
             with db_lock:
                 audit_records.append(

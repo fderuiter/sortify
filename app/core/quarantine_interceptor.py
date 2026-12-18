@@ -419,6 +419,7 @@ class QuarantineInterceptorService:
         jev_classifier: Any | None = None,
         auto_quarantine_ratings: list[str] | None = None,
         runtime_settings: Any | None = None,
+        sensitivity_evaluator: Any | None = None,
     ):
         self.db = db
         self._policies_explicit = policies is not None
@@ -440,6 +441,27 @@ class QuarantineInterceptorService:
                     exc_info=True,
                 )
                 self.jev_classifier = None
+
+        if sensitivity_evaluator is not None:
+            self.sensitivity_evaluator = sensitivity_evaluator
+        else:
+            try:
+                from app.core.model_registry import SharedModelRegistry
+
+                self.sensitivity_evaluator = (
+                    SharedModelRegistry.get_instance().get_sensitivity_evaluator()
+                )
+            except (ImportError, RuntimeError, OSError, ValueError):
+                try:
+                    from app.core.sensitivity_evaluator import SensitivityEvaluator
+
+                    self.sensitivity_evaluator = SensitivityEvaluator()
+                except (ImportError, RuntimeError, OSError, ValueError):
+                    logger.warning(
+                        "SensitivityEvaluator unavailable; Phase 0 sensitivity hold disabled",
+                        exc_info=True,
+                    )
+                    self.sensitivity_evaluator = None
 
         if auto_quarantine_ratings is not None:
             self.auto_quarantine_ratings = [r.upper() for r in auto_quarantine_ratings]
@@ -1582,43 +1604,69 @@ class QuarantineInterceptorService:
                 )
                 action = "allow"
 
-            # 4b. Upstream Barrier: Jev Pre-Classification & Sensitivity Hold for unguided / default documents
+            # 4b. Upstream Barrier: Dedicated Content-Based Sensitivity Evaluation for unguided / default documents
             if (
                 not is_approved_release
                 and action
                 not in ("redact", "archive", "quarantine", "retain", "unarchive")
-                and self.jev_classifier is not None
+                and self.sensitivity_evaluator is not None
             ):
                 try:
-                    jev_res = self.jev_classifier.classify(
+                    effective_text = (
+                        extracted_text
+                        if (
+                            extracted_text
+                            and not str(extracted_text).startswith("[STATUS:")
+                        )
+                        else None
+                    )
+                    sens_res = self.sensitivity_evaluator.evaluate(
                         file_path=staged_path,
-                        text_content=extracted_text,
+                        text_content=effective_text,
+                        filename=os.path.basename(orig_rel_path)
+                        if orig_rel_path
+                        else None,
                     )
                     sens_rating = (
-                        getattr(jev_res, "sensitivity_rating", "LOW")
-                        if not isinstance(jev_res, dict)
-                        else jev_res.get("sensitivity_rating", "LOW")
+                        getattr(sens_res, "sensitivity_rating", "LOW")
+                        if not isinstance(sens_res, dict)
+                        else sens_res.get("sensitivity_rating", "LOW")
                     ) or "LOW"
                     sens_rating = str(sens_rating).upper()
 
-                    sens_score = (
-                        getattr(jev_res, "sensitivity_score", 0.0)
-                        if not isinstance(jev_res, dict)
-                        else jev_res.get("sensitivity_score", 0.0)
+                    sens_score = float(
+                        (
+                            getattr(sens_res, "sensitivity_score", 0.0)
+                            if not isinstance(sens_res, dict)
+                            else sens_res.get("sensitivity_score", 0.0)
+                        )
+                        or 0.0
                     )
-                    category_val = (
-                        getattr(jev_res, "category", "Uncategorized")
-                        if not isinstance(jev_res, dict)
-                        else jev_res.get("category", "Uncategorized")
+                    matched_rules = list(
+                        (
+                            getattr(sens_res, "matched_rules", [])
+                            if not isinstance(sens_res, dict)
+                            else sens_res.get("matched_rules", [])
+                        )
+                        or []
+                    )
+                    rule_version = str(
+                        (
+                            getattr(sens_res, "rule_version", "")
+                            if not isinstance(sens_res, dict)
+                            else sens_res.get("rule_version", "")
+                        )
+                        or ""
                     )
 
                     auto_ratings = [
                         r.upper() for r in getattr(self, "auto_quarantine_ratings", [])
                     ]
                     if sens_rating in auto_ratings:
+                        rules_preview = ", ".join(matched_rules[:5]) or "none"
                         logger.info(
-                            f"Jev pre-classification assigned sensitivity rating '{sens_rating}' to {orig_rel_path}. "
-                            f"Holding file in quarantine staging on compliance hold."
+                            f"SensitivityEvaluator assigned sensitivity rating '{sens_rating}' to {orig_rel_path} "
+                            f"(rules: {rules_preview}). Holding file in quarantine staging on compliance hold."
                         )
                         _ensure_in_inspection()
                         self.db.update_quarantine_status(
@@ -1630,12 +1678,14 @@ class QuarantineInterceptorService:
                                 "status": "QUARANTINED",
                                 "policy_action": "sensitivity_hold",
                                 "details": (
-                                    f"Jev sensitivity pre-classification assigned {sens_rating} rating "
-                                    f"(score: {sens_score:.2f}); retained in quarantine staging on compliance hold"
+                                    f"SensitivityEvaluator assigned {sens_rating} rating "
+                                    f"(score: {sens_score:.2f}, rules: {rules_preview}); "
+                                    f"retained in quarantine staging on compliance hold"
                                 ),
                                 "sensitivity_rating": sens_rating,
                                 "sensitivity_score": sens_score,
-                                "category": category_val,
+                                "matched_rules": matched_rules,
+                                "rule_version": rule_version,
                             },
                         )
                         rec = self.db.get_quarantine_record(job_id)
@@ -1644,9 +1694,9 @@ class QuarantineInterceptorService:
                         record["status"] = "QUARANTINED"
                         record["policy_action"] = "sensitivity_hold"
                         return validate_quarantine_record(record)
-                except Exception as jev_err:
+                except Exception as sens_err:
                     logger.warning(
-                        f"Jev pre-classification warning for {orig_rel_path}: {jev_err}",
+                        f"Sensitivity evaluation warning for {orig_rel_path}: {sens_err}",
                         exc_info=True,
                     )
 

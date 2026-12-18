@@ -168,26 +168,44 @@ def check_ai_status(settings) -> tuple[bool, str | None]:
         if not model_dir or not os.path.exists(os.path.join(model_dir, "config.json")):
             if is_sandboxed:
                 raise ValueError(
-                    "AI generative model weights are missing or corrupt in sandboxed execution."
+                    "AI embedding model weights are missing or corrupt in sandboxed execution."
                 )
             return (
                 False,
-                "AI generative model weights are missing or corrupt. Running in fallback rule-based sorting state.",
+                "AI embedding model weights are missing or corrupt. Running in fallback rule-based sorting state.",
             )
 
         from app.core.shared_registry import SharedModelRegistry
 
         registry = SharedModelRegistry.get_instance()
         try:
-            registry.verify_integrity("generative_naming", model_dir)
+            registry.verify_integrity("model_download", model_dir)
         except Exception as e:  # noqa: BLE001 - any failure is reported as unhealthy
             if is_sandboxed:
                 raise ValueError(
-                    f"AI generative model integrity check failed in sandboxed execution: {str(e)}"
+                    f"AI embedding model integrity check failed in sandboxed execution: {str(e)}"
                 )
             return (
                 False,
-                f"AI generative model integrity check failed: {str(e)}. Running in fallback rule-based sorting state.",
+                f"AI embedding model integrity check failed: {str(e)}. Running in fallback rule-based sorting state.",
+            )
+
+    if getattr(settings, "SORTING_STRATEGY", "default") == "generative":
+        from app.core.downloader import inspect_generative_runtime_state
+
+        gen_state = inspect_generative_runtime_state(settings=settings)
+        if not gen_state.get("gguf_valid", False) or not gen_state.get("ready", False):
+            detail = str(
+                gen_state.get("detail")
+                or "AI generative model weights are missing or corrupt."
+            )
+            if is_sandboxed:
+                raise ValueError(
+                    f"AI generative model integrity check failed in sandboxed execution: {detail}"
+                )
+            return (
+                False,
+                f"AI generative model integrity check failed: {detail} Running in fallback rule-based sorting state.",
             )
 
     if not os.path.exists(craft_model) or not os.path.exists(lang_model):

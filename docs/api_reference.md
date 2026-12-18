@@ -292,6 +292,10 @@ This document is automatically generated. Do not edit manually.
 
 ::: app.core.semantic_embeddings
 
+## `app.core.sensitivity_evaluator`
+
+::: app.core.sensitivity_evaluator
+
 ## `app.core.services`
 
 ::: app.core.services

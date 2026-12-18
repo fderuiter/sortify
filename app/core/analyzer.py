@@ -1784,6 +1784,87 @@ class IncrementalAnalyzer:
 
             _lookup_jev_result = _build_jev_results_lookup(jev_results)
 
+            from app.core.model_registry import SharedModelRegistry
+            from app.core.sensitivity_evaluator import (
+                SensitivityEvaluationResult,
+                compare_sensitivity_ratings,
+            )
+
+            sensitivity_evaluator = (
+                SharedModelRegistry.get_instance().get_sensitivity_evaluator()
+            )
+            sensitivity_results_map: dict[str, SensitivityEvaluationResult] = {}
+
+            def _evaluate_file_sensitivity(
+                file_key: str,
+                abs_path: str,
+                text_content: str | None = None,
+            ) -> SensitivityEvaluationResult | None:
+                if file_key in sensitivity_results_map:
+                    return sensitivity_results_map[file_key]
+                if sensitivity_evaluator is None:
+                    return None
+                try:
+                    res = sensitivity_evaluator.evaluate(
+                        abs_path,
+                        text_content=text_content,
+                        filename=os.path.basename(file_key) if file_key else None,
+                    )
+                    sensitivity_results_map[file_key] = res
+                    return res
+                except Exception as sens_err:
+                    logging.warning(
+                        f"SensitivityEvaluator evaluation failed for '{file_key}': {sens_err}",
+                        exc_info=True,
+                    )
+                    return None
+
+            def _apply_sensitivity_to_jev_model(
+                jev_model: Any | None,
+                sens_res: SensitivityEvaluationResult | None,
+                *,
+                caller_provided: bool,
+            ) -> Any:
+                if sens_res is None:
+                    return jev_model
+                if jev_model is None:
+                    return validate_jev_classification_result(
+                        {
+                            "category": "Unclassified",
+                            "sensitivity_rating": sens_res.sensitivity_rating,
+                            "sensitivity_score": sens_res.sensitivity_score,
+                            "archival_priority": 3,
+                            "archival_priority_score": 0.0,
+                            "confidence": 0.0,
+                            "is_classified": False,
+                            "metadata": {
+                                "sensitivity_matched_rules": list(
+                                    sens_res.matched_rules
+                                ),
+                                "sensitivity_rule_version": sens_res.rule_version,
+                            },
+                        }
+                    )
+                base_model = validate_jev_classification_result(jev_model)
+                if (
+                    caller_provided
+                    and compare_sensitivity_ratings(
+                        base_model.sensitivity_rating, sens_res.sensitivity_rating
+                    )
+                    > 0
+                ):
+                    return base_model
+                merged_meta = dict(base_model.metadata or {})
+                merged_meta["sensitivity_matched_rules"] = list(sens_res.matched_rules)
+                merged_meta["sensitivity_rule_version"] = sens_res.rule_version
+                return base_model.model_copy(
+                    update={
+                        "sensitivity_rating": sens_res.sensitivity_rating,
+                        "sensitivity_score": sens_res.sensitivity_score,
+                        "metadata": merged_meta,
+                    }
+                )
+
             for d in docs:
                 if cancel_check and cancel_check():
                     return SortingPlan()
@@ -2051,7 +2132,15 @@ class IncrementalAnalyzer:
 
                 if jev_res:
                     jev_model = validate_jev_classification_result(jev_res)
-                    sens_upper = str(jev_model.sensitivity_rating or "LOW").upper()
+                    sens_res = _evaluate_file_sensitivity(
+                        f, abs_f, text_content=None if status_match else doc
+                    )
+                    effective_jev_model = _apply_sensitivity_to_jev_model(
+                        jev_model, sens_res, caller_provided=True
+                    )
+                    sens_upper = str(
+                        effective_jev_model.sensitivity_rating or "LOW"
+                    ).upper()
                     if (
                         sens_upper in auto_quarantine_ratings
                         and not _is_content_approved_for_release(
@@ -2061,52 +2150,37 @@ class IncrementalAnalyzer:
                         )
                     ):
                         jev_plan_files.append(
-                            (f, quarantine_dir_name, jev_model, status_match)
+                            (f, quarantine_dir_name, effective_jev_model, status_match)
                         )
                         continue
                     if target is not None:
                         historical_overrides[f] = (target, status_match)
                 elif auto_quarantine_ratings:
-                    try:
-                        from app.core.shared_registry import SharedModelRegistry
-
-                        jev_engine = (
-                            SharedModelRegistry.get_instance().get_jev_classifier()
-                        )
-                        if jev_engine:
-                            auto_jev_res = jev_engine.classify(
-                                abs_f,
-                                text_content=None if status_match else doc,
+                    sens_res = _evaluate_file_sensitivity(
+                        f, abs_f, text_content=None if status_match else doc
+                    )
+                    if sens_res is not None:
+                        sens_upper = str(sens_res.sensitivity_rating or "LOW").upper()
+                        if (
+                            sens_upper in auto_quarantine_ratings
+                            and not _is_content_approved_for_release(
+                                self.db,
+                                base_dir=abs_src_root,
+                                file_path=abs_f,
                             )
-                            if auto_jev_res:
-                                auto_jev_model = validate_jev_classification_result(
-                                    auto_jev_res
+                        ):
+                            auto_sens_model = _apply_sensitivity_to_jev_model(
+                                None, sens_res, caller_provided=False
+                            )
+                            jev_plan_files.append(
+                                (
+                                    f,
+                                    quarantine_dir_name,
+                                    auto_sens_model,
+                                    status_match,
                                 )
-                                sens_upper = str(
-                                    auto_jev_model.sensitivity_rating or "LOW"
-                                ).upper()
-                                if (
-                                    sens_upper in auto_quarantine_ratings
-                                    and not _is_content_approved_for_release(
-                                        self.db,
-                                        base_dir=abs_src_root,
-                                        file_path=abs_f,
-                                    )
-                                ):
-                                    jev_plan_files.append(
-                                        (
-                                            f,
-                                            quarantine_dir_name,
-                                            auto_jev_model,
-                                            status_match,
-                                        )
-                                    )
-                                    continue
-                    except Exception as e:
-                        logging.warning(
-                            f"Auto-quarantine Jev sensitivity evaluation failed for '{f}': {e}",
-                            exc_info=True,
-                        )
+                            )
+                            continue
                     if target is not None:
                         historical_overrides[f] = (target, status_match)
                 else:
@@ -2192,14 +2266,20 @@ class IncrementalAnalyzer:
                         and base_rel_r not in processed_files
                     ):
                         v_jev_model = validate_jev_classification_result(v_jev)
-                        sens_upper = str(
-                            v_jev_model.sensitivity_rating or "LOW"
-                        ).upper()
                         abs_r = (
                             os.path.join(src_r, rel_r)
                             if src_r and not os.path.isabs(rel_r)
                             else rel_r
                         )
+                        sens_res_r = _evaluate_file_sensitivity(
+                            f_path, abs_r, text_content=None
+                        )
+                        effective_v_jev_model = _apply_sensitivity_to_jev_model(
+                            v_jev_model, sens_res_r, caller_provided=True
+                        )
+                        sens_upper = str(
+                            effective_v_jev_model.sensitivity_rating or "LOW"
+                        ).upper()
                         if (
                             sens_upper in auto_quarantine_ratings
                             and not _is_content_approved_for_release(
@@ -2209,7 +2289,12 @@ class IncrementalAnalyzer:
                             )
                         ):
                             jev_plan_files.append(
-                                (f_path, quarantine_dir_name, v_jev_model, None)
+                                (
+                                    f_path,
+                                    quarantine_dir_name,
+                                    effective_v_jev_model,
+                                    None,
+                                )
                             )
                             processed_files.add(f_path.replace("\\", "/"))
                             processed_files.add(norm_rel_r)
@@ -2325,11 +2410,29 @@ class IncrementalAnalyzer:
                                 and caller_jev_model.confidence > 0.0
                                 and caller_jev_model.category != "Unclassified"
                             ):
+                                abs_f_caller = abs_paths_map.get(f) or (
+                                    os.path.join(base_dir, f)
+                                    if base_dir and not os.path.isabs(f)
+                                    else f
+                                )
+                                doc_text_caller = (
+                                    ai_documents[idx]
+                                    if idx < len(ai_documents)
+                                    else unclassified_docs_map.get(f)
+                                )
+                                sens_res_caller = _evaluate_file_sensitivity(
+                                    f, abs_f_caller, text_content=doc_text_caller
+                                )
+                                merged_caller_jev = _apply_sensitivity_to_jev_model(
+                                    caller_jev_model,
+                                    sens_res_caller,
+                                    caller_provided=True,
+                                )
                                 jev_plan_files.append(
                                     (
                                         f,
-                                        caller_jev_model.category,
-                                        caller_jev_model,
+                                        merged_caller_jev.category,
+                                        merged_caller_jev,
                                         None,
                                     )
                                 )
@@ -2384,9 +2487,15 @@ class IncrementalAnalyzer:
                                         and confidence > 0.0
                                         and cat != "Unclassified"
                                     ):
-                                        jev_plan_files.append(
-                                            (f, cat, fallback_res, None)
+                                        sens_res_fb = _evaluate_file_sensitivity(
+                                            f, abs_f, text_content=doc_text
                                         )
+                                        merged_fb = _apply_sensitivity_to_jev_model(
+                                            fallback_res,
+                                            sens_res_fb,
+                                            caller_provided=False,
+                                        )
+                                        jev_plan_files.append((f, cat, merged_fb, None))
                                         processed_jev_files.add(norm_f)
                                         continue
                         except Exception as e:
@@ -2818,6 +2927,8 @@ class IncrementalAnalyzer:
 
                 strategy = clustering_registry.get_strategy(active_strategy_name)
                 if strategy:
+                    if hasattr(strategy, "embedding_model_path") and self.model_path:
+                        cast(Any, strategy).embedding_model_path = self.model_path
                     if hasattr(strategy, "set_db_context"):
                         cast(Any, strategy).set_db_context(self.db, base_dir)
                     else:
@@ -2903,31 +3014,18 @@ class IncrementalAnalyzer:
                                 and not getattr(strategy, "_gguf_active", False)
                                 and not is_prompt_dump_enabled()
                             ):
-                                m_path = getattr(strategy, "model_path", None)
-                                if not m_path or not os.path.exists(m_path):
-                                    cast(Any, strategy)._record_degraded_fallback(
-                                        f"Model path does not exist: '{m_path}'"
-                                    )
+                                validate_fn = getattr(
+                                    strategy,
+                                    "_validate_generative_runtime_before_plan",
+                                    None,
+                                )
+                                if callable(validate_fn):
+                                    validate_fn()
                                 else:
-                                    try:
-                                        from app.core.exceptions import (
-                                            HashVerificationError,
-                                        )
-                                        from app.core.shared_registry import (
-                                            SharedModelRegistry,
-                                        )
-
-                                        SharedModelRegistry.get_instance().verify_integrity(
-                                            "generative_naming", m_path
-                                        )
-                                    except (
-                                        OSError,
-                                        ValueError,
-                                        RuntimeError,
-                                        HashVerificationError,
-                                    ) as e:
+                                    m_path = getattr(strategy, "model_path", None)
+                                    if not m_path or not os.path.exists(m_path):
                                         cast(Any, strategy)._record_degraded_fallback(
-                                            str(e)
+                                            f"Model path does not exist: '{m_path}'"
                                         )
 
                     # Data Boundary Safeguard: Clear/Garbage collect pre_fetched_corpus decrypted data immediately
@@ -3110,6 +3208,13 @@ class IncrementalAnalyzer:
                         arch_prio = jev_res.archival_priority
                         arch_score = jev_res.archival_priority_score
                         conf_val = jev_res.confidence
+                        jev_meta = (
+                            jev_res.metadata
+                            if isinstance(getattr(jev_res, "metadata", None), dict)
+                            else {}
+                        )
+                        sens_rules = jev_meta.get("sensitivity_matched_rules")
+                        sens_ver = jev_meta.get("sensitivity_rule_version")
 
                         node_data = {
                             "__type__": "file",
@@ -3119,6 +3224,8 @@ class IncrementalAnalyzer:
                             "category": cat_val,
                             "sensitivity_rating": sens_val,
                             "sensitivity_score": sens_score,
+                            "sensitivity_matched_rules": sens_rules,
+                            "sensitivity_rule_version": sens_ver,
                             "archival_priority": arch_prio,
                             "archival_priority_score": arch_score,
                             "confidence": conf_val,
