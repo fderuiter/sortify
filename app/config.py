@@ -172,6 +172,9 @@ _AdvisoryFallbackPolicy: TypeAlias = Literal["strict", "permissive"]
 _VisionEngine: TypeAlias = Literal["easyocr"]
 _ConflictPolicy: TypeAlias = Literal["skip", "rename", "overwrite"]
 _MoveErrorPolicy: TypeAlias = Literal["rollback", "partial_commit"]
+_AmbiguousRoutingPolicy: TypeAlias = Literal[
+    "hold_in_place", "prompt", "move_to_folder"
+]
 _DuplicateAction: TypeAlias = Literal["off", "review", "skip", "stage", "trash"]
 _DaemonNotificationLevel: TypeAlias = Literal["info", "warning", "error"]
 
@@ -182,6 +185,7 @@ _ADVISORY_FALLBACK_POLICY_CHOICES: tuple[str, ...] = get_args(_AdvisoryFallbackP
 _VISION_ENGINE_CHOICES: tuple[str, ...] = get_args(_VisionEngine)
 _CONFLICT_POLICY_CHOICES: tuple[str, ...] = get_args(_ConflictPolicy)
 _MOVE_ERROR_POLICY_CHOICES: tuple[str, ...] = get_args(_MoveErrorPolicy)
+_AMBIGUOUS_ROUTING_POLICY_CHOICES: tuple[str, ...] = get_args(_AmbiguousRoutingPolicy)
 _DUPLICATE_ACTION_CHOICES: tuple[str, ...] = get_args(_DuplicateAction)
 _DAEMON_NOTIFICATION_LEVEL_CHOICES: tuple[str, ...] = get_args(_DaemonNotificationLevel)
 
@@ -993,6 +997,22 @@ class Settings(BaseSettings):
             "for targeted retry."
         ),
     )
+    AMBIGUOUS_ROUTING_POLICY: Annotated[
+        _AmbiguousRoutingPolicy,
+        _choice_before_validator(
+            "AMBIGUOUS_ROUTING_POLICY", _AMBIGUOUS_ROUTING_POLICY_CHOICES
+        ),
+    ] = Field(
+        default="hold_in_place",
+        description=(
+            "Policy for ambiguous or low-confidence files during sorting: "
+            "'hold_in_place' keeps uncertain files at their original paths and queues "
+            "them in the local review queue (default), 'prompt' asks interactively when "
+            "possible (falling back to 'hold_in_place' during unattended runs), and "
+            "'move_to_folder' restores legacy moves into literal Review Required or "
+            "Miscellaneous folders."
+        ),
+    )
     DUPLICATE_ACTION: _DuplicateAction = Field(
         default="off",
         description=(
@@ -1237,6 +1257,14 @@ class Settings(BaseSettings):
     def validate_conflict_policy(cls, v: str) -> str:
         """Validate that CONFLICT_POLICY is 'skip', 'rename', or 'overwrite'."""
         return _validate_choice(v, "CONFLICT_POLICY", _CONFLICT_POLICY_CHOICES)
+
+    @field_validator("AMBIGUOUS_ROUTING_POLICY")
+    @classmethod
+    def validate_ambiguous_routing_policy(cls, v: str) -> str:
+        """Validate that AMBIGUOUS_ROUTING_POLICY is 'hold_in_place', 'prompt', or 'move_to_folder'."""
+        return _validate_choice(
+            v, "AMBIGUOUS_ROUTING_POLICY", _AMBIGUOUS_ROUTING_POLICY_CHOICES
+        )
 
     @field_validator("DUPLICATE_ACTION", mode="before")
     @classmethod

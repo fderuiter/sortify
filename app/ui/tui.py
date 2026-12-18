@@ -4390,6 +4390,27 @@ class AutoSorterTUI(
             _on_vault_closed,
         )
 
+    def action_open_review_queue(self) -> None:
+        """Open the Review Queue Modal Screen for held ambiguous files."""
+        db = self.app_session.db if self.app_session else None
+        base_dir = self.base_dir
+        runtime_settings = getattr(self, "settings", None)
+
+        def _on_review_closed(changed: bool | None) -> None:
+            if changed and getattr(self, "base_dir", None):
+                self.action_scan_directory()
+
+        from app.ui.modals.review_queue import ReviewQueueModal
+
+        self.push_screen(
+            ReviewQueueModal(
+                db=db,
+                base_dir=base_dir,
+                runtime_settings=runtime_settings,
+            ),
+            _on_review_closed,
+        )
+
     @on(Button.Pressed, "#btn-cta-select-dir")
     def on_btn_cta_select_dir_pressed(self) -> None:
         """Handle Choose Directory CTA button press."""

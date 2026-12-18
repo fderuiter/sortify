@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "fb6bfc83cce278287fa0eeccb9ccfc59b450f39870ce4a6f18f069037767f696"
+    "checksum": "bb5dd112877a56fa6e294829bd68019d84dc4584c0dde2ec86ab51fbee944fc2"
   },
   "classes": [
     {
@@ -778,6 +778,65 @@
     {
       "async": false,
       "decorators": [],
+      "name": "approve_review_queue_item",
+      "parameters": [
+        {
+          "annotation": "Any",
+          "default": null,
+          "name": "db"
+        },
+        {
+          "annotation": "int",
+          "default": null,
+          "name": "item_id"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "target_folder"
+        },
+        {
+          "annotation": "Any",
+          "default": "None",
+          "name": "settings"
+        }
+      ],
+      "returns": "dict[str, Any]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "compute_review_file_hash",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "abs_path"
+        }
+      ],
+      "returns": "str"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "dismiss_review_queue_item",
+      "parameters": [
+        {
+          "annotation": "Any",
+          "default": null,
+          "name": "db"
+        },
+        {
+          "annotation": "int",
+          "default": null,
+          "name": "item_id"
+        }
+      ],
+      "returns": "dict[str, Any]"
+    },
+    {
+      "async": false,
+      "decorators": [],
       "name": "drop_scope",
       "parameters": [
         {
@@ -814,6 +873,42 @@
     {
       "async": false,
       "decorators": [],
+      "name": "extract_ambiguous_items",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "base_dir"
+        },
+        {
+          "annotation": "Any",
+          "default": null,
+          "name": "plan"
+        }
+      ],
+      "returns": "tuple[dict[str, Any], list[dict[str, Any]]]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "is_ambiguous_plan_node",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "folder_path"
+        },
+        {
+          "annotation": "Any",
+          "default": null,
+          "name": "node"
+        }
+      ],
+      "returns": "bool"
+    },
+    {
+      "async": false,
+      "decorators": [],
       "name": "is_rerooted_destination",
       "parameters": [
         {
@@ -841,6 +936,29 @@
         }
       ],
       "returns": "RollbackOutcome"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "record_held_items",
+      "parameters": [
+        {
+          "annotation": "Any",
+          "default": null,
+          "name": "db"
+        },
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "base_dir"
+        },
+        {
+          "annotation": "list[dict[str, Any]]",
+          "default": null,
+          "name": "held_candidates"
+        }
+      ],
+      "returns": "list[dict[str, Any]]"
     },
     {
       "async": false,

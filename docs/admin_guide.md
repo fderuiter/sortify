@@ -303,6 +303,13 @@ Resolution strategy when a destination file already exists: 'skip' leaves the so
 
 Failure handling policy during physical file moves: 'rollback' unwinds the entire batch atomically on error (headless/CLI default), while 'partial_commit' preserves verified moves and records failed items for targeted retry.
 
+### `AMBIGUOUS_ROUTING_POLICY`
+- **Type**: `str`
+- **Default**: `'hold_in_place'`
+- **Allowed**: `hold_in_place`, `prompt`, `move_to_folder`
+
+Policy for ambiguous or low-confidence files during sorting: 'hold_in_place' keeps uncertain files at their original paths and queues them in the local review queue (default), 'prompt' asks interactively when possible (falling back to 'hold_in_place' during unattended runs), and 'move_to_folder' restores legacy moves into literal Review Required or Miscellaneous folders.
+
 ### `DUPLICATE_ACTION`
 - **Type**: `str`
 - **Default**: `'off'`
@@ -598,14 +605,14 @@ usage: sortify [-h] [-q] [--no-color] [--demo] [--smoke-test] [--json]
                [--settings-file SETTINGS_FILE | --profile PROFILE]
                [--create-profile] [--duplicates {off,review,skip,stage,trash}]
                [--detect-original-by {first_seen,-first_seen,name,-name,created,-created,lastmodified,-lastmodified}]
-               {sort,scan,config,undo,drop,daemon,diagnostics,ledger,model,quarantine,rules}
+               {sort,scan,config,undo,drop,daemon,diagnostics,ledger,model,quarantine,review,rules}
                ...
 
 Sortify: sort a folder of documents into topic
 folders, offline. Every move can be undone.
 
 positional arguments:
-  {sort,scan,config,undo,drop,daemon,diagnostics,ledger,model,quarantine,rules}
+  {sort,scan,config,undo,drop,daemon,diagnostics,ledger,model,quarantine,review,rules}
                         Available subcommands
     sort                Run document sorting in headless batch processing mode
     scan                Run directory scanning and analysis without moving
@@ -623,6 +630,8 @@ positional arguments:
                         weights
     quarantine          Manage compliance quarantine staging, inspection, and
                         release
+    review              Inspect and resolve held ambiguous files in the local
+                        review queue
     rules               Manage, import, or export routing rules (global or
                         folder-scoped)
 
@@ -3096,6 +3105,226 @@ options:
                         prompting
   --dry-run             Preview quarantine items that would be dismissed
                         without modifying files or database
+```
+
+##### `review`
+```text
+usage: sortify review [-h] [--settings-file SETTINGS_FILE | --profile PROFILE]
+                      [--create-profile] [-q] [--no-color] [--json]
+                      [--accept-ai-consent | --decline-ai-consent]
+                      [--defer-model-download] [--prefetch-without-runtime]
+                      [--skip-wizard] [--non-interactive]
+                      {list,approve,move,dismiss} ...
+
+positional arguments:
+  {list,approve,move,dismiss}
+                        Review queue subcommands
+    list                List held ambiguous files in the review queue
+    approve             Approve a suggested folder (or override with --folder)
+                        and move the held file
+    move                Move a held review item to an explicitly chosen
+                        destination folder
+    dismiss             Dismiss a held review item, leaving the file in place
+
+options:
+  -h, --help            show this help message and exit
+  --settings-file SETTINGS_FILE
+                        Path to an explicit Sortify settings.json file
+  --profile PROFILE     Named configuration profile under
+                        ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
+  -q, --quiet           Suppress informational prints and non-essential
+                        progress output
+  --no-color            Disable ANSI color and style formatting
+  --json                Output response in structured JSON format
+  --accept-ai-consent   Pre-configure AI consent as granted and bypass
+                        onboarding wizard
+  --decline-ai-consent  Pre-configure AI consent as declined and bypass
+                        onboarding wizard
+  --defer-model-download
+                        Skip automatic AI model download and use local
+                        keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
+  --skip-wizard         Bypass onboarding wizard modal during startup
+  --non-interactive     Run in non-interactive mode and bypass interactive
+                        modal dialogs
+```
+
+###### `review list`
+```text
+usage: sortify review list [-h]
+                           [--settings-file SETTINGS_FILE | --profile PROFILE]
+                           [--create-profile] [-q] [--no-color] [--json]
+                           [--accept-ai-consent | --decline-ai-consent]
+                           [--defer-model-download]
+                           [--prefetch-without-runtime] [--skip-wizard]
+                           [--non-interactive] [--db-path DB_PATH]
+                           [--status {pending,approved,dismissed,all}]
+                           [--base-dir BASE_DIR]
+
+options:
+  -h, --help            show this help message and exit
+  --settings-file SETTINGS_FILE
+                        Path to an explicit Sortify settings.json file
+  --profile PROFILE     Named configuration profile under
+                        ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
+  -q, --quiet           Suppress informational prints and non-essential
+                        progress output
+  --no-color            Disable ANSI color and style formatting
+  --json                Output response in structured JSON format
+  --accept-ai-consent   Pre-configure AI consent as granted and bypass
+                        onboarding wizard
+  --decline-ai-consent  Pre-configure AI consent as declined and bypass
+                        onboarding wizard
+  --defer-model-download
+                        Skip automatic AI model download and use local
+                        keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
+  --skip-wizard         Bypass onboarding wizard modal during startup
+  --non-interactive     Run in non-interactive mode and bypass interactive
+                        modal dialogs
+  --db-path DB_PATH     Path to local SQLite database file
+  --status {pending,approved,dismissed,all}
+                        Filter items by review status (default: pending)
+  --base-dir BASE_DIR   Filter items by workspace base directory
+```
+
+###### `review approve`
+```text
+usage: sortify review approve [-h]
+                              [--settings-file SETTINGS_FILE | --profile PROFILE]
+                              [--create-profile] [-q] [--no-color] [--json]
+                              [--accept-ai-consent | --decline-ai-consent]
+                              [--defer-model-download]
+                              [--prefetch-without-runtime] [--skip-wizard]
+                              [--non-interactive] [--db-path DB_PATH]
+                              [--folder FOLDER]
+                              ID
+
+positional arguments:
+  ID                    Review queue item ID
+
+options:
+  -h, --help            show this help message and exit
+  --settings-file SETTINGS_FILE
+                        Path to an explicit Sortify settings.json file
+  --profile PROFILE     Named configuration profile under
+                        ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
+  -q, --quiet           Suppress informational prints and non-essential
+                        progress output
+  --no-color            Disable ANSI color and style formatting
+  --json                Output response in structured JSON format
+  --accept-ai-consent   Pre-configure AI consent as granted and bypass
+                        onboarding wizard
+  --decline-ai-consent  Pre-configure AI consent as declined and bypass
+                        onboarding wizard
+  --defer-model-download
+                        Skip automatic AI model download and use local
+                        keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
+  --skip-wizard         Bypass onboarding wizard modal during startup
+  --non-interactive     Run in non-interactive mode and bypass interactive
+                        modal dialogs
+  --db-path DB_PATH     Path to local SQLite database file
+  --folder FOLDER       Optional destination folder override (uses suggested
+                        folder if omitted)
+```
+
+###### `review move`
+```text
+usage: sortify review move [-h]
+                           [--settings-file SETTINGS_FILE | --profile PROFILE]
+                           [--create-profile] [-q] [--no-color] [--json]
+                           [--accept-ai-consent | --decline-ai-consent]
+                           [--defer-model-download]
+                           [--prefetch-without-runtime] [--skip-wizard]
+                           [--non-interactive] [--db-path DB_PATH] --folder
+                           FOLDER
+                           ID
+
+positional arguments:
+  ID                    Review queue item ID
+
+options:
+  -h, --help            show this help message and exit
+  --settings-file SETTINGS_FILE
+                        Path to an explicit Sortify settings.json file
+  --profile PROFILE     Named configuration profile under
+                        ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
+  -q, --quiet           Suppress informational prints and non-essential
+                        progress output
+  --no-color            Disable ANSI color and style formatting
+  --json                Output response in structured JSON format
+  --accept-ai-consent   Pre-configure AI consent as granted and bypass
+                        onboarding wizard
+  --decline-ai-consent  Pre-configure AI consent as declined and bypass
+                        onboarding wizard
+  --defer-model-download
+                        Skip automatic AI model download and use local
+                        keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
+  --skip-wizard         Bypass onboarding wizard modal during startup
+  --non-interactive     Run in non-interactive mode and bypass interactive
+                        modal dialogs
+  --db-path DB_PATH     Path to local SQLite database file
+  --folder FOLDER       Destination folder relative to the item's workspace
+```
+
+###### `review dismiss`
+```text
+usage: sortify review dismiss [-h]
+                              [--settings-file SETTINGS_FILE | --profile PROFILE]
+                              [--create-profile] [-q] [--no-color] [--json]
+                              [--accept-ai-consent | --decline-ai-consent]
+                              [--defer-model-download]
+                              [--prefetch-without-runtime] [--skip-wizard]
+                              [--non-interactive] [--db-path DB_PATH]
+                              ID
+
+positional arguments:
+  ID                    Review queue item ID
+
+options:
+  -h, --help            show this help message and exit
+  --settings-file SETTINGS_FILE
+                        Path to an explicit Sortify settings.json file
+  --profile PROFILE     Named configuration profile under
+                        ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
+  -q, --quiet           Suppress informational prints and non-essential
+                        progress output
+  --no-color            Disable ANSI color and style formatting
+  --json                Output response in structured JSON format
+  --accept-ai-consent   Pre-configure AI consent as granted and bypass
+                        onboarding wizard
+  --decline-ai-consent  Pre-configure AI consent as declined and bypass
+                        onboarding wizard
+  --defer-model-download
+                        Skip automatic AI model download and use local
+                        keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
+  --skip-wizard         Bypass onboarding wizard modal during startup
+  --non-interactive     Run in non-interactive mode and bypass interactive
+                        modal dialogs
+  --db-path DB_PATH     Path to local SQLite database file
 ```
 
 ##### `rules`

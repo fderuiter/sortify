@@ -434,6 +434,13 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             paused = curr_state == DaemonState.PAUSED
             running = curr_state != DaemonState.STOPPED
 
+        pending_review_count = 0
+        app_session = getattr(self, "_app_session", None)
+        db = getattr(app_session, "db", None) if app_session is not None else None
+        if db is not None and hasattr(db, "count_pending_review_items"):
+            with contextlib.suppress(OSError, RuntimeError, ValueError):
+                pending_review_count = int(db.count_pending_review_items(self.base_dir))
+
         return {
             "status": curr_state.value,
             "is_paused": paused,
@@ -446,6 +453,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             "active_triage_paths": active_triages,
             "is_moving": self.is_moving,
             "pending_dirty": self.pending_dirty,
+            "pending_review_count": pending_review_count,
             "uptime_seconds": round(uptime, 2),
         }
 
@@ -571,6 +579,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         staged = list(getattr(result, "staged", None) or [])
         trashed = list(getattr(result, "trashed", None) or [])
         quarantined = list(getattr(result, "quarantined", None) or [])
+        held = list(getattr(result, "held", None) or [])
         skipped = list(getattr(result, "skipped", None) or [])
 
         has_primary_action = bool(moved or staged or trashed)
@@ -578,8 +587,10 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             outcome_label = "failed"
         elif cancelled or state == PipelineLifecycleState.CANCELLED:
             outcome_label = "cancelled"
-        elif quarantined and not has_primary_action and not skipped:
+        elif quarantined and not has_primary_action and not skipped and not held:
             outcome_label = "quarantined"
+        elif held and not has_primary_action and not quarantined:
+            outcome_label = "held"
         elif skipped and not has_primary_action and not quarantined:
             outcome_label = "skipped"
         else:
@@ -1896,6 +1907,17 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         exec_kwargs: dict[str, Any] = {}
         if not acquire_locks:
             exec_kwargs["acquire_locks"] = False
+        raw_ambig = (
+            str(
+                getattr(self.settings, "AMBIGUOUS_ROUTING_POLICY", "hold_in_place")
+                or "hold_in_place"
+            )
+            .strip()
+            .lower()
+        )
+        exec_kwargs["ambiguous_routing_policy"] = (
+            "move_to_folder" if raw_ambig == "move_to_folder" else "hold_in_place"
+        )
         outcome = pipeline.execute(
             plan,
             move_context=self.scoped_move_phase,
@@ -3212,13 +3234,43 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             exec_kwargs: dict[str, Any] = {}
             if not acquire_locks:
                 exec_kwargs["acquire_locks"] = False
+            raw_ambig = (
+                str(
+                    getattr(self.settings, "AMBIGUOUS_ROUTING_POLICY", "hold_in_place")
+                    or "hold_in_place"
+                )
+                .strip()
+                .lower()
+            )
+            exec_kwargs["ambiguous_routing_policy"] = (
+                "move_to_folder" if raw_ambig == "move_to_folder" else "hold_in_place"
+            )
             slow_outcome = pipeline.execute(
                 slow_path_plan,
                 move_context=self.scoped_move_phase,
                 **exec_kwargs,
             )
+            held_count = len(getattr(slow_outcome, "held", None) or [])
+            pending_review = 0
+            if (
+                app_session is not None
+                and getattr(app_session, "db", None) is not None
+                and hasattr(app_session.db, "count_pending_review_items")
+            ):
+                with contextlib.suppress(OSError, RuntimeError, ValueError):
+                    pending_review = int(
+                        app_session.db.count_pending_review_items(self.base_dir)
+                    )
+            if held_count > 0:
+                self._record_activity(
+                    "held",
+                    self.base_dir,
+                    f"Slow-path AI held {held_count} ambiguous file(s) in place "
+                    f"({pending_review} pending review).",
+                )
             logger.info(
-                f"Phase 2 (Slow-Path AI) completed successfully: {slow_outcome.summary}"
+                f"Phase 2 (Slow-Path AI) completed successfully: {slow_outcome.summary} "
+                f"(held={held_count}, pending_review={pending_review})"
             )
 
         except Exception as e:
@@ -4029,6 +4081,20 @@ def run_all_watch_directories(
                             "status": "ok",
                             "moved_count": 0,
                             "quarantined_count": 0,
+                            "held_count": 0,
+                            "pending_review_count": (
+                                int(
+                                    app_session.db.count_pending_review_items(
+                                        validated_dir
+                                    )
+                                )
+                                if app_session is not None
+                                and getattr(app_session, "db", None) is not None
+                                and hasattr(
+                                    app_session.db, "count_pending_review_items"
+                                )
+                                else 0
+                            ),
                             "staged_count": 0,
                             "trashed_count": 0,
                             "failed_count": 0,
@@ -4041,17 +4107,42 @@ def run_all_watch_directories(
                         "Scheduled sweep: no files found to organize.",
                     )
                 else:
+                    raw_sweep_ambig = (
+                        str(
+                            getattr(
+                                settings, "AMBIGUOUS_ROUTING_POLICY", "hold_in_place"
+                            )
+                            or "hold_in_place"
+                        )
+                        .strip()
+                        .lower()
+                    )
+                    sweep_ambig_policy = (
+                        "move_to_folder"
+                        if raw_sweep_ambig == "move_to_folder"
+                        else "hold_in_place"
+                    )
                     outcome = pipeline.execute(
                         plan,
                         flush_trash=flush_trash,
                         acquire_locks=False,
+                        ambiguous_routing_policy=sweep_ambig_policy,
                     )
                     moved_count = len(outcome.moved)
                     quarantined_count = len(outcome.quarantined)
+                    held_items = list(getattr(outcome, "held", None) or [])
+                    held_count = len(held_items)
                     staged_count = len(outcome.staged)
                     trashed_count = len(outcome.trashed)
                     failed_count = len(outcome.failed)
                     total_quarantined += quarantined_count
+                    pending_review_count = (
+                        int(app_session.db.count_pending_review_items(validated_dir))
+                        if app_session is not None
+                        and getattr(app_session, "db", None) is not None
+                        and hasattr(app_session.db, "count_pending_review_items")
+                        else held_count
+                    )
                     session_id = getattr(outcome, "session_id", None) or (
                         (outcome.summary or {}).get("session_id")
                         if isinstance(outcome.summary, dict)
@@ -4084,6 +4175,9 @@ def run_all_watch_directories(
                         "session_id": session_id,
                         "moved_count": moved_count,
                         "quarantined_count": quarantined_count,
+                        "held_count": held_count,
+                        "held_for_review": held_items,
+                        "pending_review_count": pending_review_count,
                         "staged_count": staged_count,
                         "trashed_count": trashed_count,
                         "failed_count": failed_count,
@@ -4099,6 +4193,7 @@ def run_all_watch_directories(
                         (
                             f"Scheduled sweep ({folder_status}): "
                             f"{moved_count} moved, {quarantined_count} quarantined, "
+                            f"{held_count} held for review ({pending_review_count} pending), "
                             f"{failed_count} failed."
                         ),
                     )

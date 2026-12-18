@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "05ef5102340ed815e07c04dee1e61242aa1df6c49fedce3f1270a4509884f511"
+    "checksum": "98abdfe327f91e1e59e559c76142648596c45fa8adceaf757c47b1caabe24f2f"
   },
   "classes": [
     {
@@ -88,6 +88,24 @@
             }
           ],
           "returns": null
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "count_pending_review_items",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "base_dir"
+            }
+          ],
+          "returns": "int"
         },
         {
           "async": false,
@@ -473,6 +491,24 @@
         {
           "async": false,
           "decorators": [],
+          "name": "get_review_queue_item",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "int",
+              "default": null,
+              "name": "item_id"
+            }
+          ],
+          "returns": "dict[str, Any] | None"
+        },
+        {
+          "async": false,
+          "decorators": [],
           "name": "get_tfidf_matrix_cache",
           "parameters": [
             {
@@ -615,6 +651,29 @@
             }
           ],
           "returns": null
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "list_review_queue_items",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "base_dir"
+            },
+            {
+              "annotation": "str | None",
+              "default": "'pending'",
+              "name": "status"
+            }
+          ],
+          "returns": "list[dict[str, Any]]"
         },
         {
           "async": false,
@@ -916,6 +975,34 @@
         {
           "async": false,
           "decorators": [],
+          "name": "update_review_queue_status",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "int",
+              "default": null,
+              "name": "item_id"
+            },
+            {
+              "annotation": "str",
+              "default": null,
+              "name": "status"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "resolved_folder"
+            }
+          ],
+          "returns": "dict[str, Any] | None"
+        },
+        {
+          "async": false,
+          "decorators": [],
           "name": "update_tfidf_matrix_cache",
           "parameters": [
             {
@@ -1009,6 +1096,49 @@
             }
           ],
           "returns": null
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "upsert_review_queue_item",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str",
+              "default": null,
+              "name": "base_dir"
+            },
+            {
+              "annotation": "str",
+              "default": null,
+              "name": "source_path"
+            },
+            {
+              "annotation": "str",
+              "default": null,
+              "name": "file_hash"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "suggested_folder"
+            },
+            {
+              "annotation": "str",
+              "default": "'ambiguous'",
+              "name": "ambiguity_reason"
+            },
+            {
+              "annotation": "float | None",
+              "default": "None",
+              "name": "confidence"
+            }
+          ],
+          "returns": "tuple[dict[str, Any], bool]"
         }
       ]
     }

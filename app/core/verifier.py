@@ -358,6 +358,7 @@ class VerificationEngine:
                     _get_val(content, "is_excluded")
                     or _get_val(content, "excluded")
                     or _get_val(content, "is_checked") is False
+                    or _get_val(content, "held_in_place") is True
                 ):
                     continue
 

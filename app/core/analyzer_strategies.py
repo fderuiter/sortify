@@ -2807,7 +2807,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                     res.extend(get_recursive_files(val))
             return res
 
-        def filter_plan_vector(node):
+        def filter_plan_vector(node, current_folder: str = ""):
             new_node = {}
             low_confidence_files = {}
 
@@ -2835,7 +2835,12 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
 
             # 1. Process subfolders recursively
             for folder_name, folder_content in subfolders.items():
-                filtered_sub, lc_sub = filter_plan_vector(folder_content)
+                next_folder = (
+                    f"{current_folder}/{folder_name}"
+                    if current_folder
+                    else str(folder_name)
+                )
+                filtered_sub, lc_sub = filter_plan_vector(folder_content, next_folder)
                 if filtered_sub:
                     new_node[folder_name] = filtered_sub
                 low_confidence_files.update(lc_sub)
@@ -2880,7 +2885,20 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                                         / (f_norm * centroid_norm)
                                     )
                             if sim < threshold:
-                                low_confidence_files[f] = leaf_info
+                                outlier_info = dict(leaf_info)
+                                outlier_info["requires_review"] = True
+                                outlier_info["ambiguity_reason"] = (
+                                    "low_similarity_outlier"
+                                )
+                                outlier_info["confidence"] = round(
+                                    max(0.0, min(1.0, float(sim))), 4
+                                )
+                                if current_folder and current_folder not in (
+                                    "Review Required",
+                                    "Miscellaneous",
+                                ):
+                                    outlier_info["suggested_folder"] = current_folder
+                                low_confidence_files[f] = outlier_info
                             else:
                                 new_node[f] = leaf_info
                         else:
@@ -4160,6 +4178,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
 
                     # Check cohesion score threshold
                     if cohesion_score < 0.3:
+                        self._last_cohesion_score = float(cohesion_score)
                         logging.info(
                             f"Cohesion score {cohesion_score:.4f} is below 0.3. Routing to 'Review Required' without initiating generative model."
                         )

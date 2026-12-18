@@ -569,6 +569,17 @@
       "title": "Move Error Policy",
       "type": "string"
     },
+    "AMBIGUOUS_ROUTING_POLICY": {
+      "default": "hold_in_place",
+      "description": "Policy for ambiguous or low-confidence files during sorting: 'hold_in_place' keeps uncertain files at their original paths and queues them in the local review queue (default), 'prompt' asks interactively when possible (falling back to 'hold_in_place' during unattended runs), and 'move_to_folder' restores legacy moves into literal Review Required or Miscellaneous folders.",
+      "enum": [
+        "hold_in_place",
+        "prompt",
+        "move_to_folder"
+      ],
+      "title": "Ambiguous Routing Policy",
+      "type": "string"
+    },
     "DUPLICATE_ACTION": {
       "default": "off",
       "description": "Handling mode for exact byte-identical duplicate clusters during scan and sort: 'off' treats copies normally, 'review' prompts in interactive TUI, 'skip' excludes redundant copies, 'stage' displaces copies into .sortify_duplicates/<session_id>/ for undo, and 'trash' stages verified copies for OS Trash disposal.",

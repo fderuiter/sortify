@@ -360,6 +360,18 @@ COMMAND_REGISTRY: tuple[CommandSpec, ...] = (
         cheat_sheet_section="Application Operations",
         cheat_sheet_description="Open Quarantine Vault dialog",
     ),
+    CommandSpec(
+        id="open_review_queue",
+        title="Open Review Queue",
+        category="Organization",
+        description="Inspect and resolve held ambiguous files",
+        action_name="action_open_review_queue",
+        bindings=(
+            KeyBindingSpec("ctrl+y", "open_review_queue", "Review Queue", show=False),
+        ),
+        cheat_sheet_section="Application Operations",
+        cheat_sheet_description="Open Review Queue modal for held ambiguous files",
+    ),
     # --- Reports ---
     CommandSpec(
         id="open_audit_report",

@@ -554,6 +554,7 @@ class SortResult:
     quarantined: list[str] = field(default_factory=list)
     staged: list[str] = field(default_factory=list)
     trashed: list[str] = field(default_factory=list)
+    held: list[dict[str, Any]] = field(default_factory=list)
     failed: list[tuple[str, str]] = field(default_factory=list)
     cancelled: bool = False
     summary: dict = field(default_factory=dict)
@@ -596,6 +597,7 @@ class SortResult:
             summary=summary,
             state=state,
             rollback_completed=rollback_completed,
+            held=list(summary.get("held_items") or []),
         )
         from app.core.mover import DUPLICATE_STAGING_DIR
 
@@ -645,6 +647,8 @@ class SortResult:
             parts.append(f"{len(self.trashed)} trashed")
         if self.quarantined:
             parts.append(f"{len(self.quarantined)} quarantined")
+        if self.held:
+            parts.append(f"{len(self.held)} held for review")
         if self.skipped:
             parts.append(f"{len(self.skipped)} skipped")
         if self.failed:
@@ -1391,11 +1395,54 @@ class SortPipeline(LifecycleTelemetryMixin):
 
         if accepts_pipeline:
             call_kwargs["pipeline"] = self
+        call_kwargs.pop("ambiguous_routing_policy", None)
 
         try:
-            ctx = move_context(plan) if move_context is not None else nullcontext()
-            with ctx:
-                summary = self.session.execute_moves(plan, **call_kwargs)
+            raw_ambig_policy = (
+                kwargs.get("ambiguous_routing_policy")
+                or getattr(self.settings, "AMBIGUOUS_ROUTING_POLICY", "hold_in_place")
+                or "hold_in_place"
+            )
+            effective_ambig_policy = str(raw_ambig_policy).strip().lower()
+            effective_base = (
+                self.base_dir or getattr(self.session, "base_dir", None) or ""
+            )
+
+            exec_plan = plan
+            held_items: list[dict[str, Any]] = []
+            if effective_ambig_policy != "move_to_folder" and isinstance(plan, dict):
+                exec_plan, held_candidates = extract_ambiguous_items(
+                    effective_base, plan
+                )
+                if held_candidates:
+                    held_items = record_held_items(
+                        getattr(self.session, "db", None),
+                        effective_base,
+                        held_candidates,
+                    )
+
+            has_executable_work = _plan_has_executable_work(exec_plan)
+            summary: dict[str, Any]
+            if effective_ambig_policy != "move_to_folder" and not has_executable_work:
+                summary = {
+                    "moves": 0,
+                    "skipped": 0,
+                    "failed": 0,
+                    "held_count": len(held_items),
+                    "held_items": held_items,
+                    "audit_report": {"records": []},
+                }
+            else:
+                ctx = (
+                    move_context(exec_plan)
+                    if move_context is not None
+                    else nullcontext()
+                )
+                with ctx:
+                    summary = self.session.execute_moves(exec_plan, **call_kwargs)
+                if isinstance(summary, dict) and held_items:
+                    summary["held_count"] = len(held_items)
+                    summary["held_items"] = held_items
             raw_quarantine_dir = getattr(
                 self.settings, "QUARANTINE_DIR_NAME", "_Compliance_Quarantine"
             )
@@ -2950,3 +2997,490 @@ class DropBatchCoordinator:
         finally:
             if close_sessions:
                 self.close_batch(batch_plan)
+
+
+def compute_review_file_hash(abs_path: str) -> str:
+    """Compute a streaming SHA-256 hex digest for a file on disk."""
+    import hashlib
+
+    digest = hashlib.sha256()
+    with open(abs_path, "rb") as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _node_attr(node: Any, name: str, default: Any = None) -> Any:
+    """Read an attribute or dictionary key from a plan node safely."""
+    if isinstance(node, dict):
+        return node.get(name, default)
+    return getattr(node, name, default)
+
+
+def _is_leaf_plan_node(content: Any) -> bool:
+    """Return True when ``content`` represents a file leaf node in a sorting plan."""
+    if content is None:
+        return True
+    node_type = _node_attr(content, "node_type") or _node_attr(content, "__type__")
+    if node_type == "file":
+        return True
+    if node_type == "directory":
+        return False
+    if isinstance(content, dict):
+        return bool(
+            content.get("__type__") == "file"
+            or content.get("routed_by")
+            or content.get("extraction_status")
+            or content.get("requires_review")
+        )
+    return False
+
+
+def is_ambiguous_plan_node(folder_path: str, node: Any) -> bool:
+    """Return True when a sorting plan leaf node should be held for human review."""
+    from app.core.domain_contracts import AMBIGUOUS_FALLBACK_FOLDERS
+
+    if _node_attr(node, "is_excluded") or _node_attr(node, "excluded"):
+        return False
+    if _node_attr(node, "is_checked") is False:
+        return False
+    if (
+        _node_attr(node, "is_confirmed")
+        or _node_attr(node, "confirmed")
+        or _node_attr(node, "user_confirmed")
+        or _node_attr(node, "is_locked")
+        or _node_attr(node, "is_overridden")
+        or _node_attr(node, "overridden")
+    ):
+        return False
+
+    if _node_attr(node, "requires_review") is True:
+        return True
+    if _node_attr(node, "held_in_place") is True:
+        return True
+    if _node_attr(node, "ambiguity_reason"):
+        return True
+
+    norm_folder = folder_path.replace("\\", "/").strip("/")
+    top_folder = norm_folder.split("/", 1)[0] if norm_folder else ""
+    if top_folder in AMBIGUOUS_FALLBACK_FOLDERS:
+        routed_by = _node_attr(node, "routed_by")
+        if routed_by in (None, "", "fallback", "clustering"):
+            return True
+    return False
+
+
+def _plan_has_executable_work(plan: Any) -> bool:
+    """Return True if ``plan`` contains at least one non-excluded file leaf or empty folder."""
+    if hasattr(plan, "plan") and isinstance(plan.plan, dict):
+        plan = plan.plan
+    if not isinstance(plan, dict) or not plan:
+        return False
+
+    def _walk(node: dict[str, Any]) -> bool:
+        for _k, v in node.items():
+            if _is_leaf_plan_node(v):
+                if (
+                    _node_attr(v, "is_excluded")
+                    or _node_attr(v, "excluded")
+                    or _node_attr(v, "is_checked") is False
+                    or _node_attr(v, "held_in_place") is True
+                ):
+                    continue
+                return True
+            if isinstance(v, dict):
+                node_type = _node_attr(v, "node_type") or _node_attr(v, "__type__")
+                if node_type == "directory" or not v:
+                    return True
+                if _walk(v):
+                    return True
+            else:
+                return True
+        return False
+
+    return _walk(plan)
+
+
+def extract_ambiguous_items(
+    base_dir: str, plan: Any
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Split ``plan`` into ``(executable_plan, held_candidates)`` without mutating ``plan``.
+
+    Fallback folders (``Review Required`` / ``Miscellaneous``) that become empty after
+    holding their ambiguous items are omitted from ``executable_plan`` so they are not
+    materialized on disk.
+    """
+    from app.core.domain_contracts import AMBIGUOUS_FALLBACK_FOLDERS
+    from app.core.path_utils import safe_relpath
+    from app.core.scanner import parse_item_identifier
+
+    raw_plan = (
+        plan.plan if hasattr(plan, "plan") and isinstance(plan.plan, dict) else plan
+    )
+    if not isinstance(raw_plan, dict):
+        return {}, []
+
+    held_candidates: list[dict[str, Any]] = []
+
+    def _walk(node: dict[str, Any], folder_path: str) -> dict[str, Any]:
+        filtered: dict[str, Any] = {}
+        for key, content in node.items():
+            if _is_leaf_plan_node(content):
+                if is_ambiguous_plan_node(folder_path, content):
+                    parsed_root, rel_key = parse_item_identifier(str(key), base_dir)
+                    src_root = _node_attr(content, "source_root") or (
+                        parsed_root if "::" in str(key) else base_dir
+                    )
+                    effective_base = str(src_root or base_dir)
+                    src_p = _node_attr(content, "source_path") or _node_attr(
+                        content, "filepath"
+                    )
+                    if src_p and "::" in str(src_p):
+                        _, src_p = parse_item_identifier(str(src_p), effective_base)
+                    if src_p and os.path.isabs(str(src_p)):
+                        abs_src = os.path.normpath(str(src_p))
+                        try:
+                            rel_src = safe_relpath(abs_src, effective_base).replace(
+                                "\\", "/"
+                            )
+                        except ValueError:
+                            rel_src = rel_key.replace("\\", "/")
+                    else:
+                        rel_src = str(
+                            src_p
+                            or rel_key
+                            or _node_attr(content, "relative_source")
+                            or ""
+                        ).replace("\\", "/")
+                        abs_src = (
+                            os.path.normpath(os.path.join(effective_base, rel_src))
+                            if effective_base
+                            else rel_src
+                        )
+
+                    top_folder = (
+                        folder_path.replace("\\", "/").strip("/").split("/", 1)[0]
+                        if folder_path
+                        else ""
+                    )
+                    raw_reason = _node_attr(content, "ambiguity_reason")
+                    if not raw_reason:
+                        if top_folder == "Review Required":
+                            raw_reason = "low_cohesion_cluster"
+                        elif top_folder == "Miscellaneous":
+                            raw_reason = "unsupported_fallback"
+                        else:
+                            raw_reason = "ambiguous"
+
+                    raw_suggested = _node_attr(content, "suggested_folder")
+                    if (
+                        not raw_suggested
+                        and folder_path
+                        and top_folder not in AMBIGUOUS_FALLBACK_FOLDERS
+                    ):
+                        raw_suggested = folder_path.replace("\\", "/").strip("/")
+                    if raw_suggested in AMBIGUOUS_FALLBACK_FOLDERS:
+                        raw_suggested = None
+
+                    raw_conf = _node_attr(content, "confidence")
+                    conf_val = float(raw_conf) if raw_conf is not None else None
+
+                    held_candidates.append(
+                        {
+                            "base_dir": effective_base,
+                            "source_path": rel_src.lstrip("/"),
+                            "abs_path": abs_src,
+                            "suggested_folder": raw_suggested,
+                            "ambiguity_reason": str(raw_reason),
+                            "confidence": conf_val,
+                        }
+                    )
+                else:
+                    filtered[key] = content
+            elif isinstance(content, dict):
+                next_folder = f"{folder_path}/{key}" if folder_path else str(key)
+                sub_filtered = _walk(content, next_folder)
+                top_key = str(key).replace("\\", "/").strip("/")
+                if sub_filtered:
+                    filtered[key] = sub_filtered
+                elif not content and top_key not in AMBIGUOUS_FALLBACK_FOLDERS:
+                    # Preserve explicit empty folders (e.g. Ctrl+N user folders)
+                    filtered[key] = {}
+            else:
+                filtered[key] = content
+        return filtered
+
+    executable_plan = _walk(raw_plan, "")
+    return executable_plan, held_candidates
+
+
+def record_held_items(
+    db: Any,
+    base_dir: str,
+    held_candidates: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Persist held ambiguous items into ``review_queue`` with path+hash deduplication."""
+    recorded: list[dict[str, Any]] = []
+    upsert_fn = (
+        getattr(db, "upsert_review_queue_item", None) if db is not None else None
+    )
+
+    for cand in held_candidates:
+        item_base = str(cand.get("base_dir") or base_dir or "")
+        rel_src = str(cand.get("source_path") or "").replace("\\", "/").lstrip("/")
+        abs_src = str(cand.get("abs_path") or "")
+        if not abs_src and item_base and rel_src:
+            abs_src = os.path.normpath(os.path.join(item_base, rel_src))
+
+        file_hash = str(cand.get("file_hash") or "")
+        if not file_hash and abs_src and os.path.isfile(abs_src):
+            try:
+                file_hash = compute_review_file_hash(abs_src)
+            except OSError:
+                file_hash = ""
+
+        if callable(upsert_fn):
+            item_row, created = upsert_fn(
+                item_base,
+                rel_src,
+                file_hash,
+                suggested_folder=cand.get("suggested_folder"),
+                ambiguity_reason=str(cand.get("ambiguity_reason") or "ambiguous"),
+                confidence=cand.get("confidence"),
+            )
+            if isinstance(item_row, dict):
+                # Dismissed unchanged files stay untouched on disk and are NOT re-queued.
+                if item_row.get("status") == "dismissed" and not created:
+                    continue
+                entry = dict(item_row)
+                entry["newly_queued"] = bool(created)
+                recorded.append(entry)
+        else:
+            recorded.append(
+                {
+                    "id": None,
+                    "base_dir": item_base,
+                    "source_path": rel_src,
+                    "file_hash": file_hash,
+                    "suggested_folder": cand.get("suggested_folder"),
+                    "ambiguity_reason": str(
+                        cand.get("ambiguity_reason") or "ambiguous"
+                    ),
+                    "confidence": cand.get("confidence"),
+                    "status": "pending",
+                    "newly_queued": True,
+                }
+            )
+    return recorded
+
+
+def approve_review_queue_item(
+    db: Any,
+    item_id: int,
+    *,
+    target_folder: str | None = None,
+    settings: Any = None,
+) -> dict[str, Any]:
+    """Validate path+hash, move an approved review item via the standard mover, and record verified feedback."""
+    from app.core.mover import is_subpath_or_equal
+    from app.core.path_utils import validate_target_path
+    from app.core.session import AppSession
+
+    item = db.get_review_queue_item(int(item_id))
+    if item is None:
+        return {
+            "ok": False,
+            "stale": False,
+            "error": f"Review item #{item_id} was not found.",
+        }
+    if item.get("status") != "pending":
+        return {
+            "ok": False,
+            "stale": False,
+            "error": (
+                f"Review item #{item_id} is already '{item.get('status')}' "
+                f"and cannot be approved again."
+            ),
+            "item": item,
+        }
+
+    chosen_raw = (
+        target_folder if target_folder is not None else item.get("suggested_folder")
+    )
+    chosen_folder = str(chosen_raw).replace("\\", "/").strip("/") if chosen_raw else ""
+    if not chosen_folder:
+        return {
+            "ok": False,
+            "stale": False,
+            "error": (
+                f"Review item #{item_id} has no suggested folder. "
+                f"Specify a destination folder explicitly."
+            ),
+            "item": item,
+        }
+
+    try:
+        validate_target_path(chosen_folder)
+    except ValueError as err:
+        return {
+            "ok": False,
+            "stale": False,
+            "error": f"Invalid destination folder '{chosen_folder}': {err}",
+            "item": item,
+        }
+
+    base_dir = str(item["base_dir"])
+    rel_src = str(item["source_path"]).replace("\\", "/").lstrip("/")
+    abs_src = os.path.normpath(os.path.join(base_dir, rel_src))
+    if not is_subpath_or_equal(abs_src, base_dir):
+        return {
+            "ok": False,
+            "stale": True,
+            "error": (
+                f"Review item #{item_id} source path '{rel_src}' escapes workspace '{base_dir}'. "
+                f"Dismiss this entry and re-scan."
+            ),
+            "item": item,
+        }
+    if not os.path.isfile(abs_src):
+        return {
+            "ok": False,
+            "stale": True,
+            "error": (
+                f"File '{rel_src}' is no longer present at '{abs_src}' "
+                f"(it may have been moved, renamed, or deleted externally). "
+                f"Run 'sortify review dismiss {item_id}' or re-scan the workspace."
+            ),
+            "item": item,
+        }
+
+    try:
+        current_hash = compute_review_file_hash(abs_src)
+    except OSError as err:
+        return {
+            "ok": False,
+            "stale": True,
+            "error": f"Unable to read '{rel_src}' for verification: {err}",
+            "item": item,
+        }
+
+    expected_hash = str(item.get("file_hash") or "")
+    if expected_hash and current_hash != expected_hash:
+        return {
+            "ok": False,
+            "stale": True,
+            "error": (
+                f"File '{rel_src}' was modified externally since it was queued "
+                f"(expected hash {expected_hash[:12]}..., found {current_hash[:12]}...). "
+                f"Dismiss item #{item_id} or re-scan before moving."
+            ),
+            "item": item,
+        }
+
+    # Build nested confirmed plan for the chosen destination folder
+    parts = [p for p in chosen_folder.split("/") if p]
+    move_plan: dict[str, Any] = {}
+    cursor = move_plan
+    for idx, part in enumerate(parts):
+        cursor[part] = {}
+        if idx == len(parts) - 1:
+            cursor[part][rel_src] = {
+                "__type__": "file",
+                "relative_source": rel_src,
+                "source_path": abs_src,
+                "routed_by": "review_approval",
+                "is_confirmed": True,
+                "user_confirmed": True,
+            }
+        else:
+            cursor = cursor[part]
+
+    from app.config import AppSettings
+    from app.core.services import acquire_services
+
+    lease = acquire_services(db_path=str(db.db_path))
+    session = AppSession(
+        settings or AppSettings(),
+        base_dir=base_dir,
+        store=lease.store,
+    )
+    try:
+        session.transition_to(PipelineLifecycleState.PLANNED)
+        summary = session.execute_moves(move_plan, force=True)
+    finally:
+        session.close()
+        lease.close()
+
+    if not isinstance(summary, dict) or summary.get("error"):
+        err_msg = (
+            summary.get("error")
+            if isinstance(summary, dict)
+            else "Move execution failed."
+        )
+        return {
+            "ok": False,
+            "stale": False,
+            "error": str(err_msg),
+            "item": item,
+        }
+
+    audit_records = (summary.get("audit_report") or {}).get("records") or []
+    failed_records = [
+        r for r in audit_records if r.get("status") in ("MISMATCH_FAIL", "MOVE_FAIL")
+    ]
+    if failed_records:
+        reason = failed_records[0].get("error") or failed_records[0].get("status")
+        return {
+            "ok": False,
+            "stale": False,
+            "error": f"Move failed for '{rel_src}': {reason}",
+            "item": item,
+            "summary": summary,
+        }
+
+    # Feedback loop: record verified folder choice for future classification
+    moved_rel_dest = None
+    for rec in audit_records:
+        if rec.get("relative_destination"):
+            moved_rel_dest = str(rec["relative_destination"]).replace("\\", "/")
+            break
+    if hasattr(db, "set_user_verified_target") and current_hash:
+        with suppress(OSError, RuntimeError, ValueError):
+            db.set_user_verified_target(base_dir, current_hash, chosen_folder)
+    if hasattr(db, "set_user_verified_target_path"):
+        with suppress(OSError, RuntimeError, ValueError):
+            db.set_user_verified_target_path(
+                base_dir, moved_rel_dest or rel_src, chosen_folder
+            )
+
+    updated_item = db.update_review_queue_status(
+        int(item_id), "approved", resolved_folder=chosen_folder
+    )
+    return {
+        "ok": True,
+        "stale": False,
+        "item": updated_item or item,
+        "destination_folder": chosen_folder,
+        "destination_path": moved_rel_dest
+        or f"{chosen_folder}/{os.path.basename(rel_src)}",
+        "session_id": summary.get("session_id"),
+        "summary": summary,
+    }
+
+
+def dismiss_review_queue_item(db: Any, item_id: int) -> dict[str, Any]:
+    """Mark a pending review queue item as dismissed while leaving the file in place."""
+    item = db.get_review_queue_item(int(item_id))
+    if item is None:
+        return {
+            "ok": False,
+            "error": f"Review item #{item_id} was not found.",
+        }
+    updated = db.update_review_queue_status(int(item_id), "dismissed")
+    return {
+        "ok": True,
+        "item": updated or item,
+    }

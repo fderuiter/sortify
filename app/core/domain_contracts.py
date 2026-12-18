@@ -27,6 +27,20 @@ VALID_QUARANTINE_STATES: frozenset[str] = frozenset(
     }
 )
 
+REVIEW_QUEUE_STATUS_PENDING = "pending"
+REVIEW_QUEUE_STATUS_APPROVED = "approved"
+REVIEW_QUEUE_STATUS_DISMISSED = "dismissed"
+VALID_REVIEW_QUEUE_STATUSES: frozenset[str] = frozenset(
+    {
+        REVIEW_QUEUE_STATUS_PENDING,
+        REVIEW_QUEUE_STATUS_APPROVED,
+        REVIEW_QUEUE_STATUS_DISMISSED,
+    }
+)
+AMBIGUOUS_FALLBACK_FOLDERS: frozenset[str] = frozenset(
+    {"Review Required", "Miscellaneous"}
+)
+
 TERMINAL_QUARANTINE_STATES: frozenset[str] = frozenset(
     {
         "RELEASED",
@@ -319,6 +333,10 @@ class SortingPlanNodeModel(DictCompatMixin, BaseModel):
     post_unarchive_target: str | None = None
     is_excluded: bool | None = None
     is_checked: bool | None = None
+    requires_review: bool | None = None
+    ambiguity_reason: str | None = None
+    suggested_folder: str | None = None
+    held_in_place: bool | None = None
 
     model_config = ConfigDict(populate_by_name=True, extra="allow")
 

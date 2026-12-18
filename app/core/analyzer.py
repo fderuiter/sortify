@@ -3059,7 +3059,20 @@ class IncrementalAnalyzer:
                                 if not _is_target_rejected(fk, "Review Required")
                                 else "Miscellaneous"
                             )
-                            plan.setdefault(alt_folder, {})[fk] = fv
+                            rejected_node: dict[str, Any] = (
+                                dict(fv)
+                                if isinstance(fv, dict)
+                                else {
+                                    "__type__": "file",
+                                    "relative_source": fk,
+                                    "routed_by": "fallback",
+                                }
+                            )
+                            rejected_node["__type__"] = "file"
+                            rejected_node["requires_review"] = True
+                            rejected_node["ambiguity_reason"] = "rejected_target"
+                            rejected_node.pop("suggested_folder", None)
+                            plan.setdefault(alt_folder, {})[fk] = rejected_node
                 else:
                     plan = {}
             else:
@@ -3248,6 +3261,9 @@ class IncrementalAnalyzer:
                         "routed_by": "fallback",
                         "match": "none",
                         "extraction_status": ext_status,
+                        "requires_review": True,
+                        "ambiguity_reason": "unsupported_fallback",
+                        "confidence": 0.0,
                     }
 
             def _is_file_leaf(val: Any) -> bool:
@@ -3564,6 +3580,9 @@ class IncrementalAnalyzer:
                             "routed_by": "fallback",
                             "match": "none",
                             "extraction_status": status,
+                            "requires_review": True,
+                            "ambiguity_reason": "unsupported_fallback",
+                            "confidence": 0.0,
                         }
 
             clean_plan = {}
@@ -3594,6 +3613,9 @@ class IncrementalAnalyzer:
                     continue
 
                 parts = [p for p in norm_target_folder.split("/") if p]
+                is_fallback_bucket = bool(
+                    parts and parts[0] in ("Review Required", "Miscellaneous")
+                )
                 current = clean_plan
                 for i, part in enumerate(parts):
                     if part not in current:
@@ -3602,7 +3624,42 @@ class IncrementalAnalyzer:
                         current[part] = {"_original": current[part]}
                     if i == len(parts) - 1:
                         for f, info in files.items():
-                            current[part][f] = info
+                            if is_fallback_bucket and _is_file_leaf(info):
+                                node_dict: dict[str, Any] = (
+                                    dict(info)
+                                    if isinstance(info, dict)
+                                    else {
+                                        "__type__": "file",
+                                        "relative_source": f,
+                                        "routed_by": "fallback",
+                                    }
+                                )
+                                is_explicit = bool(
+                                    node_dict.get("is_locked")
+                                    or node_dict.get("is_overridden")
+                                    or node_dict.get("overridden")
+                                    or node_dict.get("is_confirmed")
+                                    or node_dict.get("confirmed")
+                                    or node_dict.get("user_confirmed")
+                                    or node_dict.get("routed_by")
+                                    in ("rule", "policy", "keyword", "user_lock")
+                                )
+                                if not is_explicit and not node_dict.get(
+                                    "requires_review"
+                                ):
+                                    node_dict["__type__"] = "file"
+                                    node_dict["requires_review"] = True
+                                    if not node_dict.get("ambiguity_reason"):
+                                        node_dict["ambiguity_reason"] = (
+                                            "low_cohesion_cluster"
+                                            if parts[0] == "Review Required"
+                                            else "unsupported_fallback"
+                                        )
+                                    if node_dict.get("confidence") is None:
+                                        node_dict["confidence"] = 0.0
+                                current[part][f] = node_dict
+                            else:
+                                current[part][f] = info
                     else:
                         current = current[part]
 
