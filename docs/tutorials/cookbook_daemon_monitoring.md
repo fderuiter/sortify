@@ -1,3 +1,7 @@
+---
+description: Offline CLI cookbook for registering watched folders, running dry-run sweeps, starting the Sortify background daemon, checking status, and stopping it.
+---
+
 # Cookbook: Background Daemon Monitoring
 
 This cookbook demonstrates how to register a folder for continuous background monitoring, verify a dry-run sweep with `daemon run-all --dry-run`, start a live watcher (`daemon start`), check watcher health (`daemon status`), and shut it down cleanly (`daemon stop`).

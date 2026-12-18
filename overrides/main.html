@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+
+{% block extrahead %}
+  {{ super() }}
+  {%- set og_title = config.site_name -%}
+  {%- if page and page.title and not page.is_homepage -%}
+    {%- set og_title = page.title ~ " - " ~ config.site_name -%}
+  {%- endif -%}
+  {%- set raw_description = "" -%}
+  {%- if page and page.meta and page.meta.description -%}
+    {%- set raw_description = (page.meta.description | string | trim) -%}
+  {%- endif -%}
+  {%- set og_description = raw_description if raw_description else (config.site_description or config.site_name) -%}
+  {%- set og_url = page.canonical_url if (page and page.canonical_url) else config.site_url -%}
+  {%- set site_root = (config.site_url or "") | trim -%}
+  {%- if site_root.endswith("/") -%}
+    {%- set site_root = site_root[:-1] -%}
+  {%- endif -%}
+  {%- set og_image = site_root ~ "/assets/social-preview.png" -%}
+  {%- if page and page.meta and page.meta.image -%}
+    {%- set meta_image = (page.meta.image | string | trim) -%}
+    {%- if meta_image.startswith("http://") or meta_image.startswith("https://") -%}
+      {%- set og_image = meta_image -%}
+    {%- elif meta_image -%}
+      {%- set og_image = site_root ~ "/" ~ meta_image.lstrip("/") -%}
+    {%- endif -%}
+  {%- endif %}
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="{{ config.site_name | e }}">
+  <meta property="og:title" content="{{ og_title | e }}">
+  <meta property="og:description" content="{{ og_description | e }}">
+  <meta property="og:url" content="{{ og_url | e }}">
+  <meta property="og:image" content="{{ og_image | e }}">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="{{ og_title | e }}">
+  <meta name="twitter:description" content="{{ og_description | e }}">
+  <meta name="twitter:image" content="{{ og_image | e }}">
+{% endblock %}

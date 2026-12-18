@@ -380,8 +380,8 @@ def test_ci_cross_os_smoke_job_is_readonly_and_pinned():
 
 
 def test_classify_pr_workflow_filters_main_scopes_permissions_and_checks_out_main():
-    """pr-automation.yml must avoid pull_request_target, restrict to main in-repo PRs, default to empty permissions, and check out main."""
-    path = Path(".github/workflows/pr-automation.yml")
+    """pr-classify.yml must avoid pull_request_target, restrict to main in-repo PRs, use workflow-level concurrency, default to empty permissions, and check out main."""
+    path = Path(".github/workflows/pr-classify.yml")
     raw_text = path.read_text(encoding="utf-8")
     workflow = yaml.safe_load(raw_text)
 
@@ -393,10 +393,15 @@ def test_classify_pr_workflow_filters_main_scopes_permissions_and_checks_out_mai
     pr_review = triggers.get("pull_request_review") or {}
     assert pr_review.get("types") == ["submitted", "dismissed"]
     assert workflow.get("permissions") == {}
+    assert workflow.get("concurrency") == {
+        "group": "pr-classify-${{ github.event.pull_request.number || github.ref }}",
+        "cancel-in-progress": True,
+    }
 
     jobs = workflow.get("jobs") or {}
     assert "classify" in jobs
     classify_job = jobs["classify"]
+    assert "concurrency" not in classify_job
     job_if = str(classify_job.get("if") or "")
     assert "github.event.action != 'closed'" in job_if
     assert job_if.count("github.event.pull_request.state == 'open'") >= 2

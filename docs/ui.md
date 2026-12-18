@@ -1,3 +1,7 @@
+---
+description: Generated Textual UI API reference for Sortify screens, modals, widgets, and component catalog modules.
+---
+
 # UI API Reference
 
 This document is automatically generated. Do not edit manually.

@@ -1,3 +1,7 @@
+---
+description: Complete Sortify user guide covering first-run AI consent, TUI and CLI workflows, rule routing, dry-run verification, and transactional undo.
+---
+
 # User Guide
 
 Smart AutoSorter AI Pro organizes a folder of documents into a generated folder tree. You can drive it from the full-screen terminal interface (TUI) or from the command line, and every run can be undone.

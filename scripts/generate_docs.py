@@ -71,6 +71,12 @@ def generate_api_docs():
     output_file = _resolve_output_path(os.path.join("docs", "api_reference.md"))
 
     with open(output_file, "w", encoding="utf-8", newline="\n") as f:
+        f.write("---\n")
+        f.write(
+            "description: Generated Python API reference for Sortify core modules, "
+            "configuration, rule engine, text extraction, clustering, and storage.\n"
+        )
+        f.write("---\n\n")
         f.write("# API Reference\n\n")
         f.write("This document is automatically generated. Do not edit manually.\n\n")
 
@@ -135,6 +141,12 @@ def generate_ui_docs():
     output_file = _resolve_output_path(os.path.join("docs", "ui.md"))
 
     with open(output_file, "w", encoding="utf-8", newline="\n") as f:
+        f.write("---\n")
+        f.write(
+            "description: Generated Textual UI API reference for Sortify screens, "
+            "modals, widgets, and component catalog modules.\n"
+        )
+        f.write("---\n\n")
         f.write("# UI API Reference\n\n")
         f.write("This document is automatically generated. Do not edit manually.\n\n")
 
@@ -236,6 +248,12 @@ def generate_keyboard_docs():
         return "\n".join(lines) + "\n\n"
 
     with open(output_file, "w", encoding="utf-8", newline="\n") as f:
+        f.write("---\n")
+        f.write(
+            "description: Generated keyboard shortcut reference for the Sortify "
+            "terminal user interface main window and modal dialogs.\n"
+        )
+        f.write("---\n\n")
         f.write("# Keyboard Shortcuts\n\n")
         f.write(
             "This page is generated from the terminal UI's key bindings "
@@ -361,6 +379,12 @@ def _generate_admin_guide_impl():
     from app.config import Settings
 
     with open(output_file, "w", encoding="utf-8", newline="\n") as f:
+        f.write("---\n")
+        f.write(
+            "description: Generated Sortify administrator guide covering typed "
+            "configuration parameters, environment variables, defaults, and CLI options.\n"
+        )
+        f.write("---\n\n")
         f.write("# Administrator Guide\n\n")
         f.write("This document is automatically generated. Do not edit manually.\n\n")
 

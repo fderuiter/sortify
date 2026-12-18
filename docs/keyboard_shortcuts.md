@@ -1,3 +1,7 @@
+---
+description: Generated keyboard shortcut reference for the Sortify terminal user interface main window and modal dialogs.
+---
+
 # Keyboard Shortcuts
 
 This page is generated from the terminal UI's key bindings (`app/ui/`). Do not edit it manually.

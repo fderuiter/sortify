@@ -1,3 +1,7 @@
+---
+description: Local, offline-first document organizer with deterministic rules, TF-IDF and optional local ML clustering, encrypted state, and journaled undo.
+---
+
 # Sortify
 
 Sortify is a local, offline-first document organizer. It scans a directory, extracts document text across common office and media formats, applies deterministic routing rules before content clustering, and moves files into a structured folder tree with full undo support.

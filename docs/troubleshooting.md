@@ -1,3 +1,7 @@
+---
+description: Troubleshooting guide for Sortify covering model download failures, proxy settings, disk space checks, interrupted sessions, DropZone, and recovery.
+---
+
 # Troubleshooting Guide
 
 Welcome to the Smart AutoSorter AI Pro troubleshooting guide. This page covers model downloads, settings errors, interrupted sessions, the DropZone and CRO ingestion. The **Help** buttons in the terminal UI open the matching section.
