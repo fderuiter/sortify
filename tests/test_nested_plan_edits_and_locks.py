@@ -75,14 +75,19 @@ def _find_tree_node(
 
 
 async def _wait_for_pipeline(app: AutoSorterTUI, pilot: Any) -> None:
-    """Await scan/validation/execute workers without waiting on startup session-check worker."""
+    """Await scan/validation/preflight/execute workers without waiting on startup session-check worker."""
     await pilot.pause()
     for _ in range(200):
         active = [
             w
             for w in list(app.workers)
             if w.name
-            in {"run_scan_worker", "run_execute_worker", "run_validation_worker"}
+            in {
+                "run_scan_worker",
+                "run_preflight_worker",
+                "run_execute_worker",
+                "run_validation_worker",
+            }
             and not w.is_finished
         ]
         if not active and app._running_pipeline_worker() is None:
