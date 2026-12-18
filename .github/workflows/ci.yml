@@ -149,8 +149,11 @@ jobs:
             or ref.startswith("refs/heads/gh-readonly-queue/")
         )
 
+        log_opts = ""
+        skip = False
+
         if ref == "refs/heads/main" and not is_merge_group:
-            commits = [{"id": head_sha}]
+            log_opts = "-1"
         elif is_merge_group:
             mg_obj = payload.get("merge_group")
             mg_base_sha = (
@@ -184,18 +187,16 @@ jobs:
                         "rev-list",
                         "--reverse",
                         "--no-merges",
-                        f"{base_spec}..HEAD",
+                        f"{resolved_base}..HEAD",
                     ],
                     text=True,
                 ).splitlines()
                 if line.strip()
             ]
-            if head_sha == resolved_base:
-                commits = []
-            elif not mg_shas or mg_shas[0] == head_sha:
-                commits = [{"id": head_sha}]
+            if head_sha == resolved_base or not mg_shas:
+                skip = True
             else:
-                commits = [{"id": mg_shas[0]}, {"id": head_sha}]
+                log_opts = f"--no-merges {resolved_base}..HEAD"
         else:
             ensure_origin_main()
             branch_shas = [
@@ -214,24 +215,48 @@ jobs:
                 if line.strip()
             ]
             if not branch_shas:
-                commits = []
-            elif branch_shas[0] == head_sha:
-                commits = [{"id": head_sha}]
+                skip = True
             else:
-                commits = [{"id": branch_shas[0]}, {"id": head_sha}]
+                log_opts = "--no-merges --first-parent refs/remotes/origin/main..HEAD"
 
-        payload["commits"] = commits
-        scoped_path = Path(os.environ["RUNNER_TEMP"]) / "gitleaks_scoped_event.json"
-        scoped_path.write_text(json.dumps(payload), encoding="utf-8")
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out_f:
-            out_f.write(f"event_path={scoped_path}\n")
+            out_f.write(f"log_opts={log_opts}\n")
+            out_f.write(f"skip={'true' if skip else 'false'}\n")
 
     - name: Secret Scanning Guardrails
+      if: github.event_name == 'pull_request'
       uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        GITHUB_EVENT_NAME: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group') && 'push' || github.event_name }}
-        GITHUB_EVENT_PATH: ${{ steps.scope-gitleaks.outputs.event_path || github.event_path }}
+
+    - name: Cache Gitleaks CLI
+      if: (github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group') && steps.scope-gitleaks.outputs.skip != 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/gitleaks/v8.24.3
+        key: gitleaks-cli-${{ runner.os }}-${{ runner.arch }}-v8.24.3
+
+    - name: Secret Scanning Guardrails (Scoped CLI)
+      if: (github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group') && steps.scope-gitleaks.outputs.skip != 'true'
+      env:
+        LOG_OPTS: ${{ steps.scope-gitleaks.outputs.log_opts }}
+        GITLEAKS_VERSION: "8.24.3"
+        GITLEAKS_SHA256: "9991e0b2903da4c8f6122b5c3186448b927a5da4deef1fe45271c3793f4ee29c"
+      run: |
+        set -euo pipefail
+        CACHE_DIR="$HOME/.cache/gitleaks/v${GITLEAKS_VERSION}"
+        BIN_PATH="${CACHE_DIR}/gitleaks"
+        if [ ! -x "$BIN_PATH" ]; then
+          mkdir -p "$CACHE_DIR"
+          ARCHIVE="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${ARCHIVE}" -o "${TMP_DIR}/${ARCHIVE}"
+          printf '%s  %s\n' "$GITLEAKS_SHA256" "${TMP_DIR}/${ARCHIVE}" | sha256sum -c -
+          tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "$TMP_DIR" gitleaks
+          install -m 0755 "${TMP_DIR}/gitleaks" "$BIN_PATH"
+        fi
+        "$BIN_PATH" detect --redact -v --exit-code=2 --config .gitleaks.toml --log-opts="$LOG_OPTS"
 
     - name: Offline Secret Scanning Parity
       run: |

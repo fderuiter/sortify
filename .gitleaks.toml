@@ -147,6 +147,19 @@ id = "generic-api-key"
     ]
 
     [[rules.allowlists]]
+    description = "Historical synthetic GitHub PAT fixture in tests/test_tui_worker_cancel_and_recovery.py prior to main merge"
+    condition = "AND"
+    commits = [
+        "8759cf72d92e114b12a707f7ef75753bf4a98876",
+    ]
+    paths = [
+        '''(?:^|/)tests/test_tui_worker_cancel_and_recovery\.py$''',
+    ]
+    regexes = [
+        '''^ghp_1234567890abcdef1234567890abcdef1234$''',
+    ]
+
+    [[rules.allowlists]]
     description = "Document filename identifiers assigned to key/node_key/file_key/dest_key/item_key/scoped_key/row_key in app, scripts, and tests"
     condition = "AND"
     paths = [
@@ -248,4 +261,17 @@ id = "github-pat"
     ]
     regexes = [
         '''^ghp_123456789012345678901234567890123456$''',
+    ]
+
+    [[rules.allowlists]]
+    description = "Historical synthetic GitHub PAT fixture in tests/test_tui_worker_cancel_and_recovery.py prior to main merge"
+    condition = "AND"
+    commits = [
+        "8759cf72d92e114b12a707f7ef75753bf4a98876",
+    ]
+    paths = [
+        '''(?:^|/)tests/test_tui_worker_cancel_and_recovery\.py$''',
+    ]
+    regexes = [
+        '''^ghp_1234567890abcdef1234567890abcdef1234$''',
     ]
