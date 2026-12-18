@@ -6475,7 +6475,7 @@ class OrganizeRuleImporter(BaseRuleImporter):
                         filter_failed = True
                         break
                     conditions.append(node)
-                elif key_lower == "size" and len(raw_filters) == 1:
+                elif key_lower == "size":
                     size_expr = str(f_val).strip() if isinstance(f_val, str) else ""
                     if not size_expr:
                         reason = "Unsupported size filter format."
@@ -6497,7 +6497,17 @@ class OrganizeRuleImporter(BaseRuleImporter):
                         result.unsupported.append({"rule": rule_name, "reason": reason})
                         filter_failed = True
                         break
-                    standalone_meta = ("size", size_expr, negated)
+                    if len(raw_filters) == 1:
+                        standalone_meta = ("size", size_expr, negated)
+                    else:
+                        size_clause: dict[str, Any] = {
+                            "field": "size",
+                            "operator": "metadata",
+                            "value": size_expr,
+                        }
+                        if negated:
+                            size_clause["negate"] = True
+                        conditions.append(size_clause)
                 elif key_lower == "duplicate" and len(raw_filters) == 1:
                     if negated or filter_mode == "none":
                         reason = (

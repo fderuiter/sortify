@@ -3361,6 +3361,7 @@ class RuleEditModal(_UnsavedChangesGuardMixin, ResponsiveModalScreen[dict | None
         from app.core.policy_engine import (
             METADATA_POLICY_TYPES,
             validate_metadata_expression,
+            validate_policy_conditions,
             validate_safe_regex,
         )
 
@@ -3368,6 +3369,15 @@ class RuleEditModal(_UnsavedChangesGuardMixin, ResponsiveModalScreen[dict | None
         kind = draft["kind"]
         pol_type = draft["policy_type"]
         is_compound = draft["match_mode"] != "simple"
+
+        if is_compound:
+            conditions = draft.get("conditions")
+            if conditions:
+                try:
+                    validate_policy_conditions(conditions)
+                except ValueError as exc:
+                    return str(exc)
+            return None
 
         if not is_compound and draft["regex"] and pattern:
             try:
