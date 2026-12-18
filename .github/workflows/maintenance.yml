@@ -626,6 +626,12 @@ jobs:
               '2. Trigger **Nightly Maintenance** (`.github/workflows/maintenance.yml`) via `workflow_dispatch` on `main` with `task=ruleset-sync` (or `apply_ruleset=true`) to reconcile `.github/rulesets/main.json` to GitHub.',
               '3. Alternatively, import `.github/rulesets/main.json` manually in **Settings > Rules > Rulesets > New ruleset > Import a ruleset** and set Enforcement Status to **Active**.',
               '',
+              '### Verification Before Closing',
+              '1. Confirm live rulesets are returned by GitHub: `gh api repos/fderuiter/sortify/rulesets`',
+              '2. Confirm live invariants pass with exit code `0`: `uv run python scripts/validate_ruleset.py --live`',
+              '',
+              '> **Do not close this issue manually** until `gh api repos/fderuiter/sortify/rulesets` returns the active `Protect Main Branch` ruleset and `uv run python scripts/validate_ruleset.py --live` exits `0`. If closed prematurely while live rulesets still fail, `audit-live-ruleset` will reopen this issue on the next run; once live enforcement passes on `main`, the workflow will close it automatically.',
+              '',
               `Workflow run: ${runUrl}`,
             ].join('\n');
 
@@ -712,14 +718,68 @@ jobs:
                   });
                   core.info(`Updated existing ruleset drift triage issue #${existing.number}.`);
                 } else {
-                  const created = await github.rest.issues.create({
+                  const closedResp = await github.rest.issues.listForRepo({
                     owner: context.repo.owner,
                     repo: context.repo.repo,
-                    title,
-                    body,
-                    labels: ['needs-triage', 'bug'],
+                    state: 'closed',
+                    sort: 'updated',
+                    direction: 'desc',
+                    per_page: 100,
                   });
-                  core.info(`Created ruleset drift triage issue #${created.data.number}.`);
+                  const closedIssues = Array.isArray(closedResp && closedResp.data) ? closedResp.data : [];
+                  const recentlyClosed = closedIssues
+                    .filter(
+                      (issue) =>
+                        !issue.pull_request &&
+                        (issue.body || '').includes(marker),
+                    )
+                    .sort((a, b) => {
+                      const aTime = Date.parse(a.closed_at || a.updated_at || '') || 0;
+                      const bTime = Date.parse(b.closed_at || b.updated_at || '') || 0;
+                      if (bTime !== aTime) {
+                        return bTime - aTime;
+                      }
+                      return (b.number || 0) - (a.number || 0);
+                    })[0];
+
+                  if (recentlyClosed) {
+                    await github.rest.issues.update({
+                      owner: context.repo.owner,
+                      repo: context.repo.repo,
+                      issue_number: recentlyClosed.number,
+                      state: 'open',
+                      title,
+                      body,
+                    });
+                    await github.rest.issues.createComment({
+                      owner: context.repo.owner,
+                      repo: context.repo.repo,
+                      issue_number: recentlyClosed.number,
+                      body: [
+                        '### Warning: Drift Triage Issue Reopened',
+                        '',
+                        'This issue was closed while live main-branch ruleset enforcement (`scripts/validate_ruleset.py --live`) is still failing.',
+                        'Do not close this issue until `gh api repos/fderuiter/sortify/rulesets` returns the active `Protect Main Branch` ruleset and `uv run python scripts/validate_ruleset.py --live` exits `0`.',
+                        '',
+                        '#### Failing Live Audit Output',
+                        '```text',
+                        auditOutput,
+                        '```',
+                        '',
+                        `Workflow run: ${runUrl}`,
+                      ].join('\n'),
+                    });
+                    emitWarning(`Reopened prematurely closed ruleset drift triage issue #${recentlyClosed.number}.`);
+                  } else {
+                    const created = await github.rest.issues.create({
+                      owner: context.repo.owner,
+                      repo: context.repo.repo,
+                      title,
+                      body,
+                      labels: ['needs-triage', 'bug'],
+                    });
+                    core.info(`Created ruleset drift triage issue #${created.data.number}.`);
+                  }
                 }
               } catch (err) {
                 if (isIssuesDisabledError(err)) {
@@ -931,6 +991,63 @@ jobs:
           cache-suffix: "dev"
           sync-args: "--group dev"
 
+      - name: Pre-Flight Credential and Live-State Check
+        id: preflight-sync
+        env:
+          RULESET_SYNC_APP_ID: ${{ secrets.RULESET_SYNC_APP_ID }}
+          RULESET_SYNC_APP_PRIVATE_KEY: ${{ secrets.RULESET_SYNC_APP_PRIVATE_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          missing_secrets=()
+          if [ -z "${RULESET_SYNC_APP_ID}" ]; then
+            missing_secrets+=("RULESET_SYNC_APP_ID")
+          fi
+          if [ -z "${RULESET_SYNC_APP_PRIVATE_KEY}" ]; then
+            missing_secrets+=("RULESET_SYNC_APP_PRIVATE_KEY")
+          fi
+
+          preflight_log="$(mktemp "${RUNNER_TEMP:-/tmp}/ruleset_preflight.XXXXXX")"
+          trap 'rm -f "$preflight_log"' EXIT
+          {
+            uv run --no-sync python scripts/validate_ruleset.py --preflight || true
+          } > "$preflight_log" 2>&1
+          cat "$preflight_log"
+
+          if [ "${#missing_secrets[@]}" -gt 0 ]; then
+            missing_list="$(IFS=', '; echo "${missing_secrets[*]}")"
+            if [ -n "${GITHUB_OUTPUT:-}" ]; then
+              echo "failure_reason=missing_app_secrets" >> "$GITHUB_OUTPUT"
+            fi
+            echo "::error title=Missing Ruleset Sync App Secrets::Cannot sync .github/rulesets/main.json: missing repository secret(s) (${missing_list}). Configure RULESET_SYNC_APP_ID and RULESET_SYNC_APP_PRIVATE_KEY (Administration: Read and write) or apply locally with 'uv run python scripts/validate_ruleset.py --apply --token \"\$RULESET_ADMIN_TOKEN\"'."
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              {
+                cat <<EOF
+          ## Main Branch Ruleset Sync Pre-Flight Failed
+
+          - **Missing GitHub App secrets**: \`${missing_list}\`
+          - **Automated sync setup**: Configure a GitHub App with \`Administration: Read and write\` and set \`RULESET_SYNC_APP_ID\` and \`RULESET_SYNC_APP_PRIVATE_KEY\` (see \`docs/branch_protection.md\`).
+          - **Local maintainer CLI apply**:
+            \`\`\`bash
+            uv run python scripts/validate_ruleset.py --apply --dry-run
+            uv run python scripts/validate_ruleset.py --apply --token "\$RULESET_ADMIN_TOKEN"
+            gh api repos/fderuiter/sortify/rulesets
+            uv run python scripts/validate_ruleset.py --live
+            \`\`\`
+
+          EOF
+                cat "$preflight_log"
+                echo ""
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit 1
+          fi
+
+          if [ -n "${GITHUB_OUTPUT:-}" ]; then
+            echo "failure_reason=ok" >> "$GITHUB_OUTPUT"
+          fi
+          echo "Pre-flight check passed: RULESET_SYNC_APP_ID and RULESET_SYNC_APP_PRIVATE_KEY are configured."
+
       - name: Apply and Verify Main Branch Ruleset
         id: apply-ruleset
         env:
@@ -950,7 +1067,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
-          FAILURE_REASON: ${{ steps.apply-ruleset.outputs.failure_reason }}
+          FAILURE_REASON: ${{ steps.apply-ruleset.outputs.failure_reason || steps.preflight-sync.outputs.failure_reason }}
         run: |
           {
             cat <<'EOF'
