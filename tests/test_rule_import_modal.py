@@ -332,7 +332,9 @@ def test_rule_import_modal_browse_ini_preview_and_enable_toggle(tmp_path, mocker
                 side_effect=NativeDialogError("headless display"),
             )
             btn_browse.press()
-            await pilot.pause(0.2)
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
             status_lbl = modal.query_one("#lbl-import-status", Label)
             assert "Native file picker unavailable" in str(status_lbl.render())
 
@@ -342,7 +344,9 @@ def test_rule_import_modal_browse_ini_preview_and_enable_toggle(tmp_path, mocker
                 return_value=str(ini_file),
             )
             btn_browse.press()
-            await pilot.pause(0.25)
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
 
             assert inp.value == str(ini_file)
             assert modal.current_result is not None

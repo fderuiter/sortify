@@ -5113,6 +5113,36 @@ def test_closed_pr_cancellation_is_handled_inline_in_target_workflows(
         )
 
 
+def test_workflows_with_closed_pr_trigger_declare_top_level_concurrency():
+    """Every workflow triggering on pull_request closed must declare top-level concurrency."""
+    workflows_dir = Path(".github/workflows")
+    closed_pr_workflows: list[str] = []
+    for path in sorted(workflows_dir.glob("*.yml")):
+        wf = yaml.safe_load(path.read_text(encoding="utf-8"))
+        triggers = wf.get("on") or wf.get(True) or {}
+        pr_trigger = triggers.get("pull_request")
+        if not isinstance(pr_trigger, dict):
+            continue
+        pr_types = pr_trigger.get("types") or []
+        if "closed" not in pr_types:
+            continue
+        closed_pr_workflows.append(path.name)
+        concurrency = wf.get("concurrency")
+        assert isinstance(concurrency, dict), (
+            f"{path.name} triggers on pull_request closed and must declare top-level concurrency "
+            "(job-level concurrency is skipped when job-level `if` evaluates false on closed PRs)"
+        )
+        assert concurrency.get("group"), (
+            f"{path.name} top-level concurrency must define a non-empty group"
+        )
+        assert concurrency.get("cancel-in-progress"), (
+            f"{path.name} top-level concurrency must enable cancel-in-progress"
+        )
+
+    assert "pr-classify.yml" in closed_pr_workflows
+    assert "ci.yml" in closed_pr_workflows
+
+
 def test_maintenance_detect_sync_targets_scopes_push_by_manifest(
     tmp_path: Path,
 ) -> None:

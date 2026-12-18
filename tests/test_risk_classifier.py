@@ -1030,10 +1030,18 @@ def test_classify_pr_workflow_verifies_maintainer_and_fetches_manifests_via_api(
         Path(__file__).resolve().parents[1]
         / ".github"
         / "workflows"
-        / "pr-automation.yml"
+        / "pr-classify.yml"
     )
     workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+    triggers = workflow.get("on") or workflow.get(True) or {}
+    pr_trigger = triggers.get("pull_request") or {}
+    assert "closed" in (pr_trigger.get("types") or [])
+    assert workflow.get("concurrency") == {
+        "group": "pr-classify-${{ github.event.pull_request.number || github.ref }}",
+        "cancel-in-progress": True,
+    }
     classify_job = workflow["jobs"]["classify"]
+    assert "concurrency" not in classify_job
     classify_if = str(classify_job.get("if") or "")
     assert "github.event.action != 'closed'" in classify_if
     assert classify_if.count("github.event.pull_request.state == 'open'") >= 2
@@ -1503,7 +1511,7 @@ def _load_classify_workflow_script(step_name: str) -> str:
         Path(__file__).resolve().parents[1]
         / ".github"
         / "workflows"
-        / "pr-automation.yml"
+        / "pr-classify.yml"
     )
     workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
     steps = workflow["jobs"]["classify"]["steps"]
