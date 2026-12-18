@@ -1315,7 +1315,13 @@ def _build_post_move_db_updates(
         updates.append(
             {"type": "verified_target", "args": (base_dir, file_hash, target_folder)}
         )
-    updates.append({"type": "document_path", "args": (base_dir, src_rel, dst_rel)})
+    doc_update: dict[str, Any] = {
+        "type": "document_path",
+        "args": (base_dir, src_rel, dst_rel),
+    }
+    if file_hash:
+        doc_update["file_hash"] = file_hash
+    updates.append(doc_update)
     return updates
 
 
