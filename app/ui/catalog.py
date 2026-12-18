@@ -40,7 +40,10 @@ from app.ui.modals.edit import (
 from app.ui.modals.help import ShortcutCheatSheetModal, TroubleshootingHelpModal
 from app.ui.modals.models import ModelManagerModal
 from app.ui.modals.profile import ProfileSwitcherModal
-from app.ui.modals.quarantine import QuarantineVaultModal
+from app.ui.modals.quarantine import (
+    QuarantineReleaseConfirmModal,
+    QuarantineVaultModal,
+)
 from app.ui.modals.reports import (
     AuditReportModal,
     ExportReportModal,
@@ -252,6 +255,27 @@ CATALOG_REGISTRY: list[dict[str, Any]] = [
         "category": "modal",
         "description": "Modal vault manager for viewing and restoring quarantined files.",
         "factory": lambda settings=None: QuarantineVaultModal(),
+    },
+    {
+        "id": "quarantine_release_confirm_modal",
+        "name": "Quarantine Release Confirmation Modal",
+        "category": "modal",
+        "description": "Confirmation dialog for releasing quarantined files to their original workspaces or a custom folder.",
+        "factory": lambda settings=None: QuarantineReleaseConfirmModal(
+            target_records=[
+                {
+                    "job_id": "qjob_sample_1",
+                    "original_filepath": "nested/sub/client_contract.txt",
+                    "base_dir": "/workspace/workspace_a",
+                },
+                {
+                    "job_id": "qjob_sample_2",
+                    "original_filepath": "reports/q4_summary.pdf",
+                    "base_dir": "/workspace/workspace_b",
+                },
+            ],
+            fallback_base_dir="/workspace/workspace_a",
+        ),
     },
     {
         "id": "extraction_preview_modal",
