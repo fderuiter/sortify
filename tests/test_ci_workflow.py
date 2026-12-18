@@ -577,6 +577,7 @@ def _run_git(cwd: Path, *args: str) -> str:
 
 PARALLEL_CI_JOBS = (
     "static-checks",
+    "dependency-review",
     "build-and-test",
     "build-lite-executable",
     "heavy-tests",
@@ -615,6 +616,7 @@ def test_fast_stage_jobs_run_in_parallel_with_least_privilege():
 
     jobs = workflow.get("jobs", {})
     assert jobs["changes"].get("permissions") == {"contents": "read"}
+    assert jobs["dependency-review"].get("permissions") == {"contents": "read"}
     assert jobs["build-and-test"].get("permissions") == {"contents": "read"}
     assert jobs["coverage-gate"].get("permissions") == {"contents": "read"}
     assert jobs["build-lite-executable"].get("permissions") == {"contents": "read"}
@@ -664,6 +666,7 @@ def test_fast_stage_jobs_run_in_parallel_with_least_privilege():
     ("job_name", "expected_if"),
     [
         ("static-checks", None),
+        ("dependency-review", "github.event_name == 'pull_request'"),
         ("build-and-test", "needs.changes.outputs.run_tests == 'true'"),
         ("build-lite-executable", "needs.changes.outputs.run_lite == 'true'"),
         ("heavy-tests", "needs.changes.outputs.run_heavy == 'true'"),
@@ -709,12 +712,13 @@ def test_required_ci_gate_depends_on_all_upstream_jobs_and_fails_closed():
         "cross-os-smoke",
     }
     assert _needs_set(job) == expected_upstream
-    assert _ubuntu_latest_allocations(jobs) == 11
+    assert _ubuntu_latest_allocations(jobs) == 12
     assert [
         name for name, cfg in jobs.items() if _effective_runs_on(cfg) == "ubuntu-latest"
     ] == [
         "changes",
         "static-checks",
+        "dependency-review",
         "build-and-test",
         "coverage-gate",
         "build-lite-executable",
@@ -732,12 +736,14 @@ def test_required_ci_gate_depends_on_all_upstream_jobs_and_fails_closed():
     )
 
     step_env = gate_step.get("env") or {}
+    assert step_env.get("EVENT_NAME") == "${{ github.event_name }}"
     assert step_env.get("NEEDS_RESULTS_JSON") == "${{ toJson(needs) }}"
     assert (
         step_env.get("CHANGES_OUTPUTS_JSON") == "${{ toJson(needs.changes.outputs) }}"
     )
     script = (gate_step.get("with") or {}).get("script", "")
     assert "${{" not in script
+    assert "process.env.EVENT_NAME" in script
     assert "process.env.NEEDS_RESULTS_JSON" in script
     assert "process.env.CHANGES_OUTPUTS_JSON" in script
     assert "result === 'skipped'" in script
@@ -3193,6 +3199,28 @@ def test_main_ruleset_schema_and_live_enforcement_audit():
         r for r in canonical["rules"] if r["type"] == "required_status_checks"
     )
     assert status_rule["parameters"]["do_not_enforce_on_create"] is False
+    required_contexts = {
+        (c["context"], c["integration_id"])
+        for c in status_rule["parameters"]["required_status_checks"]
+    }
+    assert required_contexts >= {
+        ("Required CI", 15368),
+        ("Analyze (python)", 15368),
+        ("Analyze (actions)", 15368),
+    }
+
+    for missing_context in ("Required CI", "Analyze (python)", "Analyze (actions)"):
+        without_ctx = copy.deepcopy(canonical)
+        for r in without_ctx["rules"]:
+            if r["type"] == "required_status_checks":
+                r["parameters"]["required_status_checks"] = [
+                    c
+                    for c in r["parameters"]["required_status_checks"]
+                    if c.get("context") != missing_context
+                ]
+        assert any(
+            missing_context in e for e in validate_ruleset_payload(without_ctx)
+        ), f"Omitting {missing_context!r} must fail validate_ruleset_payload"
 
     # Mutating bypass_actors, do_not_enforce_on_create, enforcement, or required rules fails closed
     with_bypass = copy.deepcopy(canonical)
@@ -4247,7 +4275,7 @@ def test_build_and_test_linux_only_coverage_and_failure_artifacts() -> None:
     strategy = build_job.get("strategy") or {}
     assert strategy.get("fail-fast") == "${{ github.event_name == 'pull_request' }}"
     assert (strategy.get("matrix") or {}).get("shard") == [1, 2, 3, 4]
-    assert _ubuntu_latest_allocations(jobs) == 11
+    assert _ubuntu_latest_allocations(jobs) == 12
 
     steps = build_job["steps"]
     by_name = {s.get("name"): s for s in steps if s.get("name")}
@@ -4678,7 +4706,12 @@ def test_required_ci_gate_script_allows_intentional_skips_and_fails_closed() -> 
     )
     script = gate_step["with"]["script"]
 
-    def _run_gate(needs_results: dict, changes_outputs: dict) -> tuple[int, str]:
+    def _run_gate(
+        needs_results: dict,
+        changes_outputs: dict,
+        *,
+        event_name: str = "pull_request",
+    ) -> tuple[int, str]:
         harness = (
             "let failedMsg = null;\n"
             "const core = { setFailed: (m) => { failedMsg = m; } };\n"
@@ -4687,6 +4720,7 @@ def test_required_ci_gate_script_allows_intentional_skips_and_fails_closed() -> 
         )
         env = {
             **os.environ,
+            "EVENT_NAME": event_name,
             "NEEDS_RESULTS_JSON": json.dumps(needs_results),
             "CHANGES_OUTPUTS_JSON": json.dumps(changes_outputs),
         }
@@ -4699,11 +4733,12 @@ def test_required_ci_gate_script_allows_intentional_skips_and_fails_closed() -> 
         )
         return proc.returncode, proc.stdout + proc.stderr
 
-    # 1. Docs-only PR: intentionally skipped jobs pass
+    # 1. Docs-only PR: intentionally skipped jobs pass when dependency-review succeeds
     rc, out = _run_gate(
         {
             "changes": {"result": "success"},
             "static-checks": {"result": "success"},
+            "dependency-review": {"result": "success"},
             "build-and-test": {"result": "skipped"},
             "cross-os-smoke": {"result": "skipped"},
             "coverage-gate": {"result": "skipped"},
@@ -4725,6 +4760,7 @@ def test_required_ci_gate_script_allows_intentional_skips_and_fails_closed() -> 
         {
             "changes": {"result": "success"},
             "static-checks": {"result": "success"},
+            "dependency-review": {"result": "success"},
             "build-and-test": {"result": "skipped"},
             "cross-os-smoke": {"result": "skipped"},
             "coverage-gate": {"result": "skipped"},
@@ -4748,6 +4784,7 @@ def test_required_ci_gate_script_allows_intentional_skips_and_fails_closed() -> 
         {
             "changes": {"result": "success"},
             "static-checks": {"result": "skipped"},
+            "dependency-review": {"result": "success"},
             "build-and-test": {"result": "success"},
             "cross-os-smoke": {"result": "success"},
             "coverage-gate": {"result": "success"},
@@ -4770,6 +4807,7 @@ def test_required_ci_gate_script_allows_intentional_skips_and_fails_closed() -> 
         {
             "changes": {"result": "success"},
             "static-checks": {"result": "success"},
+            "dependency-review": {"result": "success"},
             "cross-os-smoke": {"result": "success"},
             "coverage-gate": {"result": "success"},
             "build-lite-executable": {"result": "success"},
@@ -4796,6 +4834,7 @@ def test_required_ci_gate_script_allows_intentional_skips_and_fails_closed() -> 
         {
             "changes": {"result": "failure"},
             "static-checks": {"result": "success"},
+            "dependency-review": {"result": "skipped"},
             "build-and-test": {"result": "skipped"},
             "cross-os-smoke": {"result": "skipped"},
             "coverage-gate": {"result": "skipped"},
@@ -4813,6 +4852,80 @@ def test_required_ci_gate_script_allows_intentional_skips_and_fails_closed() -> 
     assert rc != 0
     assert "changes: failure" in out
     assert "build-and-test: skipped" in out
+
+    # 7. dependency-review skipped on pull_request fails closed
+    rc, out = _run_gate(
+        {
+            "changes": {"result": "success"},
+            "static-checks": {"result": "success"},
+            "dependency-review": {"result": "skipped"},
+            "build-and-test": {"result": "success"},
+            "cross-os-smoke": {"result": "success"},
+            "coverage-gate": {"result": "success"},
+            "build-lite-executable": {"result": "success"},
+            "heavy-tests": {"result": "success"},
+            "verify-offline-bundle": {"result": "success"},
+        },
+        {
+            "run_tests": "true",
+            "run_lite": "true",
+            "run_heavy": "true",
+            "run_offline": "true",
+        },
+        event_name="pull_request",
+    )
+    assert rc != 0
+    assert "dependency-review: skipped" in out
+
+    # 8. dependency-review skipped on non-PR events passes (merge_group, workflow_dispatch, push)
+    for non_pr_event in ("merge_group", "workflow_dispatch", "push"):
+        rc, out = _run_gate(
+            {
+                "changes": {"result": "success"},
+                "static-checks": {"result": "success"},
+                "dependency-review": {"result": "skipped"},
+                "build-and-test": {"result": "success"},
+                "cross-os-smoke": {"result": "success"},
+                "coverage-gate": {"result": "success"},
+                "build-lite-executable": {"result": "success"},
+                "heavy-tests": {"result": "success"},
+                "verify-offline-bundle": {"result": "success"},
+            },
+            {
+                "run_tests": "true",
+                "run_lite": "true",
+                "run_heavy": "true",
+                "run_offline": "true",
+            },
+            event_name=non_pr_event,
+        )
+        assert rc == 0, (
+            f"Expected dependency-review skip on {non_pr_event} to pass, got: {out}"
+        )
+
+    # 9. dependency-review skipped with empty/missing EVENT_NAME fails closed
+    rc, out = _run_gate(
+        {
+            "changes": {"result": "success"},
+            "static-checks": {"result": "success"},
+            "dependency-review": {"result": "skipped"},
+            "build-and-test": {"result": "success"},
+            "cross-os-smoke": {"result": "success"},
+            "coverage-gate": {"result": "success"},
+            "build-lite-executable": {"result": "success"},
+            "heavy-tests": {"result": "success"},
+            "verify-offline-bundle": {"result": "success"},
+        },
+        {
+            "run_tests": "true",
+            "run_lite": "true",
+            "run_heavy": "true",
+            "run_offline": "true",
+        },
+        event_name="",
+    )
+    assert rc != 0
+    assert "dependency-review: skipped" in out
 
 
 def test_ci_cross_os_smoke_job_gates_prs_on_windows_and_macos() -> None:
@@ -5718,3 +5831,141 @@ def test_reusable_verification_workflows_and_caller_delegation() -> None:
     assert offline_reusable_job.get("runs-on") == "ubuntu-latest"
     assert offline_reusable_job.get("permissions") == {"contents": "read"}
     assert offline_reusable_job.get("timeout-minutes") == 45
+
+
+def test_ci_dependency_review_job_contract() -> None:
+    """Verify ci.yml defines a least-privilege dependency-review job gated on pull_request and wired into required-ci."""
+    workflow = _load_ci_workflow()
+    jobs = workflow.get("jobs") or {}
+    assert "dependency-review" in jobs, "Missing 'dependency-review' job in ci.yml"
+
+    job = jobs["dependency-review"]
+    assert job.get("name") == "Dependency Review"
+    assert _needs_set(job) == {"changes"}
+    assert job.get("if") == "github.event_name == 'pull_request'"
+    assert job.get("runs-on") == "ubuntu-latest"
+    assert job.get("timeout-minutes") is not None
+    assert job.get("permissions") == {"contents": "read"}
+
+    steps = job.get("steps") or []
+    checkout_step = next(
+        (s for s in steps if "actions/checkout@" in s.get("uses", "")), None
+    )
+    assert checkout_step is not None
+    assert (checkout_step.get("with") or {}).get("persist-credentials") is False
+
+    review_step = next(
+        (s for s in steps if "actions/dependency-review-action@" in s.get("uses", "")),
+        None,
+    )
+    assert review_step is not None
+    assert (review_step.get("with") or {}).get("fail-on-severity") == "moderate"
+    assert steps.index(checkout_step) < steps.index(review_step)
+    assert "dependency-review" in _needs_set(jobs["required-ci"])
+
+
+def test_codeql_workflow_contract() -> None:
+    """Verify codeql.yml analyzes python and actions with least privilege and pinned SHAs."""
+    workflow = _load_workflow(".github/workflows/codeql.yml")
+    triggers = workflow.get("on") or workflow.get(True) or {}
+    assert (triggers.get("push") or {}).get("branches") == ["main"]
+    assert (triggers.get("pull_request") or {}).get("branches") == ["main"]
+    assert isinstance(triggers.get("schedule"), list) and triggers["schedule"]
+    assert "workflow_dispatch" in triggers
+
+    assert workflow.get("permissions") == {}
+    concurrency = workflow.get("concurrency") or {}
+    assert (
+        concurrency.get("cancel-in-progress")
+        == "${{ github.event_name == 'pull_request' }}"
+    )
+
+    jobs = workflow.get("jobs") or {}
+    assert set(jobs) == {"analyze"}
+    analyze_job = jobs["analyze"]
+    assert analyze_job.get("name") == "Analyze (${{ matrix.language }})"
+    assert analyze_job.get("runs-on") == "ubuntu-latest"
+    assert analyze_job.get("timeout-minutes") is not None
+    assert analyze_job.get("permissions") == {
+        "actions": "read",
+        "contents": "read",
+        "security-events": "write",
+    }
+    strategy = analyze_job.get("strategy") or {}
+    assert strategy.get("fail-fast") is False
+    assert (strategy.get("matrix") or {}).get("language") == ["python", "actions"]
+
+    steps = analyze_job.get("steps") or []
+    checkout_step = next(
+        (s for s in steps if "actions/checkout@" in s.get("uses", "")), None
+    )
+    init_step = next(
+        (s for s in steps if "github/codeql-action/init@" in s.get("uses", "")), None
+    )
+    analyze_step = next(
+        (s for s in steps if "github/codeql-action/analyze@" in s.get("uses", "")),
+        None,
+    )
+    assert checkout_step is not None
+    assert init_step is not None
+    assert analyze_step is not None
+    assert (checkout_step.get("with") or {}).get("persist-credentials") is False
+    assert (init_step.get("with") or {}).get("languages") == "${{ matrix.language }}"
+    assert (init_step.get("with") or {}).get("build-mode") == "none"
+    assert (analyze_step.get("with") or {}).get(
+        "category"
+    ) == "/language:${{ matrix.language }}"
+    assert (
+        steps.index(checkout_step) < steps.index(init_step) < steps.index(analyze_step)
+    )
+
+
+def test_scorecard_workflow_contract() -> None:
+    """Verify scorecard.yml runs OpenSSF Scorecard, publishes via OIDC, and uploads SARIF."""
+    workflow = _load_workflow(".github/workflows/scorecard.yml")
+    triggers = workflow.get("on") or workflow.get(True) or {}
+    assert (triggers.get("push") or {}).get("branches") == ["main"]
+    assert "branch_protection_rule" in triggers
+    assert isinstance(triggers.get("schedule"), list) and triggers["schedule"]
+    assert "workflow_dispatch" in triggers
+
+    assert workflow.get("permissions") == {}
+    concurrency = workflow.get("concurrency") or {}
+    assert concurrency.get("cancel-in-progress") is False
+
+    jobs = workflow.get("jobs") or {}
+    assert set(jobs) == {"analysis"}
+    analysis_job = jobs["analysis"]
+    assert analysis_job.get("runs-on") == "ubuntu-latest"
+    assert analysis_job.get("timeout-minutes") is not None
+    perms = analysis_job.get("permissions") or {}
+    assert perms.get("security-events") == "write"
+    assert perms.get("id-token") == "write"
+    assert perms.get("contents") == "read"
+    assert perms.get("actions") == "read"
+
+    steps = analysis_job.get("steps") or []
+    checkout_step = next(
+        (s for s in steps if "actions/checkout@" in s.get("uses", "")), None
+    )
+    scorecard_step = next(
+        (s for s in steps if "ossf/scorecard-action@" in s.get("uses", "")), None
+    )
+    upload_sarif_step = next(
+        (s for s in steps if "github/codeql-action/upload-sarif@" in s.get("uses", "")),
+        None,
+    )
+    assert checkout_step is not None
+    assert scorecard_step is not None
+    assert upload_sarif_step is not None
+    assert (checkout_step.get("with") or {}).get("persist-credentials") is False
+    sc_with = scorecard_step.get("with") or {}
+    assert sc_with.get("results_file") == "results.sarif"
+    assert sc_with.get("results_format") == "sarif"
+    assert sc_with.get("publish_results") is True
+    assert (upload_sarif_step.get("with") or {}).get("sarif_file") == "results.sarif"
+    assert (
+        steps.index(checkout_step)
+        < steps.index(scorecard_step)
+        < steps.index(upload_sarif_step)
+    )

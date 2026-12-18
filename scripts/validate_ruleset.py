@@ -48,6 +48,8 @@ DEFAULT_REPOSITORY = "fderuiter/sortify"
 MAIN_REF = "refs/heads/main"
 ORIGIN_MAIN_REF = "refs/remotes/origin/main"
 REQUIRED_CI_CONTEXT = "Required CI"
+REQUIRED_CODEQL_CONTEXTS = ("Analyze (python)", "Analyze (actions)")
+REQUIRED_STATUS_CHECK_CONTEXTS = (REQUIRED_CI_CONTEXT, *REQUIRED_CODEQL_CONTEXTS)
 GITHUB_ACTIONS_INTEGRATION_ID = 15368
 GITHUB_API_VERSION = "2022-11-28"
 RULESET_SYNC_APP_ID_ENV = "RULESET_SYNC_APP_ID"
@@ -167,17 +169,18 @@ def validate_ruleset_payload(
                     f"{source_label}: required_status_checks.parameters.required_status_checks must be a non-empty list"
                 )
             else:
-                has_required_ci = any(
-                    isinstance(entry, dict)
-                    and entry.get("context") == REQUIRED_CI_CONTEXT
-                    and entry.get("integration_id") == GITHUB_ACTIONS_INTEGRATION_ID
-                    for entry in checks
-                )
-                if not has_required_ci:
-                    errors.append(
-                        f"{source_label}: required_status_checks must require context "
-                        f"{REQUIRED_CI_CONTEXT!r} with integration_id {GITHUB_ACTIONS_INTEGRATION_ID}"
+                for required_context in REQUIRED_STATUS_CHECK_CONTEXTS:
+                    has_required_context = any(
+                        isinstance(entry, dict)
+                        and entry.get("context") == required_context
+                        and entry.get("integration_id") == GITHUB_ACTIONS_INTEGRATION_ID
+                        for entry in checks
                     )
+                    if not has_required_context:
+                        errors.append(
+                            f"{source_label}: required_status_checks must require context "
+                            f"{required_context!r} with integration_id {GITHUB_ACTIONS_INTEGRATION_ID}"
+                        )
 
     return errors
 

@@ -400,6 +400,24 @@ jobs:
         uv run smart-autosorter --help > /dev/null
         uv run smart-autosorter scan sandbox/dataset_golden --decline-ai-consent --no-color
 
+  dependency-review:
+    name: Dependency Review
+    needs: [changes]
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Run Dependency Review
+      uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+      with:
+        fail-on-severity: moderate
+
   build-and-test:
     name: Build & Test (Shard ${{ matrix.shard }}/4)
     needs: [changes]
@@ -589,24 +607,28 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
-    needs: [changes, static-checks, build-and-test, cross-os-smoke, coverage-gate, build-lite-executable, heavy-tests, verify-offline-bundle]
+    needs: [changes, static-checks, dependency-review, build-and-test, cross-os-smoke, coverage-gate, build-lite-executable, heavy-tests, verify-offline-bundle]
     if: ${{ always() && github.event.action != 'closed' }}
     steps:
       - name: Verify Required Gates
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
+          EVENT_NAME: ${{ github.event_name }}
           NEEDS_RESULTS_JSON: ${{ toJson(needs) }}
           CHANGES_OUTPUTS_JSON: ${{ toJson(needs.changes.outputs) }}
         with:
           script: |
+            const eventName = process.env.EVENT_NAME || '';
             const needsResults = JSON.parse(process.env.NEEDS_RESULTS_JSON || '{}');
             const changesOutputs = JSON.parse(process.env.CHANGES_OUTPUTS_JSON || '{}');
+            console.log("Event name:", eventName);
             console.log("Job status results:", JSON.stringify(needsResults, null, 2));
             console.log("Change gating outputs:", JSON.stringify(changesOutputs, null, 2));
 
             const expectedJobs = [
               'changes',
               'static-checks',
+              'dependency-review',
               'build-and-test',
               'cross-os-smoke',
               'coverage-gate',
@@ -632,6 +654,16 @@ jobs:
               const jobData = needsResults[jobName];
               const result = jobData && jobData.result ? jobData.result : 'missing';
               if (result === 'success') {
+                continue;
+              }
+              if (
+                changesSucceeded &&
+                jobName === 'dependency-review' &&
+                result === 'skipped' &&
+                eventName !== '' &&
+                eventName !== 'pull_request'
+              ) {
+                console.log(`Job '${jobName}' intentionally skipped (event=${eventName}).`);
                 continue;
               }
               const gateFlag = gatedByFlag[jobName];
