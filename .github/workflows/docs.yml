@@ -10,6 +10,7 @@ on:
       - '.github/actions/setup-python-uv/**'
       - '.github/workflows/docs.yml'
       - 'docs/**'
+      - 'overrides/**'
       - 'examples/**'
       - 'mkdocs.yml'
       - '*.md'

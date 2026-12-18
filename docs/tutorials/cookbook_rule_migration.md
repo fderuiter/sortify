@@ -1,3 +1,7 @@
+---
+description: Offline CLI cookbook for previewing, importing, and exporting Sortify JSON, Hazel, DropIt, and organize YAML rule packs into named profiles.
+---
+
 # Cookbook: Rule Migration and Export
 
 This cookbook shows how to preview, import, resolve conflicts, and export rule packs from the CLI using the four sample files bundled in `examples/rules/`:

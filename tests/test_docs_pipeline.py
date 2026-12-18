@@ -580,6 +580,7 @@ def test_validate_mkdocs_site_valid_and_invalid_directories(tmp_path):
     missing_dir = tmp_path / "nonexistent_site"
     errors = validate_mkdocs_site(str(missing_dir))
     assert any("Missing MkDocs root page" in e for e in errors)
+    assert any("Missing MkDocs robots.txt" in e for e in errors)
     assert any("Missing MkDocs sitemap" in e for e in errors)
 
     # 2. Empty index.html and sitemap.xml with zero <loc> entries
@@ -662,20 +663,34 @@ def test_validate_mkdocs_site_valid_and_invalid_directories(tmp_path):
     )
 
     # 5. Valid site directory with root, single-quoted/fragment-bearing, and nested pages
+    valid_meta = (
+        '<meta name="description" content="Sortify documentation">'
+        '<meta property="og:title" content="Sortify">'
+        '<meta property="og:description" content="Sortify documentation">'
+        '<meta property="og:image" content="https://fderuiter.github.io/sortify/assets/social-preview.png">'
+        '<meta name="twitter:card" content="summary_large_image">'
+    )
     valid_site = tmp_path / "valid_site"
     (valid_site / "user_guide").mkdir(parents=True)
     (valid_site / "tutorials" / "01_ml_analyzer_clustering").mkdir(parents=True)
     (valid_site / "index.html").write_text(
-        '<!doctype html><html><body><a class="md-header__button md-logo" href=".#top">Logo</a>'
+        f"<!doctype html><html><head>{valid_meta}</head>"
+        '<body><a class="md-header__button md-logo" href=".#top">Logo</a>'
         "<h1>Sortify</h1></body></html>",
         encoding="utf-8",
     )
     (valid_site / "user_guide" / "index.html").write_text(
-        "<!doctype html><html><body><a href='..' class='md-header__button md-logo'>Logo</a></body></html>",
+        f"<!doctype html><html><head>{valid_meta}</head>"
+        "<body><a href='..' class='md-header__button md-logo'>Logo</a></body></html>",
         encoding="utf-8",
     )
     (valid_site / "tutorials" / "01_ml_analyzer_clustering" / "index.html").write_text(
-        '<!doctype html><html><body><a class="md-logo" href="../../index.html#main">Logo</a></body></html>',
+        f"<!doctype html><html><head>{valid_meta}</head>"
+        '<body><a class="md-logo" href="../../index.html#main">Logo</a></body></html>',
+        encoding="utf-8",
+    )
+    (valid_site / "robots.txt").write_text(
+        "User-agent: *\nAllow: /\n\nSitemap: https://fderuiter.github.io/sortify/sitemap.xml\n",
         encoding="utf-8",
     )
     (valid_site / "sitemap.xml").write_text(
@@ -688,6 +703,101 @@ def test_validate_mkdocs_site_valid_and_invalid_directories(tmp_path):
         encoding="utf-8",
     )
     assert validate_mkdocs_site(str(valid_site)) == []
+
+
+def test_validate_mkdocs_site_metadata_and_robots_txt(tmp_path):
+    """Verify validate_mkdocs_site enforces SEO/OpenGraph/Twitter meta tags and robots.txt."""
+
+    def _build_site(
+        name: str,
+        *,
+        head_html: str,
+        robots_text: str | None,
+    ):
+        site_dir = tmp_path / name
+        site_dir.mkdir(parents=True)
+        (site_dir / "index.html").write_text(
+            f"<!doctype html><html><head>{head_html}</head>"
+            '<body><a class="md-header__button md-logo" href=".">Logo</a></body></html>',
+            encoding="utf-8",
+        )
+        (site_dir / "sitemap.xml").write_text(
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+            "  <url><loc>https://fderuiter.github.io/sortify/</loc></url>\n"
+            "</urlset>\n",
+            encoding="utf-8",
+        )
+        if robots_text is not None:
+            (site_dir / "robots.txt").write_text(robots_text, encoding="utf-8")
+        return site_dir
+
+    valid_head = (
+        '<meta name="description" content="Local offline document organizer">'
+        '<meta property="og:title" content="Sortify">'
+        '<meta property="og:description" content="Local offline document organizer">'
+        '<meta property="og:image" content="https://fderuiter.github.io/sortify/assets/social-preview.png">'
+        '<meta name="twitter:card" content="summary_large_image">'
+    )
+    valid_robots = (
+        "User-agent: *\nAllow: /\n\n"
+        "Sitemap: https://fderuiter.github.io/sortify/sitemap.xml\n"
+    )
+
+    # 1. Valid metadata and robots.txt
+    assert (
+        validate_mkdocs_site(
+            str(_build_site("ok", head_html=valid_head, robots_text=valid_robots))
+        )
+        == []
+    )
+
+    # 2. Missing OpenGraph and Twitter tags
+    missing_og = _build_site(
+        "missing_og",
+        head_html='<meta name="description" content="Only description">',
+        robots_text=valid_robots,
+    )
+    errors = validate_mkdocs_site(str(missing_og))
+    assert any('Missing <meta property="og:title">' in e for e in errors)
+    assert any('Missing <meta property="og:description">' in e for e in errors)
+    assert any('Missing <meta property="og:image">' in e for e in errors)
+    assert any('Missing <meta name="twitter:card">' in e for e in errors)
+
+    # 3. Empty description and empty og:description
+    empty_desc = _build_site(
+        "empty_desc",
+        head_html=(
+            '<meta name="description" content="   ">'
+            '<meta property="og:title" content="Sortify">'
+            '<meta property="og:description" content="">'
+            '<meta property="og:image" content="https://fderuiter.github.io/sortify/assets/social-preview.png">'
+            '<meta name="twitter:card" content="summary_large_image">'
+        ),
+        robots_text=valid_robots,
+    )
+    errors = validate_mkdocs_site(str(empty_desc))
+    assert any('Empty <meta name="description">' in e for e in errors)
+    assert any('Empty <meta property="og:description">' in e for e in errors)
+
+    # 4. Missing, empty, and non-canonical robots.txt
+    missing_robots = _build_site(
+        "missing_robots", head_html=valid_head, robots_text=None
+    )
+    errors = validate_mkdocs_site(str(missing_robots))
+    assert any("Missing MkDocs robots.txt" in e for e in errors)
+
+    empty_robots = _build_site("empty_robots", head_html=valid_head, robots_text="  \n")
+    errors = validate_mkdocs_site(str(empty_robots))
+    assert any("Empty MkDocs robots.txt" in e for e in errors)
+
+    bad_robots = _build_site(
+        "bad_robots",
+        head_html=valid_head,
+        robots_text="User-agent: *\nAllow: /\n",
+    )
+    errors = validate_mkdocs_site(str(bad_robots))
+    assert any("missing canonical Sitemap" in e for e in errors)
 
 
 @pytest.mark.slow
@@ -718,6 +828,23 @@ def test_mkdocs_strict_build_generates_index_logo_links_and_sitemap(tmp_path):
     assert "<title>Sortify</title>" in index_html
     assert "Sortify" in index_html
     assert "assets/diagrams/core_architecture.svg" in index_html
+
+    # Verify OpenGraph, Twitter Card, branding, and robots.txt
+    assert 'property="og:type" content="website"' in index_html
+    assert 'property="og:site_name" content="Sortify"' in index_html
+    assert 'property="og:title" content="Sortify"' in index_html
+    assert (
+        'property="og:image" content="https://fderuiter.github.io/sortify/assets/social-preview.png"'
+        in index_html
+    )
+    assert 'name="twitter:card" content="summary_large_image"' in index_html
+    assert "assets/logo.svg" in index_html
+    assert 'data-md-color-primary="blue"' in index_html
+    assert 'data-md-color-accent="amber"' in index_html
+    assert (site_dir / "robots.txt").is_file()
+    assert "Sitemap: https://fderuiter.github.io/sortify/sitemap.xml" in (
+        site_dir / "robots.txt"
+    ).read_text(encoding="utf-8")
 
     # Verify Material theme features: repository source link, top navigation tabs,
     # code copy configuration, edit action link, and light/dark palette toggle.

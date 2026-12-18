@@ -1,3 +1,7 @@
+---
+description: Generated Sortify administrator guide covering typed configuration parameters, environment variables, defaults, and CLI options.
+---
+
 # Administrator Guide
 
 This document is automatically generated. Do not edit manually.

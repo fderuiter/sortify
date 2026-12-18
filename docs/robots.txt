@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://fderuiter.github.io/sortify/sitemap.xml
