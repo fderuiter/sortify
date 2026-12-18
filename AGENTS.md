@@ -25,18 +25,14 @@ Local, offline-first Python 3.12 file sorter (`smart-autosorter`). Read `CONTEXT
 - Inject dependencies so tests run the production path. Production code already holds test-only branches (`PYTEST_CURRENT_TEST`, `unittest.mock` checks); add no new ones.
 - Commit on a feature branch; the `no-commit-to-branch` hook blocks `main`.
 
-## Agent skills
-
-Skills live in `.agents/skills/` (Claude Code reads the same folder through the `.claude/skills` symlink), including `run-sortify` for driving and smoke-testing the TUI and CLI.
-
-### Issue tracker
+## Issue tracker
 
 GitHub Issues on `fderuiter/sortify`, via `gh` or the GitHub MCP tools. See `docs/agents/issue-tracker.md`.
 
-### Triage labels
+## Triage labels
 
 The five default triage roles (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`) plus `bug`/`enhancement` categories. See `docs/agents/triage-labels.md`.
 
-### Domain docs
+## Domain docs
 
 Single-context: `CONTEXT.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
