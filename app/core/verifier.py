@@ -987,6 +987,11 @@ class VerificationEngine:
             )
             group_id = f"group_{group_counter}"
             group_counter += 1
+            group_default_action = (
+                "rename"
+                if default_action == "overwrite" and not is_existing_collision
+                else default_action
+            )
             groups.append(
                 {
                     "group_id": group_id,
@@ -999,7 +1004,7 @@ class VerificationEngine:
                     "existing_file_mtime": existing_file_mtime,
                     "primary_source_path": primary_source_path,
                     "items": items,
-                    "default_action": default_action,
+                    "default_action": group_default_action,
                 }
             )
 
@@ -1118,6 +1123,57 @@ class VerificationEngine:
                 )
             )
 
+        def _norm_occupancy(path_val: str) -> str:
+            return os.path.normcase(os.path.abspath(path_val))
+
+        occupied_dests: set[str] = set()
+        for entry in entries:
+            entry_content = entry["content"]
+            if (
+                _get_val(entry_content, "duplicate_action")
+                in ("stage", "trash", "skip")
+                or _get_val(entry_content, "policy_action") == "trash"
+            ):
+                continue
+            dest_p = entry.get("dest_path")
+            if dest_p:
+                occupied_dests.add(_norm_occupancy(dest_p))
+
+        def _is_path_occupied(candidate_path: str) -> bool:
+            return _norm_occupancy(candidate_path) in occupied_dests or os.path.lexists(
+                candidate_path
+            )
+
+        def _allocate_renamed_filename(
+            target_dir: str, filename: str, start_counter: int
+        ) -> tuple[str, int]:
+            stem, ext = os.path.splitext(filename)
+            counter = start_counter
+            while True:
+                counter += 1
+                candidate_name = f"{stem}_{counter}{ext}"
+                candidate_path = os.path.join(target_dir, candidate_name)
+                if not _is_path_occupied(candidate_path):
+                    occupied_dests.add(_norm_occupancy(candidate_path))
+                    return candidate_name, counter
+
+        def _allocate_keep_both_filename(
+            target_dir: str, filename: str, timestamp: str, start_idx: int
+        ) -> str:
+            candidate_idx = start_idx
+            while True:
+                prefix = (
+                    f"{timestamp}_"
+                    if candidate_idx == 0
+                    else f"{timestamp}_{candidate_idx}_"
+                )
+                candidate_name = f"{prefix}{filename}"
+                candidate_path = os.path.join(target_dir, candidate_name)
+                if not _is_path_occupied(candidate_path):
+                    occupied_dests.add(_norm_occupancy(candidate_path))
+                    return candidate_name
+                candidate_idx += 1
+
         for group in groups:
             gid = group["group_id"]
             t_path = group.get("target_path", "")
@@ -1164,6 +1220,7 @@ class VerificationEngine:
 
             has_explicit_primary = any(bool(it.get("is_primary")) for it in items)
             rename_counter = 0
+            overwrite_winner_assigned = False
             for idx, item_obj in enumerate(items):
                 src_p = item_obj.get("source_path") or item_obj.get("filepath")
                 n_key = item_obj.get("node_key")
@@ -1248,8 +1305,26 @@ class VerificationEngine:
                     if group_kind == "duplicate":
                         _set_val(content, "duplicate_resolved", True)
                         _set_val(content, "duplicate_action", None)
-                    _set_val(content, "overwrite", True)
-                    _set_val(content, "allow_overwrite", True)
+                    target_dir = (
+                        os.path.dirname(entry["dest_path"])
+                        if entry.get("dest_path")
+                        else (group.get("target_dir") or base_dir)
+                    )
+                    if existing_on_disk and not overwrite_winner_assigned:
+                        overwrite_winner_assigned = True
+                        _set_val(content, "overwrite", True)
+                        _set_val(content, "allow_overwrite", True)
+                        _set_val(content, "conflict_policy", "overwrite")
+                    else:
+                        should_suffix = existing_on_disk or (not is_primary_item)
+                        if should_suffix:
+                            new_name, rename_counter = _allocate_renamed_filename(
+                                target_dir, filename, rename_counter
+                            )
+                            _set_val(content, "target_filename", new_name)
+                        _set_val(content, "conflict_policy", "rename")
+                        _set_val(content, "overwrite", False)
+                        _set_val(content, "allow_overwrite", False)
                     _set_val(content, "confirmed", True)
                     _set_val(content, "is_confirmed", True)
                     _set_val(content, "status", "Confirmed")
@@ -1260,10 +1335,19 @@ class VerificationEngine:
                     if group_kind == "duplicate":
                         _set_val(content, "duplicate_resolved", True)
                         _set_val(content, "duplicate_action", None)
+                    target_dir = (
+                        os.path.dirname(entry["dest_path"])
+                        if entry.get("dest_path")
+                        else (group.get("target_dir") or base_dir)
+                    )
                     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-                    prefix = f"{ts}_" if idx == 0 else f"{ts}_{idx}_"
-                    new_name = f"{prefix}{filename}"
+                    new_name = _allocate_keep_both_filename(
+                        target_dir, filename, ts, idx
+                    )
                     _set_val(content, "target_filename", new_name)
+                    _set_val(content, "conflict_policy", "rename")
+                    _set_val(content, "overwrite", False)
+                    _set_val(content, "allow_overwrite", False)
                     _set_val(content, "confirmed", True)
                     _set_val(content, "is_confirmed", True)
                     _set_val(content, "status", "Confirmed")
@@ -1275,10 +1359,18 @@ class VerificationEngine:
                         _set_val(content, "is_duplicate_primary", is_primary_item)
                     should_suffix = existing_on_disk or (not is_primary_item)
                     if should_suffix:
-                        rename_counter += 1
-                        stem, ext = os.path.splitext(filename)
-                        new_name = f"{stem}_{rename_counter}{ext}"
+                        target_dir = (
+                            os.path.dirname(entry["dest_path"])
+                            if entry.get("dest_path")
+                            else (group.get("target_dir") or base_dir)
+                        )
+                        new_name, rename_counter = _allocate_renamed_filename(
+                            target_dir, filename, rename_counter
+                        )
                         _set_val(content, "target_filename", new_name)
+                    _set_val(content, "conflict_policy", "rename")
+                    _set_val(content, "overwrite", False)
+                    _set_val(content, "allow_overwrite", False)
                     _set_val(content, "confirmed", True)
                     _set_val(content, "is_confirmed", True)
                     _set_val(content, "status", "Confirmed")

@@ -625,17 +625,12 @@ def test_per_node_overwrite_displaces_to_backup_and_serializes_concurrent_same_t
         }
 
         assert VerificationEngine.get_duplicate_groups(str(root1), plan) == []
-        groups = VerificationEngine.get_collision_groups(str(root1), plan)
-        assert len(groups) == 1
-        gid = groups[0]["group_id"]
-
-        VerificationEngine.apply_deduplication_selections(
-            str(root1), plan, {gid: "overwrite"}
-        )
-        assert plan["Merged"][key_a]["overwrite"] is True
-        assert plan["Merged"][key_a]["allow_overwrite"] is True
-        assert plan["Merged"][key_b]["overwrite"] is True
-        assert plan["Merged"][key_b]["allow_overwrite"] is True
+        # Engine-level overwrite serialization is tested directly via explicit per-node flags
+        # (interactive collision selection enforces single-winner overwrite safety).
+        plan["Merged"][key_a]["overwrite"] = True
+        plan["Merged"][key_a]["allow_overwrite"] = True
+        plan["Merged"][key_b]["overwrite"] = True
+        plan["Merged"][key_b]["allow_overwrite"] = True
 
         result = execute_moves(
             str(root1),
@@ -789,5 +784,346 @@ def test_undo_last_sort_filters_by_active_workspace_and_auto_rescans(
                     assert rescan_calls == [str(ws_a)]
 
         asyncio.run(_test())
+    finally:
+        worker.stop()
+
+
+@pytest.mark.parametrize("global_policy", ["overwrite", "skip", "rename"])
+def test_disk_collision_rename_skips_occupied_suffix_under_all_conflict_policies(
+    tmp_path, monkeypatch, global_policy
+):
+    """Selecting rename when Docs/report.pdf and Docs/report_1.pdf exist assigns Docs/report_2.pdf under any CONFLICT_POLICY."""
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_store"))
+    docs_dir = tmp_path / "Docs"
+    docs_dir.mkdir()
+    (docs_dir / "report.pdf").write_text("EXISTING_0")
+    (docs_dir / "report_1.pdf").write_text("EXISTING_1")
+
+    incoming = tmp_path / "report.pdf"
+    incoming.write_text("INCOMING_NEW")
+
+    plan = {
+        "Docs": {
+            "report.pdf": {
+                "__type__": "file",
+                "filepath": str(incoming),
+                "relative_source": "report.pdf",
+                "target_filename": "report.pdf",
+                "is_checked": True,
+            }
+        }
+    }
+
+    groups = VerificationEngine.get_collision_groups(
+        str(tmp_path), plan, conflict_policy=global_policy
+    )
+    assert len(groups) == 1
+    gid = groups[0]["group_id"]
+
+    VerificationEngine.apply_collision_selections(
+        str(tmp_path), plan, {gid: "rename"}, groups=groups
+    )
+
+    node = plan["Docs"]["report.pdf"]
+    assert node["target_filename"] == "report_2.pdf"
+    assert node["conflict_policy"] == "rename"
+    assert node["overwrite"] is False
+    assert node["allow_overwrite"] is False
+
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    settings._settings_model.CONFLICT_POLICY = global_policy
+    store = open_store(tmp_path / "app_store", legacy_session_root=tmp_path / "none")
+    worker = DBWorker()
+    try:
+        db = store.database(worker)
+        history_mgr = store.history(db, store.cache(worker))
+        execute_moves(
+            str(tmp_path),
+            plan,
+            db=db,
+            runtime_settings=settings,
+            history_manager=history_mgr,
+        )
+        assert (docs_dir / "report.pdf").read_text() == "EXISTING_0"
+        assert (docs_dir / "report_1.pdf").read_text() == "EXISTING_1"
+        assert (docs_dir / "report_2.pdf").read_text() == "INCOMING_NEW"
+        assert not incoming.exists()
+        assert not (docs_dir / "report_1_1.pdf").exists()
+        assert not (tmp_path / OVERWRITE_BACKUP_DIR).exists()
+    finally:
+        worker.stop()
+
+
+def test_planned_sibling_collision_rename_avoids_reserved_target(tmp_path, monkeypatch):
+    """Renaming a colliding entry skips a suffix already claimed by a sibling planned move."""
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_store"))
+    src_a = tmp_path / "a_report.pdf"
+    src_b = tmp_path / "b_report.pdf"
+    src_sibling = tmp_path / "c_other.pdf"
+    src_a.write_text("PRIMARY_REPORT")
+    src_b.write_text("COLLIDING_REPORT")
+    src_sibling.write_text("SIBLING_REPORT_1")
+
+    plan = {
+        "Docs": {
+            "a_report.pdf": {
+                "__type__": "file",
+                "filepath": str(src_a),
+                "relative_source": "a_report.pdf",
+                "target_filename": "report.pdf",
+                "is_checked": True,
+            },
+            "b_report.pdf": {
+                "__type__": "file",
+                "filepath": str(src_b),
+                "relative_source": "b_report.pdf",
+                "target_filename": "report.pdf",
+                "is_checked": True,
+            },
+            "c_other.pdf": {
+                "__type__": "file",
+                "filepath": str(src_sibling),
+                "relative_source": "c_other.pdf",
+                "target_filename": "report_1.pdf",
+                "is_checked": True,
+                "confirmed": True,
+            },
+        }
+    }
+
+    groups = VerificationEngine.get_collision_groups(str(tmp_path), plan)
+    assert len(groups) == 1
+    gid = groups[0]["group_id"]
+
+    VerificationEngine.apply_collision_selections(
+        str(tmp_path), plan, {gid: "rename"}, groups=groups
+    )
+
+    assert plan["Docs"]["a_report.pdf"]["target_filename"] == "report.pdf"
+    assert plan["Docs"]["a_report.pdf"]["conflict_policy"] == "rename"
+    assert plan["Docs"]["a_report.pdf"]["overwrite"] is False
+    assert plan["Docs"]["a_report.pdf"]["allow_overwrite"] is False
+    assert plan["Docs"]["b_report.pdf"]["target_filename"] == "report_2.pdf"
+    assert plan["Docs"]["b_report.pdf"]["conflict_policy"] == "rename"
+    assert plan["Docs"]["b_report.pdf"]["overwrite"] is False
+    assert plan["Docs"]["b_report.pdf"]["allow_overwrite"] is False
+    assert plan["Docs"]["c_other.pdf"]["target_filename"] == "report_1.pdf"
+
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    settings._settings_model.CONFLICT_POLICY = "overwrite"
+    store = open_store(tmp_path / "app_store", legacy_session_root=tmp_path / "none")
+    worker = DBWorker()
+    try:
+        db = store.database(worker)
+        history_mgr = store.history(db, store.cache(worker))
+        execute_moves(
+            str(tmp_path),
+            plan,
+            db=db,
+            runtime_settings=settings,
+            history_manager=history_mgr,
+        )
+        docs_dir = tmp_path / "Docs"
+        assert (docs_dir / "report.pdf").read_text() == "PRIMARY_REPORT"
+        assert (docs_dir / "report_1.pdf").read_text() == "SIBLING_REPORT_1"
+        assert (docs_dir / "report_2.pdf").read_text() == "COLLIDING_REPORT"
+        assert not (tmp_path / OVERWRITE_BACKUP_DIR).exists()
+    finally:
+        worker.stop()
+
+
+def test_keep_both_respects_occupancy_and_stamps_rename_policy(tmp_path, monkeypatch):
+    """keep_both skips occupied timestamp-prefixed names and stamps conflict_policy='rename'."""
+    from datetime import datetime as real_datetime
+
+    class _FixedDatetime:
+        @classmethod
+        def now(cls):
+            return real_datetime(2026, 12, 17, 12, 0, 0)
+
+    monkeypatch.setattr("datetime.datetime", _FixedDatetime)
+
+    docs_dir = tmp_path / "Docs"
+    docs_dir.mkdir()
+    (docs_dir / "note.txt").write_text("EXISTING_NOTE")
+    (docs_dir / "20261217_120000_note.txt").write_text("EXISTING_TS_0")
+
+    src = tmp_path / "note.txt"
+    src.write_text("INCOMING_NOTE")
+    sibling = tmp_path / "sibling.txt"
+    sibling.write_text("PLANNED_TS_1")
+
+    plan = {
+        "Docs": {
+            "note.txt": {
+                "__type__": "file",
+                "filepath": str(src),
+                "relative_source": "note.txt",
+                "target_filename": "note.txt",
+                "is_checked": True,
+            },
+            "sibling.txt": {
+                "__type__": "file",
+                "filepath": str(sibling),
+                "relative_source": "sibling.txt",
+                "target_filename": "20261217_120000_1_note.txt",
+                "is_checked": True,
+            },
+        }
+    }
+
+    groups = VerificationEngine.get_collision_groups(str(tmp_path), plan)
+    assert len(groups) == 1
+    VerificationEngine.apply_collision_selections(
+        str(tmp_path), plan, {groups[0]["group_id"]: "keep_both"}, groups=groups
+    )
+
+    node = plan["Docs"]["note.txt"]
+    assert node["target_filename"] == "20261217_120000_2_note.txt"
+    assert node["conflict_policy"] == "rename"
+    assert node["overwrite"] is False
+    assert node["allow_overwrite"] is False
+
+
+def test_interactive_overwrite_guards_incoming_only_and_mixed_disk_multi_incoming(
+    tmp_path, monkeypatch
+):
+    """apply_collision_selections never flags two incoming files to overwrite each other into .sortify_overwritten."""
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_store"))
+    store = open_store(tmp_path / "app_store", legacy_session_root=tmp_path / "none")
+    worker = DBWorker()
+    try:
+        db = store.database(worker)
+        history_mgr = store.history(db, store.cache(worker))
+        settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+        settings._settings_model.CONFLICT_POLICY = "overwrite"
+
+        # 1. Incoming-only collision group: neither item gets overwrite=True; no .sortify_overwritten created
+        ws_incoming = tmp_path / "ws_incoming"
+        ws_incoming.mkdir()
+        a_note = ws_incoming / "a_note.txt"
+        b_note = ws_incoming / "b_note.txt"
+        a_note.write_text("INCOMING_A")
+        b_note.write_text("INCOMING_B")
+        incoming_plan = {
+            "Docs": {
+                "a_note.txt": {
+                    "__type__": "file",
+                    "filepath": str(a_note),
+                    "relative_source": "a_note.txt",
+                    "target_filename": "note.txt",
+                    "is_checked": True,
+                },
+                "b_note.txt": {
+                    "__type__": "file",
+                    "filepath": str(b_note),
+                    "relative_source": "b_note.txt",
+                    "target_filename": "note.txt",
+                    "is_checked": True,
+                },
+            }
+        }
+        inc_groups = VerificationEngine.get_collision_groups(
+            str(ws_incoming), incoming_plan
+        )
+        assert len(inc_groups) == 1
+        assert inc_groups[0]["existing_file_on_disk"] is False
+
+        VerificationEngine.apply_collision_selections(
+            str(ws_incoming),
+            incoming_plan,
+            {inc_groups[0]["group_id"]: "overwrite"},
+            groups=inc_groups,
+        )
+        assert incoming_plan["Docs"]["a_note.txt"]["overwrite"] is False
+        assert incoming_plan["Docs"]["a_note.txt"]["allow_overwrite"] is False
+        assert incoming_plan["Docs"]["a_note.txt"]["conflict_policy"] == "rename"
+        assert incoming_plan["Docs"]["a_note.txt"]["target_filename"] == "note.txt"
+        assert incoming_plan["Docs"]["b_note.txt"]["overwrite"] is False
+        assert incoming_plan["Docs"]["b_note.txt"]["allow_overwrite"] is False
+        assert incoming_plan["Docs"]["b_note.txt"]["conflict_policy"] == "rename"
+        assert incoming_plan["Docs"]["b_note.txt"]["target_filename"] == "note_1.txt"
+
+        execute_moves(
+            str(ws_incoming),
+            incoming_plan,
+            db=db,
+            runtime_settings=settings,
+            history_manager=history_mgr,
+        )
+        assert (ws_incoming / "Docs" / "note.txt").read_text() == "INCOMING_A"
+        assert (ws_incoming / "Docs" / "note_1.txt").read_text() == "INCOMING_B"
+        assert not (ws_incoming / OVERWRITE_BACKUP_DIR).exists()
+
+        # 2. Mixed disk + multi-incoming collision group: only primary incoming overwrites disk;
+        # secondary incoming is auto-renamed via occupancy set and never displaced into .sortify_overwritten
+        ws_mixed = tmp_path / "ws_mixed"
+        ws_mixed.mkdir()
+        docs_mixed = ws_mixed / "Docs"
+        docs_mixed.mkdir()
+        (docs_mixed / "report.txt").write_text("DISK_ORIGINAL")
+        (docs_mixed / "report_1.txt").write_text("DISK_OCCUPIED_1")
+
+        m_a = ws_mixed / "first.txt"
+        m_b = ws_mixed / "second.txt"
+        m_a.write_text("PRIMARY_INCOMING")
+        m_b.write_text("SECONDARY_INCOMING")
+
+        mixed_plan = {
+            "Docs": {
+                "first.txt": {
+                    "__type__": "file",
+                    "filepath": str(m_a),
+                    "relative_source": "first.txt",
+                    "target_filename": "report.txt",
+                    "is_checked": True,
+                },
+                "second.txt": {
+                    "__type__": "file",
+                    "filepath": str(m_b),
+                    "relative_source": "second.txt",
+                    "target_filename": "report.txt",
+                    "is_checked": True,
+                },
+            }
+        }
+        mixed_groups = VerificationEngine.get_collision_groups(
+            str(ws_mixed), mixed_plan
+        )
+        assert len(mixed_groups) == 1
+        assert mixed_groups[0]["existing_file_on_disk"] is True
+
+        VerificationEngine.apply_collision_selections(
+            str(ws_mixed),
+            mixed_plan,
+            {mixed_groups[0]["group_id"]: "overwrite"},
+            groups=mixed_groups,
+        )
+        assert mixed_plan["Docs"]["first.txt"]["overwrite"] is True
+        assert mixed_plan["Docs"]["first.txt"]["allow_overwrite"] is True
+        assert mixed_plan["Docs"]["first.txt"]["target_filename"] == "report.txt"
+        assert mixed_plan["Docs"]["second.txt"]["overwrite"] is False
+        assert mixed_plan["Docs"]["second.txt"]["allow_overwrite"] is False
+        assert mixed_plan["Docs"]["second.txt"]["conflict_policy"] == "rename"
+        assert mixed_plan["Docs"]["second.txt"]["target_filename"] == "report_2.txt"
+
+        res = execute_moves(
+            str(ws_mixed),
+            mixed_plan,
+            db=db,
+            runtime_settings=settings,
+            history_manager=history_mgr,
+        )
+        assert (docs_mixed / "report.txt").read_text() == "PRIMARY_INCOMING"
+        assert (docs_mixed / "report_1.txt").read_text() == "DISK_OCCUPIED_1"
+        assert (docs_mixed / "report_2.txt").read_text() == "SECONDARY_INCOMING"
+
+        bdir = overwrite_backup_dir(str(ws_mixed), res["session_id"])
+        backed_up_contents = set()
+        for dirpath, _, filenames in os.walk(bdir):
+            for fn in filenames:
+                with open(os.path.join(dirpath, fn), encoding="utf-8") as fh:
+                    backed_up_contents.add(fh.read())
+        assert backed_up_contents == {"DISK_ORIGINAL"}
     finally:
         worker.stop()

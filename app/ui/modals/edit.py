@@ -3783,31 +3783,32 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, Any] | None]):
         """Return valid action option values for this modal."""
         return {opt[1] for opt in self.ACTION_OPTIONS}
 
+    def _options_for_group(self, group: dict[str, Any]) -> list[tuple[str, str]]:
+        """Return valid action ``(label, value)`` options for ``group``."""
+        return list(self.ACTION_OPTIONS)
+
+    def _valid_action_values_for_group(self, group: dict[str, Any]) -> set[str]:
+        """Return valid action option values for ``group``."""
+        return {opt[1] for opt in self._options_for_group(group)}
+
     def _fallback_batch_action(self) -> str:
         """Return fallback default action when no group provides a valid default_action."""
         return self.DEFAULT_BATCH_ACTION
 
     def _resolve_default_action(self, group: dict[str, Any]) -> str:
-        """Return a valid default action for ``group``, falling back to ``_fallback_batch_action()``."""
+        """Return a valid default action for ``group``, falling back safely."""
+        valid_values = self._valid_action_values_for_group(group)
         raw_default = group.get("default_action")
-        return (
-            str(raw_default)
-            if raw_default in self._valid_action_values()
-            else self._fallback_batch_action()
-        )
+        if raw_default in valid_values:
+            return str(raw_default)
+        fallback = self._fallback_batch_action()
+        if fallback in valid_values:
+            return fallback
+        return self.DEFAULT_BATCH_ACTION
 
     def _init_user_selections(self, groups: list[dict[str, Any]]) -> dict[str, str]:
         """Build initial per-group action selection mapping."""
-        valid_values = self._valid_action_values()
-        fallback = self._fallback_batch_action()
-        return {
-            g["group_id"]: (
-                str(g.get("default_action"))
-                if g.get("default_action") in valid_values
-                else fallback
-            )
-            for g in groups
-        }
+        return {g["group_id"]: self._resolve_default_action(g) for g in groups}
 
     @staticmethod
     def _item_original_value(item: dict[str, Any], idx: int) -> str:
@@ -4104,11 +4105,16 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, Any] | None]):
         self._refresh_group_role_labels(gid, announce=False)
 
     def _compose_action_select(
-        self, gid: str, default_action: str, target_name: str
+        self,
+        gid: str,
+        default_action: str,
+        target_name: str,
+        *,
+        options: list[tuple[str, str]] | None = None,
     ) -> Select[str]:
         """Create the per-group action Select control with accessible tooltip and label."""
         sel = Select(
-            self.ACTION_OPTIONS,
+            options if options is not None else self.ACTION_OPTIONS,
             value=default_action,
             id=f"select-action-{gid}",
             classes="action-select",
@@ -4402,23 +4408,45 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, Any] | None]):
             else all_groups
         )
 
+        applied_count = 0
+        skipped_incompatible_count = 0
         for group in target_groups:
+            if batch_value not in self._valid_action_values_for_group(group):
+                skipped_incompatible_count += 1
+                continue
             gid = group["group_id"]
             self.user_selections[gid] = batch_value
             with contextlib.suppress(LookupError, AttributeError):
                 sel_widget = self.query_one(f"#select-action-{gid}", Select)
                 sel_widget.value = batch_value
             self._sync_group_action_controls(str(gid))
+            applied_count += 1
 
-        if filter_active:
+        if skipped_incompatible_count > 0:
+            applied_word = "group" if applied_count == 1 else "groups"
+            unchanged_word = "group" if skipped_incompatible_count == 1 else "groups"
+            if filter_active:
+                hidden_count = len(all_groups) - len(target_groups)
+                self.announce(
+                    f"Applied '{batch_value}' action to {applied_count} visible "
+                    f"disk-collision {applied_word} ({skipped_incompatible_count} "
+                    f"incoming-only {unchanged_word} unchanged, {hidden_count} hidden unchanged)."
+                )
+            else:
+                self.announce(
+                    f"Applied '{batch_value}' action to {applied_count} disk-collision "
+                    f"{applied_word} ({skipped_incompatible_count} incoming-only "
+                    f"{unchanged_word} unchanged)."
+                )
+        elif filter_active:
             hidden_count = len(all_groups) - len(target_groups)
             self.announce(
-                f"Applied '{batch_value}' action to {len(target_groups)} visible "
+                f"Applied '{batch_value}' action to {applied_count} visible "
                 f"{self.APPLY_ALL_SCOPE_LABEL} ({hidden_count} hidden unchanged)."
             )
         else:
             self.announce(
-                f"Applied '{batch_value}' action to all {len(target_groups)} "
+                f"Applied '{batch_value}' action to all {applied_count} "
                 f"{self.APPLY_ALL_SCOPE_LABEL}."
             )
         self._sync_action_warning(announce_warning=True)
@@ -4526,6 +4554,9 @@ class InteractiveCollisionResolverModal(_BaseGroupSelectionModal):
         ("Keep Both (preserve destination & prefix source)", "keep_both"),
         ("Keep Primary File Only", "keep"),
     ]
+    INCOMING_ONLY_RESOLVER_OPTIONS = [
+        opt for opt in RESOLVER_OPTIONS if opt[1] != "overwrite"
+    ]
     ACTION_OPTIONS = RESOLVER_OPTIONS
 
     def __init__(
@@ -4546,6 +4577,12 @@ class InteractiveCollisionResolverModal(_BaseGroupSelectionModal):
         self.duplicate_groups = groups
         self.user_selections = self._init_user_selections(self.collision_groups)
         self._init_primary_selections(self.collision_groups)
+
+    def _options_for_group(self, group: dict[str, Any]) -> list[tuple[str, str]]:
+        """Restrict overwrite to collision groups with an existing file on disk."""
+        if group.get("existing_file_on_disk"):
+            return list(self.RESOLVER_OPTIONS)
+        return list(self.INCOMING_ONLY_RESOLVER_OPTIONS)
 
     def _fallback_batch_action(self) -> str:
         """Use the configured CONFLICT_POLICY before falling back to DEFAULT_BATCH_ACTION."""
@@ -4608,7 +4645,12 @@ class InteractiveCollisionResolverModal(_BaseGroupSelectionModal):
                 action=default_action,
             )
 
-            yield self._compose_action_select(gid, default_action, tf_name)
+            yield self._compose_action_select(
+                gid,
+                default_action,
+                tf_name,
+                options=self._options_for_group(group),
+            )
 
 
 class DuplicateReviewModal(_BaseGroupSelectionModal):

@@ -431,7 +431,7 @@ async def test_duplicate_review_modal_batch_apply_with_individual_override():
 
 
 def test_apply_deduplication_selections_overwrite_and_keep_both(tmp_path):
-    """Test 'overwrite' and 'keep_both' resolution actions in VerificationEngine."""
+    """Test 'overwrite' (disk-only single-winner guard) and 'keep_both' resolution actions in VerificationEngine."""
     base_dir = str(tmp_path)
     file1 = tmp_path / "doc1.pdf"
     file2 = tmp_path / "doc2.pdf"
@@ -456,22 +456,78 @@ def test_apply_deduplication_selections_overwrite_and_keep_both(tmp_path):
     groups = VerificationEngine.get_collision_groups(base_dir, plan)
     gid = groups[0]["group_id"]
 
-    # Test overwrite
+    # Incoming-only overwrite guard: never flags multiple incoming items for overwrite
     selections_overwrite = {gid: "overwrite"}
     plan_overwrite = VerificationEngine.apply_deduplication_selections(
         base_dir, plan, selections_overwrite
     )
-    assert plan_overwrite["doc1.pdf"].get("overwrite") is True
-    assert plan_overwrite["doc1.pdf"].get("allow_overwrite") is True
-    assert plan_overwrite["doc2.pdf"].get("overwrite") is True
+    assert plan_overwrite["doc1.pdf"].get("overwrite") is False
+    assert plan_overwrite["doc1.pdf"].get("allow_overwrite") is False
+    assert plan_overwrite["doc1.pdf"].get("conflict_policy") == "rename"
+    assert plan_overwrite["doc2.pdf"].get("overwrite") is False
+    assert plan_overwrite["doc2.pdf"].get("allow_overwrite") is False
+    assert plan_overwrite["doc2.pdf"].get("conflict_policy") == "rename"
+    assert plan_overwrite["doc2.pdf"]["target_filename"] == "report_1.pdf"
+
+    # Disk collision overwrite: primary incoming item gets overwrite=True, secondary is auto-renamed
+    disk_dir = tmp_path / "Existing"
+    disk_dir.mkdir()
+    (disk_dir / "report.pdf").write_text("existing disk content")
+    disk_plan = {
+        "Existing": {
+            "doc1.pdf": {
+                "node_type": "file",
+                "relative_source": "doc1.pdf",
+                "target_filename": "report.pdf",
+                "is_checked": True,
+            },
+            "doc2.pdf": {
+                "node_type": "file",
+                "relative_source": "doc2.pdf",
+                "target_filename": "report.pdf",
+                "is_checked": True,
+            },
+        }
+    }
+    disk_groups = VerificationEngine.get_collision_groups(base_dir, disk_plan)
+    VerificationEngine.apply_deduplication_selections(
+        base_dir, disk_plan, {disk_groups[0]["group_id"]: "overwrite"}
+    )
+    assert disk_plan["Existing"]["doc1.pdf"].get("overwrite") is True
+    assert disk_plan["Existing"]["doc1.pdf"].get("allow_overwrite") is True
+    assert disk_plan["Existing"]["doc2.pdf"].get("overwrite") is False
+    assert disk_plan["Existing"]["doc2.pdf"].get("allow_overwrite") is False
+    assert disk_plan["Existing"]["doc2.pdf"].get("conflict_policy") == "rename"
+    assert disk_plan["Existing"]["doc2.pdf"]["target_filename"] == "report_1.pdf"
 
     # Test keep_both
-    selections_keep_both = {gid: "keep_both"}
+    plan_kb_src = {
+        "doc1.pdf": {
+            "node_type": "file",
+            "relative_source": "doc1.pdf",
+            "target_filename": "report.pdf",
+            "is_checked": True,
+        },
+        "doc2.pdf": {
+            "node_type": "file",
+            "relative_source": "doc2.pdf",
+            "target_filename": "report.pdf",
+            "is_checked": True,
+        },
+    }
+    kb_groups = VerificationEngine.get_collision_groups(base_dir, plan_kb_src)
+    selections_keep_both = {kb_groups[0]["group_id"]: "keep_both"}
     plan_keep_both = VerificationEngine.apply_deduplication_selections(
-        base_dir, plan, selections_keep_both
+        base_dir, plan_kb_src, selections_keep_both
     )
     assert plan_keep_both["doc1.pdf"]["target_filename"] != "report.pdf"
     assert "report.pdf" in plan_keep_both["doc1.pdf"]["target_filename"]
+    assert plan_keep_both["doc1.pdf"].get("conflict_policy") == "rename"
+    assert plan_keep_both["doc1.pdf"].get("overwrite") is False
+    assert plan_keep_both["doc1.pdf"].get("allow_overwrite") is False
+    assert plan_keep_both["doc2.pdf"].get("conflict_policy") == "rename"
+    assert plan_keep_both["doc2.pdf"].get("overwrite") is False
+    assert plan_keep_both["doc2.pdf"].get("allow_overwrite") is False
     assert plan_keep_both["doc1.pdf"].get("confirmed") is True
     assert plan_keep_both["doc2.pdf"].get("confirmed") is True
 
@@ -531,7 +587,7 @@ def test_verifier_categorizes_destination_collisions_as_recoverable_and_structur
 
 @pytest.mark.anyio
 async def test_interactive_collision_resolver_modal_imports_and_batch_apply():
-    """Test InteractiveCollisionResolverModal imports and batch apply all with overwrite."""
+    """InteractiveCollisionResolverModal restricts overwrite to disk-collision groups and announces unchanged incoming-only groups."""
     from app.ui.modals.edit import InteractiveCollisionResolverModal
 
     groups = [
@@ -539,7 +595,16 @@ async def test_interactive_collision_resolver_modal_imports_and_batch_apply():
             "group_id": "group_1",
             "target_filename": "report1.pdf",
             "target_dir": "/tmp/output",
-            "items": [{"source_path": "/tmp/a.pdf"}, {"source_path": "/tmp/b.pdf"}],
+            "existing_file_on_disk": True,
+            "items": [{"source_path": "/tmp/a.pdf"}],
+            "default_action": "rename",
+        },
+        {
+            "group_id": "group_2",
+            "target_filename": "report2.pdf",
+            "target_dir": "/tmp/output",
+            "existing_file_on_disk": False,
+            "items": [{"source_path": "/tmp/c.pdf"}, {"source_path": "/tmp/d.pdf"}],
             "default_action": "rename",
         },
     ]
@@ -548,17 +613,35 @@ async def test_interactive_collision_resolver_modal_imports_and_batch_apply():
     settings = AppSettings()
     settings._settings_model.AI_CONSENT_GRANTED = True
     app = AutoSorterTUI(settings=settings)
+    announcements: list[str] = []
+
+    def _record_announce(
+        message: str, priority: str = "polite", help_url: str | None = None
+    ) -> str:
+        announcements.append(str(message))
+        return str(message)
 
     async with app.run_test() as pilot:
-        await app.push_screen(modal)
-        await pilot.pause()
+        with mock.patch.object(modal, "announce", side_effect=_record_announce):
+            await app.push_screen(modal)
+            await pilot.pause()
 
-        modal.query_one("#batch-action-select", Select).value = "overwrite"
-        await pilot.click("#btn-apply-all")
-        await pilot.pause()
+            disk_sel = modal.query_one("#select-action-group_1", Select)
+            inc_sel = modal.query_one("#select-action-group_2", Select)
+            assert "overwrite" in [val for _, val in disk_sel._options]
+            assert "overwrite" not in [val for _, val in inc_sel._options]
 
-        assert modal.user_selections == {"group_1": "overwrite"}
-        assert modal.query_one("#select-action-group_1", Select).value == "overwrite"
+            modal.query_one("#batch-action-select", Select).value = "overwrite"
+            await pilot.click("#btn-apply-all")
+            await pilot.pause()
+
+            assert modal.user_selections == {
+                "group_1": "overwrite",
+                "group_2": "rename",
+            }
+            assert disk_sel.value == "overwrite"
+            assert inc_sel.value == "rename"
+            assert any("1 incoming-only group unchanged" in m for m in announcements)
 
 
 def test_action_execute_sort_normalizes_nested_exec_plan_before_duplicate_and_collision_modals(
@@ -1099,7 +1182,8 @@ def test_get_collision_groups_conflict_policy_and_primary_flags(tmp_path, policy
     )
     assert len(groups) == 1
     grp = groups[0]
-    assert grp["default_action"] == policy
+    expected_incoming_default = "rename" if policy == "overwrite" else policy
+    assert grp["default_action"] == expected_incoming_default
     assert grp["existing_file_on_disk"] is False
     assert grp["primary_source_path"] == os.path.normpath(str(f1))
     assert grp["items"][0]["is_primary"] is True
@@ -1275,19 +1359,22 @@ async def test_collision_modal_initializes_from_conflict_policy_and_warning(
             modal = app.screen
             gid = modal.collision_groups[0]["group_id"]
 
-            assert modal.query_one("#batch-action-select", Select).value == policy
-            assert modal.query_one(f"#select-action-{gid}", Select).value == policy
+            expected_action = "rename" if policy == "overwrite" else policy
+            action_sel = modal.query_one(f"#select-action-{gid}", Select)
+            assert "overwrite" not in [val for _, val in action_sel._options]
+            assert (
+                modal.query_one("#batch-action-select", Select).value == expected_action
+            )
+            assert action_sel.value == expected_action
 
             warn_lbl = modal.query_one("#lbl-overwrite-warning", Label)
             primary_sel = modal.query_one(f"#select-original-{gid}", Select)
             lbl0_text = str(modal.query_one(f"#lbl-item-{gid}-0", Label).render())
             lbl1_text = str(modal.query_one(f"#lbl-item-{gid}-1", Label).render())
-            if policy == "overwrite":
-                assert "hidden" not in warn_lbl.classes
-            else:
-                assert "hidden" in warn_lbl.classes
+            # Incoming-only groups never default to overwrite, so overwrite warning stays hidden
+            assert "hidden" in warn_lbl.classes
 
-            if policy == "rename":
+            if expected_action == "rename":
                 assert primary_sel.disabled is False
                 assert "hidden" not in primary_sel.classes
                 assert "[Primary]" in lbl0_text
@@ -1304,15 +1391,16 @@ async def test_collision_modal_initializes_from_conflict_policy_and_warning(
             await pilot.pause()
             mock_worker.assert_called_once()
 
-            if policy == "skip":
+            if expected_action == "skip":
                 assert plan["a.txt"]["is_excluded"] is True
                 assert plan["b.txt"]["is_excluded"] is True
-            elif policy == "overwrite":
-                assert plan["a.txt"]["overwrite"] is True
-                assert plan["b.txt"]["overwrite"] is True
             else:
                 assert plan["a.txt"]["target_filename"] == "merged.txt"
                 assert plan["b.txt"]["target_filename"] == "merged_1.txt"
+                assert plan["a.txt"]["conflict_policy"] == "rename"
+                assert plan["b.txt"]["conflict_policy"] == "rename"
+                assert plan["a.txt"]["overwrite"] is False
+                assert plan["b.txt"]["overwrite"] is False
 
 
 @pytest.mark.anyio
@@ -1454,9 +1542,19 @@ async def test_collision_modal_overwrite_preselected_action_switching_multi_sour
             lbl1 = modal.query_one(f"#lbl-item-{gid}-1", Label)
             warn_lbl = modal.query_one("#lbl-overwrite-warning", Label)
 
-            # Preselected Overwrite: picker disabled & hidden, no [Primary] badge
-            assert action_sel.value == "overwrite"
-            assert "hidden" not in warn_lbl.classes
+            # Incoming-only group omits overwrite and defaults safely to Rename with primary picker enabled
+            assert "overwrite" not in [val for _, val in action_sel._options]
+            assert action_sel.value == "rename"
+            assert "hidden" in warn_lbl.classes
+            assert primary_sel.disabled is False
+            assert "hidden" not in primary_sel.classes
+            assert "[Primary]" in str(lbl0.render())
+            assert "[Colliding]" in str(lbl1.render())
+
+            # Switch to Skip: picker disabled & hidden, no [Primary] badge
+            action_sel.value = "skip"
+            await pilot.pause()
+            assert "hidden" in warn_lbl.classes
             assert primary_sel.disabled is True
             assert "hidden" in primary_sel.classes
             assert "[Primary]" not in str(lbl0.render())
@@ -1486,23 +1584,16 @@ async def test_collision_modal_overwrite_preselected_action_switching_multi_sour
             assert "[Colliding]" in str(lbl0.render())
             assert "[Primary]" in str(lbl1.render())
 
-            # Switch back to Overwrite: picker disabled & hidden, no [Primary] badge
-            action_sel.value = "overwrite"
-            await pilot.pause()
-            assert "hidden" not in warn_lbl.classes
-            assert primary_sel.disabled is True
-            assert "hidden" in primary_sel.classes
-            assert "[Primary]" not in str(lbl0.render())
-            assert "[Primary]" not in str(lbl1.render())
-            assert "[Colliding]" in str(lbl0.render())
-            assert "[Colliding]" in str(lbl1.render())
-
-            # Confirming under Overwrite marks both incoming files for overwrite
+            # Confirming under Rename preserves primary item 1 and auto-renames item 0 safely
             modal.action_confirm()
             await pilot.pause()
             mock_worker.assert_called_once()
-            assert multi_plan["src_one.txt"]["overwrite"] is True
-            assert multi_plan["src_two.txt"]["overwrite"] is True
+            assert multi_plan["src_two.txt"]["target_filename"] == "shared.txt"
+            assert multi_plan["src_one.txt"]["target_filename"] == "shared_1.txt"
+            assert multi_plan["src_one.txt"]["overwrite"] is False
+            assert multi_plan["src_two.txt"]["overwrite"] is False
+            assert multi_plan["src_one.txt"]["conflict_policy"] == "rename"
+            assert multi_plan["src_two.txt"]["conflict_policy"] == "rename"
 
     # 2. Existing-disk collision with CONFLICT_POLICY="overwrite"
     dest_dir = tmp_path / "Existing"

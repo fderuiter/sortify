@@ -335,7 +335,11 @@ def test_apply_deduplication_selections_resolves_source_path_first_on_nested_pla
     )
     leaf_a = plan["Finance"]["2024"]["Invoices"]["inv_a.pdf"]
     leaf_b = plan["Finance"]["2024"]["Invoices"]["inv_b.pdf"]
-    assert leaf_a["overwrite"] is True
-    assert leaf_a["allow_overwrite"] is True
-    assert leaf_b["overwrite"] is True
-    assert leaf_b["allow_overwrite"] is True
+    assert leaf_a["overwrite"] is False
+    assert leaf_a["allow_overwrite"] is False
+    assert leaf_a["conflict_policy"] == "rename"
+    assert leaf_a["target_filename"] == "merged.pdf"
+    assert leaf_b["overwrite"] is False
+    assert leaf_b["allow_overwrite"] is False
+    assert leaf_b["conflict_policy"] == "rename"
+    assert leaf_b["target_filename"] == "merged_1.pdf"
