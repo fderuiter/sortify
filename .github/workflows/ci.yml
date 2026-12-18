@@ -265,6 +265,10 @@ jobs:
     - name: Workflow Linting
       uses: raven-actions/actionlint@b2c081142d48083ced1b35912160cab58b91b816 # v2.3.0
 
+    - name: Composite Action Linting Parity
+      run: |
+        uv run python scripts/run_actionlint.py --offline
+
     - name: Run Multi-Platform ty Guardrail
       run: |
         uv run python scripts/check_ty_warnings.py --github-annotations
