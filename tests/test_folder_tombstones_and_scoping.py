@@ -288,6 +288,7 @@ def test_export_and_reimport_preserves_folder_tombstones(tmp_path: Path):
     )
 
 
+@pytest.mark.cross_platform
 def test_cli_folder_scoping_list_origin_disable_remove_and_single_file_test(
     tmp_path: Path,
 ):
@@ -432,7 +433,9 @@ def test_cli_folder_scoping_list_origin_disable_remove_and_single_file_test(
     test_payload = json.loads(out_test)
     assert test_payload["matched"] is True
     assert test_payload["target_path"] == "ClientA/Contracts"
-    assert str(test_payload["scope"]).endswith("ClientA")
+    assert os.path.normcase(str(test_payload["scope"])).endswith(
+        os.path.normcase("ClientA")
+    )
 
     # Tombstoned global rule ('invoice') does NOT match in single-file `rules test`
     nested_invoice = nested / "invoice_99.txt"

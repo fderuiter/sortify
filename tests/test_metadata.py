@@ -1,5 +1,7 @@
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from app.core.metadata import (
     MetadataPass,
     _evaluate_metadata_policy_tier,
@@ -578,9 +580,11 @@ def test_shared_post_sensitivity_helpers_and_static_routing_parity(tmp_path):
     assert img_bypassed == ["Screenshot_2026-12-07.png"]
 
 
+@pytest.mark.cross_platform
 def test_metadata_pass_reuses_single_os_stat_across_policy_tiers(tmp_path, monkeypatch):
     """Verify MetadataPass.run and _evaluate_metadata_policy_tier share one _LazyFileAttributes across pre/post metadata tiers."""
     import os
+    import sys
 
     import app.core.policy_engine as pe
     from app.config import AppSettings
@@ -674,8 +678,10 @@ def test_metadata_pass_reuses_single_os_stat_across_policy_tiers(tmp_path, monke
     assert bypassed == ["report.bin"]
     assert len(seen_attrs_ids) == 4
     assert len(set(seen_attrs_ids)) == 1
-    # 1 os.stat from MetadataPass.run's os.path.isfile guard + 1 shared across all 4 metadata rules
-    assert stat_calls == 2
+    # On POSIX: 1 os.stat from MetadataPass.run's os.path.isfile guard + 1 shared across all 4 metadata rules.
+    # On Windows (Python 3.12+): ntpath.isfile uses nt._path_isfile without calling os.stat, leaving only the 1 shared stat.
+    expected_stat_calls = 1 if sys.platform == "win32" else 2
+    assert stat_calls == expected_stat_calls
 
 
 def test_snapshot_scoped_post_tier_rules_fallbacks():

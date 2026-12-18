@@ -158,6 +158,7 @@ def test_key_bindings_do_not_fire_when_focus_outside_tree(temp_workspace):
     asyncio.run(_test())
 
 
+@pytest.mark.cross_platform
 def test_tree_widget_ignores_character_shortcuts_when_disabled(temp_workspace):
     """Criterion 4: VimTree gates character shortcuts (including j/k/h/l) while keeping Space and arrows active when ENABLE_CHARACTER_KEY_SHORTCUTS is False."""
     settings = AppSettings()
@@ -209,15 +210,16 @@ def test_tree_widget_ignores_character_shortcuts_when_disabled(temp_workspace):
             await pilot.pause(0.05)
 
             # Pressing Space while character shortcuts are disabled STILL toggles selection
-            assert file_a_path not in app.selected_paths
+            file_a_selection_id = file_a_path.replace("\\", "/")
+            assert file_a_selection_id not in app.selected_paths
             await pilot.press("space")
             await pilot.pause(0.05)
-            assert file_a_path in app.selected_paths
+            assert file_a_selection_id in app.selected_paths
 
             # Pressing Space again toggles selection back off
             await pilot.press("space")
             await pilot.pause(0.05)
-            assert file_a_path not in app.selected_paths
+            assert file_a_selection_id not in app.selected_paths
 
             # Pressing 'x' does NOT exclude
             await pilot.press("x")

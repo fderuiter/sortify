@@ -348,6 +348,7 @@ def test_model_manager_responsive_layout_narrow(temp_workspace):
     asyncio.run(_test())
 
 
+@pytest.mark.cross_platform
 def test_model_manager_verification_status_requires_complete_tokenizer_bundle(
     temp_workspace, monkeypatch
 ):
@@ -355,6 +356,7 @@ def test_model_manager_verification_status_requires_complete_tokenizer_bundle(
     import hashlib
 
     from app.core.shared_registry import SharedModelRegistry
+    from tests.conftest import settle_tui
 
     app_dir = os.path.join(temp_workspace, "autosorter_app")
     monkeypatch.setenv("AUTOSORTER_APP_DIR", app_dir)
@@ -383,9 +385,7 @@ def test_model_manager_verification_status_requires_complete_tokenizer_bundle(
 
         async with app.run_test(size=(80, 24)) as pilot:
             app.action_open_model_manager()
-            await pilot.pause(0.1)
-            await app.workers.wait_for_complete()
-            await pilot.pause(0.05)
+            await settle_tui(app, pilot, delay=0.1)
 
             modal = app.screen
             assert isinstance(modal, ModelManagerModal)
@@ -396,9 +396,7 @@ def test_model_manager_verification_status_requires_complete_tokenizer_bundle(
                     f.write(content)
 
             modal._refresh_ui_state()
-            await pilot.pause(0.05)
-            await app.workers.wait_for_complete()
-            await pilot.pause(0.05)
+            await settle_tui(app, pilot, delay=0.05)
 
             lbl_hash = modal.query_one("#lbl-model-hash", Label)
             assert "Valid" in str(lbl_hash.content)
@@ -406,9 +404,7 @@ def test_model_manager_verification_status_requires_complete_tokenizer_bundle(
             # Remove vocab.txt -> Incomplete warning instead of Valid
             os.remove(os.path.join(model_dir, "vocab.txt"))
             modal._refresh_ui_state()
-            await pilot.pause(0.05)
-            await app.workers.wait_for_complete()
-            await pilot.pause(0.05)
+            await settle_tui(app, pilot, delay=0.05)
             hash_text_no_vocab = str(lbl_hash.content)
             assert "Valid" not in hash_text_no_vocab
             assert "Incomplete" in hash_text_no_vocab
@@ -419,9 +415,7 @@ def test_model_manager_verification_status_requires_complete_tokenizer_bundle(
                 f.write(bundle_payloads["vocab.txt"])
             os.remove(os.path.join(model_dir, "tokenizer_config.json"))
             modal._refresh_ui_state()
-            await pilot.pause(0.05)
-            await app.workers.wait_for_complete()
-            await pilot.pause(0.05)
+            await settle_tui(app, pilot, delay=0.05)
             hash_text_no_tok_cfg = str(lbl_hash.content)
             assert "Valid" not in hash_text_no_tok_cfg
             assert "Incomplete" in hash_text_no_tok_cfg
@@ -1471,6 +1465,7 @@ def test_model_manager_ctrl_s_saves_paths_provisioning_and_staged_consent(
     asyncio.run(_test())
 
 
+@pytest.mark.cross_platform
 def test_model_manager_browse_buttons_populate_inputs_and_fallback_on_error(
     tmp_path,
 ) -> None:
@@ -1478,6 +1473,7 @@ def test_model_manager_browse_buttons_populate_inputs_and_fallback_on_error(
     from textual.widgets import Button
 
     from app.core.native_dialog import NativeDialogError
+    from tests.conftest import settle_tui
 
     settings_path = str(tmp_path / "settings.json")
     workspace = tmp_path / "workspace"
@@ -1505,9 +1501,7 @@ def test_model_manager_browse_buttons_populate_inputs_and_fallback_on_error(
                 return_value=chosen_ocr,
             ) as mock_dir:
                 modal.query_one("#btn-browse-easyocr", Button).press()
-                await pilot.pause(0.05)
-                await app.workers.wait_for_complete()
-                await pilot.pause(0.05)
+                await settle_tui(app, pilot, delay=0.05)
                 mock_dir.assert_called_once()
                 assert modal.query_one("#input-easyocr-dir", Input).value == chosen_ocr
 
@@ -1529,9 +1523,7 @@ def test_model_manager_browse_buttons_populate_inputs_and_fallback_on_error(
                     return_value=picked_path,
                 ) as mock_file:
                     modal.query_one(btn_id, Button).press()
-                    await pilot.pause(0.05)
-                    await app.workers.wait_for_complete()
-                    await pilot.pause(0.05)
+                    await settle_tui(app, pilot, delay=0.05)
                     mock_file.assert_called_once()
                     assert mock_file.call_args.kwargs["extensions"] == expected_exts
                     assert modal.query_one(inp_id, Input).value == picked_path
@@ -1542,7 +1534,7 @@ def test_model_manager_browse_buttons_populate_inputs_and_fallback_on_error(
                 side_effect=NativeDialogError("No display"),
             ):
                 modal.query_one("#btn-browse-offline-zip", Button).press()
-                await pilot.pause(0.05)
+                await settle_tui(app, pilot, delay=0.05)
                 await app.workers.wait_for_complete()
                 await pilot.pause(0.05)
                 lbl_warn = modal.query_one("#lbl-offline-zip-validation", Label)

@@ -1213,6 +1213,7 @@ async def test_active_rule_manager_add_edit_enable_all_import_and_templates_auto
         assert modal.audit_a11y_compliance()["violations"] == []
 
 
+@pytest.mark.cross_platform
 @pytest.mark.anyio
 async def test_active_rule_manager_scope_switch_resets_tester_and_rediscovers_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1266,8 +1267,11 @@ async def test_active_rule_manager_scope_switch_resets_tester_and_rediscovers_fi
         assert "Global/Invoices" in str(trace_widget.render())
 
         # Switch scope to ws_b via #select-rule-scope
+        from app.core.rule_scopes import normalize_folder_scope_key
+
+        expected_ws_b_scope = normalize_folder_scope_key(str(ws_b))
         sel_scope = modal.query_one("#select-rule-scope", Select)
-        sel_scope.value = str(ws_b)
+        sel_scope.value = expected_ws_b_scope
         await pilot.pause()
 
         # Prior test state and trace are immediately cleared
@@ -1296,7 +1300,7 @@ async def test_active_rule_manager_scope_switch_resets_tester_and_rediscovers_fi
 
         assert trace_widget.display is True
         assert "ScopeB/Contracts" in str(trace_widget.render())
-        assert observed_base_dirs and observed_base_dirs[-1] == str(ws_b)
+        assert observed_base_dirs and observed_base_dirs[-1] == expected_ws_b_scope
 
 
 @pytest.mark.anyio

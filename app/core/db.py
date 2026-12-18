@@ -4,6 +4,7 @@ import contextlib
 import json
 import logging
 import os
+import posixpath
 import re
 import weakref
 from collections import Counter, defaultdict
@@ -688,6 +689,12 @@ def _normalize_quarantine_base_dir(base_dir: str | None) -> str:
         return norm.lower()
 
     slash_raw = raw.replace("\\", "/")
+    if slash_raw.startswith("/"):
+        norm = posixpath.normpath(slash_raw)
+        if norm != "/":
+            norm = norm.rstrip("/")
+        return norm.lower()
+
     try:
         resolved = os.path.abspath(slash_raw)
     except (OSError, ValueError):

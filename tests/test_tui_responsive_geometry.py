@@ -363,8 +363,10 @@ def test_narrow_status_bar_wraps_action_feedback_and_orders_badges(
     asyncio.run(_run())
 
 
+@pytest.mark.cross_platform
 def test_narrow_compact_footer_fits_and_restores_on_resize(tmp_path: Path) -> None:
     """Verify _StableFooter uses compact labels within 80 cols at 80x24 and restores at 100x30."""
+    from tests.conftest import settle_tui
 
     async def _run() -> None:
         settings = AppSettings()
@@ -372,7 +374,7 @@ def test_narrow_compact_footer_fits_and_restores_on_resize(tmp_path: Path) -> No
         app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
 
         async with app.run_test(size=(80, 24)) as pilot:
-            await pilot.pause()
+            await settle_tui(app, pilot)
             footer = app.query_one(Footer)
 
             assert footer.compact is True
@@ -396,7 +398,7 @@ def test_narrow_compact_footer_fits_and_restores_on_resize(tmp_path: Path) -> No
 
             # Resize to 100x30 -> full multi-word labels restored, compact is False.
             await pilot.resize_terminal(100, 30)
-            await pilot.pause()
+            await settle_tui(app, pilot)
             assert footer.compact is False
             wide_keys = {fk.key: fk for fk in footer.query(FooterKey)}
             assert wide_keys["ctrl+k"].description == "Command Palette"
@@ -408,7 +410,7 @@ def test_narrow_compact_footer_fits_and_restores_on_resize(tmp_path: Path) -> No
 
             # Resize back to 80x24 -> compact mode re-engaged immediately.
             await pilot.resize_terminal(80, 24)
-            await pilot.pause()
+            await settle_tui(app, pilot)
             assert footer.compact is True
             assert footer.virtual_size.width <= 80
             recompacted = {fk.key: fk for fk in footer.query(FooterKey)}

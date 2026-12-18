@@ -614,6 +614,7 @@ def test_search_moves_by_path_unicode_backslash_and_snapshot_filtering(
     assert list(with_snap.keys()) == ["s_snap"]
 
 
+@pytest.mark.cross_platform
 def test_search_moves_by_path_legacy_precedence_and_step_ids(tmp_path: Path) -> None:
     """step_ledger takes precedence over transaction_ledger and preserves 1-based step_id and status mapping."""
     db_path = tmp_path / "legacy_precedence.db"
@@ -685,8 +686,10 @@ def test_search_moves_by_path_legacy_precedence_and_step_ids(tmp_path: Path) -> 
         assert len(hits["s_tx_only"]) == 1
         assert hits["s_tx_only"][0]["step_id"] == 2
         assert hits["s_tx_only"][0]["status"] == "intent"
-        assert hits["s_tx_only"][0]["target_path"].endswith(
-            "Finance/invoice_sidecar.pdf"
+        assert (
+            hits["s_tx_only"][0]["target_path"]
+            .replace("\\", "/")
+            .endswith("Finance/invoice_sidecar.pdf")
         )
 
 

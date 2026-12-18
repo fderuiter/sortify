@@ -124,10 +124,12 @@ def test_post_consent_validation_failure_blocks_purge_and_focuses_tab(
     asyncio.run(_run())
 
 
+@pytest.mark.cross_platform
 def test_invalid_move_error_policy_and_vision_engine_block_purge_and_focus(
     tmp_path: Path,
 ) -> None:
     """Invalid select values for MOVE_ERROR_POLICY and VISION_ENGINE block purge and focus their Select widgets."""
+    from tests.conftest import settle_tui
 
     async def _run() -> None:
         settings = AppSettings(filepath=str(tmp_path / "settings.json"))
@@ -140,17 +142,19 @@ def test_invalid_move_error_policy_and_vision_engine_block_purge_and_focus(
             async with app.run_test(size=(100, 38)) as pilot:
                 app.action_open_settings()
                 modal = await _wait_for_screen(app, SettingsModal, pilot)
+                await settle_tui(app, pilot)
                 modal.query_one("#switch-ai-consent", Switch).value = False
                 revoke_modal = await _wait_for_screen(
                     app, ConsentRevocationModal, pilot
                 )
                 revoke_modal.query_one("#btn-confirm-revoke", Button).press()
                 modal = await _wait_for_screen(app, SettingsModal, pilot)
+                await settle_tui(app, pilot)
                 assert modal._staged_consent_revocation is True
 
                 tabs = modal.query_one("#settings-tabbed-content", TabbedContent)
                 tabs.active = "tab-daemon"
-                await pilot.pause(0.05)
+                await settle_tui(app, pilot, delay=0.05)
 
                 with patch.object(
                     modal,
@@ -162,7 +166,7 @@ def test_invalid_move_error_policy_and_vision_engine_block_purge_and_focus(
                     ),
                 ):
                     modal.action_save()
-                    await pilot.pause(0.05)
+                    await settle_tui(app, pilot, delay=0.05)
 
                 mock_purge.assert_not_called()
                 assert modal._staged_consent_revocation is True
@@ -172,7 +176,7 @@ def test_invalid_move_error_policy_and_vision_engine_block_purge_and_focus(
                 )
 
                 tabs.active = "tab-daemon"
-                await pilot.pause(0.05)
+                await settle_tui(app, pilot, delay=0.05)
 
                 with patch.object(
                     modal,
@@ -182,7 +186,7 @@ def test_invalid_move_error_policy_and_vision_engine_block_purge_and_focus(
                     ),
                 ):
                     modal.action_save()
-                    await pilot.pause(0.05)
+                    await settle_tui(app, pilot, delay=0.05)
 
                 mock_purge.assert_not_called()
                 assert modal._staged_consent_revocation is True

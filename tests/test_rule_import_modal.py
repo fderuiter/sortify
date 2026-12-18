@@ -5,6 +5,7 @@ import plistlib
 import tempfile
 from pathlib import Path
 
+import pytest
 from textual.widgets import Button
 
 from app.config import AppSettings
@@ -596,6 +597,7 @@ def test_rule_import_modal_composite_keys_no_dropped_rows_and_isolated_toggle(tm
     asyncio.run(_run())
 
 
+@pytest.mark.cross_platform
 def test_rule_import_modal_tabbed_preview_extensions_scopes_and_no_conflict_tab(
     tmp_path,
 ):
@@ -676,10 +678,18 @@ def test_rule_import_modal_tabbed_preview_extensions_scopes_and_no_conflict_tab(
             assert (".docx", "Documents", "Enabled") in ext_rows
             assert (".bak", "Backups", "Disabled") in ext_rows
 
+            from app.core.rule_scopes import normalize_folder_scope_key
+
             dt_scopes = modal.query_one("#dt-imported-scopes", DataTable)
             assert dt_scopes.row_count == 1
             scope_row = tuple(dt_scopes.get_row_at(0))
-            assert scope_row == (scope_dir, "1", "1", "1", "1")
+            assert scope_row == (
+                normalize_folder_scope_key(scope_dir),
+                "1",
+                "1",
+                "1",
+                "1",
+            )
 
             status_text = str(modal.query_one("#lbl-import-status", Label).render())
             assert "2 keyword rules" in status_text
