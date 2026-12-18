@@ -1390,7 +1390,7 @@ async def test_collision_modal_initializes_from_conflict_policy_and_warning(
                 assert "[Colliding]" in lbl1_text
 
             modal.action_confirm()
-            await pilot.pause()
+            await settle_tui(app, pilot)
             mock_worker.assert_called_once()
 
             if expected_action == "skip":
@@ -1556,7 +1556,7 @@ async def test_collision_modal_overwrite_preselected_action_switching_multi_sour
 
             # Switch to Skip: picker disabled & hidden, no [Primary] badge
             action_sel.value = "skip"
-            await pilot.pause()
+            await settle_tui(app, pilot)
             assert "hidden" in warn_lbl.classes
             assert primary_sel.disabled is True
             assert "hidden" in primary_sel.classes
@@ -1567,7 +1567,7 @@ async def test_collision_modal_overwrite_preselected_action_switching_multi_sour
 
             # Switch to Keep: picker enabled & visible, item 0 marked [Primary]
             action_sel.value = "keep"
-            await pilot.pause()
+            await settle_tui(app, pilot)
             assert "hidden" in warn_lbl.classes
             assert primary_sel.disabled is False
             assert "hidden" not in primary_sel.classes
@@ -1576,12 +1576,12 @@ async def test_collision_modal_overwrite_preselected_action_switching_multi_sour
 
             # Change primary to item 1, then switch to Rename: picker stays enabled & item 1 stays [Primary]
             primary_sel.value = os.path.normpath(str(f2))
-            await pilot.pause()
+            await settle_tui(app, pilot)
             assert "[Colliding]" in str(lbl0.render())
             assert "[Primary]" in str(lbl1.render())
 
             action_sel.value = "rename"
-            await pilot.pause()
+            await settle_tui(app, pilot)
             assert primary_sel.disabled is False
             assert "hidden" not in primary_sel.classes
             assert "[Colliding]" in str(lbl0.render())
@@ -1589,7 +1589,7 @@ async def test_collision_modal_overwrite_preselected_action_switching_multi_sour
 
             # Confirming under Rename preserves primary item 1 and auto-renames item 0 safely
             modal.action_confirm()
-            await pilot.pause()
+            await settle_tui(app, pilot)
             mock_worker.assert_called_once()
             assert multi_plan["src_two.txt"]["target_filename"] == "shared.txt"
             assert multi_plan["src_one.txt"]["target_filename"] == "shared_1.txt"
@@ -1625,8 +1625,7 @@ async def test_collision_modal_overwrite_preselected_action_switching_multi_sour
     async with app_disk.run_test(size=(100, 32)) as pilot:
         with mock.patch.object(app_disk, "run_execute_worker") as mock_worker_disk:
             app_disk.action_execute_sort()
-            await app_disk.workers.wait_for_complete()
-            await pilot.pause()
+            await settle_tui(app_disk, pilot)
 
             assert isinstance(app_disk.screen, InteractiveCollisionResolverModal)
             modal = app_disk.screen
@@ -1647,24 +1646,24 @@ async def test_collision_modal_overwrite_preselected_action_switching_multi_sour
 
             # Switch to Keep: disk row becomes [Existing on Disk - Primary]
             action_sel.value = "keep"
-            await pilot.pause()
+            await settle_tui(app_disk, pilot)
             assert "hidden" in warn_lbl.classes
             assert "[Existing on Disk - Primary]" in str(disk_lbl.render())
 
             # Switch to Rename: disk row stays [Existing on Disk - Primary]
             action_sel.value = "rename"
-            await pilot.pause()
+            await settle_tui(app_disk, pilot)
             assert "[Existing on Disk - Primary]" in str(disk_lbl.render())
 
             # Batch Apply to All -> Overwrite updates disk row back to [Existing on Disk]
             modal.query_one("#batch-action-select", Select).value = "overwrite"
             modal.query_one("#btn-apply-all", Button).press()
-            await pilot.pause()
+            await settle_tui(app_disk, pilot)
             assert "hidden" not in warn_lbl.classes
             assert "[Existing on Disk]" in str(disk_lbl.render())
             assert "Primary" not in str(disk_lbl.render())
 
             modal.action_confirm()
-            await pilot.pause()
+            await settle_tui(app_disk, pilot)
             mock_worker_disk.assert_called_once()
             assert disk_plan["Existing"]["src_one.txt"]["overwrite"] is True
