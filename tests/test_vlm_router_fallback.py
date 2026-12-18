@@ -1,3 +1,6 @@
+import json
+import logging
+from types import SimpleNamespace
 from unittest.mock import MagicMock, call
 
 import pytest
@@ -12,40 +15,52 @@ from app.core.offline_loader import OfflineModelLoadError
 pytestmark = [pytest.mark.slow, pytest.mark.ml]
 
 
-def test_settings_vision_engine_default_and_validation(tmp_path):
+def test_settings_vision_engine_default_and_validation(tmp_path, caplog):
     # Test default setting
     settings = Settings()
     assert settings.VISION_ENGINE == "easyocr"
 
-    # Test valid setting update
-    settings.VISION_ENGINE = "florence-2"
-    assert settings.VISION_ENGINE == "florence-2"
+    # Test legacy florence-2 setting coerces to easyocr with warning
+    with caplog.at_level(logging.WARNING):
+        setattr(settings, "VISION_ENGINE", "florence-2")
+    assert settings.VISION_ENGINE == "easyocr"
+    assert "florence-2" in caplog.text.lower()
 
-    # Test case sensitivity/whitespace handling
-    settings.VISION_ENGINE = " Florence-2 "
-    assert settings.VISION_ENGINE == "florence-2"
+    # Test case sensitivity/whitespace handling on legacy florence-2
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        setattr(settings, "VISION_ENGINE", " Florence-2 ")
+    assert settings.VISION_ENGINE == "easyocr"
+    assert "florence-2" in caplog.text.lower()
 
     # Test invalid setting raises ValueError
     with pytest.raises(ValueError):
-        settings.VISION_ENGINE = "invalid_engine"
+        setattr(settings, "VISION_ENGINE", "invalid_engine")
 
-    # Test AppSettings persistence & validation
-    settings_file = str(tmp_path / "settings.json")
-    app_settings = AppSettings(filepath=settings_file)
-    app_settings.VISION_ENGINE = "florence-2"
-    assert app_settings.revalidate() is True
-
-    if app_settings._save_timer:
-        app_settings._save_timer.cancel()
-    app_settings._save()
-
-    # Reload from disk
-    reloaded = AppSettings(filepath=settings_file)
-    assert reloaded.VISION_ENGINE == "florence-2"
+    # Test AppSettings legacy config reload & validation
+    settings_file = tmp_path / "settings.json"
+    settings_file.write_text(
+        json.dumps({"VISION_ENGINE": "florence-2"}), encoding="utf-8"
+    )
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        reloaded = AppSettings(filepath=str(settings_file))
+    try:
+        assert reloaded.VISION_ENGINE == "easyocr"
+        assert reloaded.revalidate() is True
+        assert "florence-2" in caplog.text.lower()
+    finally:
+        if reloaded._save_timer:
+            reloaded._save_timer.cancel()
 
 
 def test_vlm_router_florence2_image_extraction(mocker):
-    mock_settings = Settings(VISION_ENGINE="florence-2", AI_CONSENT_GRANTED=True)
+    mock_settings = SimpleNamespace(
+        VISION_ENGINE="florence-2",
+        AI_CONSENT_GRANTED=True,
+        IMAGE_MAX_DIMENSION=2048,
+        PDF_TEXT_DENSITY_THRESHOLD=50,
+    )
 
     mock_image = MagicMock()
     mock_image.size = (800, 600)
@@ -73,7 +88,12 @@ def test_vlm_router_florence2_image_extraction(mocker):
 
 
 def test_vlm_router_florence2_scanned_pdf_extraction(mocker):
-    mock_settings = Settings(VISION_ENGINE="florence-2", AI_CONSENT_GRANTED=True)
+    mock_settings = SimpleNamespace(
+        VISION_ENGINE="florence-2",
+        AI_CONSENT_GRANTED=True,
+        IMAGE_MAX_DIMENSION=2048,
+        PDF_TEXT_DENSITY_THRESHOLD=50,
+    )
 
     mocker.patch("builtins.open", mocker.mock_open())
 
@@ -114,7 +134,12 @@ def test_vlm_router_florence2_scanned_pdf_extraction(mocker):
 
 
 def test_vlm_router_fallback_on_florence2_exception(mocker, caplog):
-    mock_settings = Settings(VISION_ENGINE="florence-2", AI_CONSENT_GRANTED=True)
+    mock_settings = SimpleNamespace(
+        VISION_ENGINE="florence-2",
+        AI_CONSENT_GRANTED=True,
+        IMAGE_MAX_DIMENSION=2048,
+        PDF_TEXT_DENSITY_THRESHOLD=50,
+    )
 
     mock_image = MagicMock()
     mock_image.size = (500, 500)

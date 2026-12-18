@@ -390,15 +390,12 @@ def test_shared_registry_get_florence_processor(mocker):
 
 
 def test_florence2_hashes_registry_registration():
-    """Verify that required Florence-2 model files are registered in HASHES dictionary without script files."""
+    """Verify that unsupported Florence-2 placeholder digests are not registered in HASHES."""
     from app.core.hashes_registry import HASHES
 
-    assert "florence-2" in HASHES
-    florence_hashes = HASHES["florence-2"]
-    assert "config.json" in florence_hashes
-    assert "model.safetensors" in florence_hashes
-    assert "processing_florence2.py" not in florence_hashes
-    assert "modeling_florence2.py" not in florence_hashes
+    assert "florence-2" not in HASHES
+    assert "easyocr" in HASHES
+    assert "model_download" in HASHES
 
 
 def test_florence2_pre_execution_integrity_valid_bundle(tmp_path, mocker):

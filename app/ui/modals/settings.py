@@ -1087,7 +1087,6 @@ class SettingsModal(
                                 ).lower()
                                 vision_options = [
                                     ("EasyOCR", "easyocr"),
-                                    ("Florence-2", "florence-2"),
                                 ]
                                 valid_vision = {val for _lbl, val in vision_options}
                                 vision_eng_val = (
@@ -1102,8 +1101,7 @@ class SettingsModal(
                                     id="select-vision-engine",
                                 )
                                 sel_vision.tooltip = (
-                                    "Visual text and caption extraction backend "
-                                    "(EasyOCR or Florence-2)"
+                                    "Visual text extraction backend (EasyOCR)"
                                 )
                                 setattr(
                                     sel_vision,

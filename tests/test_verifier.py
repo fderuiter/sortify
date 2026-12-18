@@ -142,6 +142,68 @@ def test_check_ai_status_florence2_integrity_failure(tmp_path, monkeypatch):
             check_ai_status(settings)
 
 
+def test_check_ai_status_florence2_missing_weights_not_swallowed(monkeypatch):
+    """Verify check_ai_status does not swallow ModelWeightsNotFoundError when florence-2 hashes are registered."""
+    from unittest.mock import patch
+
+    import pytest
+
+    from app.config import AppSettings
+    from app.core.offline_loader import ModelWeightsNotFoundError
+    from app.core.shared_registry import SharedModelRegistry
+    from app.core.verifier import check_ai_status
+
+    settings = AppSettings()
+    settings.AI_ASSISTED_NAMING = True
+    settings.AI_CONSENT_GRANTED = True
+
+    SharedModelRegistry._instance = None
+    registry = SharedModelRegistry.get_instance()
+    assert registry.get_expected_hashes("florence-2") == {}
+
+    # Default registry (no florence-2 hashes) reports healthy without resolving florence-2
+    with (
+        patch("app.core.verifier.is_ml_available", return_value=True),
+        patch("os.path.exists", return_value=True),
+        patch.object(registry, "verify_integrity", return_value=True),
+    ):
+        is_healthy, warn_msg = check_ai_status(settings)
+        assert is_healthy is True
+        assert warn_msg is None
+
+    # When florence-2 hashes are explicitly registered, missing weights are reported unhealthy
+    registry.register_expected_hashes("florence-2", {"config.json": "expected_hash"})
+
+    def raise_missing(model_id):
+        raise ModelWeightsNotFoundError(model_id, ["/missing/florence-2"])
+
+    monkeypatch.setattr(
+        "app.core.offline_loader.OfflineModelLoader.resolve_model_path",
+        raise_missing,
+    )
+
+    with (
+        patch("app.core.verifier.is_ml_available", return_value=True),
+        patch("os.path.exists", return_value=True),
+        patch.object(registry, "verify_integrity", return_value=True),
+    ):
+        is_healthy, warn_msg = check_ai_status(settings)
+        assert is_healthy is False
+        assert warn_msg is not None
+        assert "Florence-2 vision model integrity check failed" in warn_msg
+
+    with (
+        patch("app.core.verifier.is_ml_available", return_value=True),
+        patch("os.path.exists", return_value=True),
+        patch("app.core.path_utils.is_packaged", return_value=True),
+        patch.object(registry, "verify_integrity", return_value=True),
+    ):
+        with pytest.raises(
+            ValueError, match="Florence-2 vision model integrity check failed"
+        ):
+            check_ai_status(settings)
+
+
 def test_check_ai_status_packaged_lite_build_marker(tmp_path, monkeypatch):
     """Verify check_ai_status honors LITE_BUILD marker under _internal directory in packaged mode."""
     monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path))
