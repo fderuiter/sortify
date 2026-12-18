@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "fb843ae0f1907544d5e07c17d285f96905797f517fc6fb5a500254b9094979bc"
+    "checksum": "cdec926aaf117750a7cde91b79b7938caf2e3f06ad8ce6ce92e16f1109400551"
   },
   "classes": [
     {
@@ -289,6 +289,27 @@
             "@classmethod"
           ],
           "name": "validate_advisory_fallback_policy",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "cls"
+            },
+            {
+              "annotation": "str",
+              "default": null,
+              "name": "v"
+            }
+          ],
+          "returns": "str"
+        },
+        {
+          "async": false,
+          "decorators": [
+            "@field_validator('AMBIGUOUS_ROUTING_POLICY')",
+            "@classmethod"
+          ],
+          "name": "validate_ambiguous_routing_policy",
           "parameters": [
             {
               "annotation": null,

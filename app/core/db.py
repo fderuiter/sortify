@@ -824,6 +824,34 @@ def _migrate_quarantine_query_indexes(conn) -> None:
     )
 
 
+def _migrate_create_review_queue_table(conn) -> None:
+    """Create the local review_queue table for holding ambiguous routing items."""
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS review_queue (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            base_dir TEXT NOT NULL,
+            base_dir_norm TEXT NOT NULL,
+            source_path TEXT NOT NULL,
+            file_hash TEXT NOT NULL,
+            suggested_folder TEXT,
+            ambiguity_reason TEXT NOT NULL,
+            confidence REAL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            resolved_folder TEXT,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        )
+    """)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_review_queue_base_status "
+        "ON review_queue (base_dir_norm, status, created_at)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_review_queue_dedup "
+        "ON review_queue (base_dir_norm, source_path, file_hash, status)"
+    )
+
+
 # Ordered schema migrations for the main database. Never edit one after release;
 # add a new entry instead. Numbering starts at 7 because the old upgrade code
 # already used user_version 1 to 6.
@@ -839,6 +867,11 @@ MAIN_DB_MIGRATIONS = (
         10,
         "quarantine_query_indexes",
         _migrate_quarantine_query_indexes,
+    ),
+    Migration(
+        11,
+        "review_queue_table",
+        _migrate_create_review_queue_table,
     ),
 )
 
@@ -4506,3 +4539,258 @@ class Database:
                     }
                 )
             return results
+
+    @staticmethod
+    def _row_to_review_queue_item(row: tuple[Any, ...]) -> dict[str, Any]:
+        """Convert a ``review_queue`` SQL row into a structured dictionary."""
+        return {
+            "id": int(row[0]),
+            "base_dir": row[1],
+            "source_path": row[2],
+            "file_hash": row[3],
+            "suggested_folder": row[4],
+            "ambiguity_reason": row[5],
+            "confidence": float(row[6]) if row[6] is not None else None,
+            "status": row[7],
+            "resolved_folder": row[8],
+            "created_at": float(row[9]) if row[9] is not None else None,
+            "updated_at": float(row[10]) if row[10] is not None else None,
+        }
+
+    def upsert_review_queue_item(
+        self,
+        base_dir: str,
+        source_path: str,
+        file_hash: str,
+        *,
+        suggested_folder: str | None = None,
+        ambiguity_reason: str = "ambiguous",
+        confidence: float | None = None,
+    ) -> tuple[dict[str, Any], bool]:
+        """Insert a pending review item unless an unchanged pending/dismissed entry already exists.
+
+        Returns ``(item_dict, created)`` where ``created`` is ``False`` when an existing
+        ``pending`` or ``dismissed`` record matches ``(base_dir, source_path, file_hash)``.
+        """
+        import time
+
+        norm_base = _normalize_quarantine_base_dir(base_dir)
+        norm_src = source_path.replace("\\", "/").lstrip("/")
+        norm_suggested = (
+            suggested_folder.replace("\\", "/").strip("/")
+            if isinstance(suggested_folder, str) and suggested_folder.strip()
+            else None
+        )
+        reason_str = str(ambiguity_reason or "ambiguous").strip() or "ambiguous"
+        conf_val = float(confidence) if confidence is not None else None
+        now = time.time()
+
+        def _write() -> tuple[dict[str, Any], bool]:
+            conn = get_db_connection(self.db_path)
+            with conn:
+                existing = conn.execute(
+                    """
+                    SELECT id, base_dir, source_path, file_hash, suggested_folder,
+                           ambiguity_reason, confidence, status, resolved_folder,
+                           created_at, updated_at
+                    FROM review_queue
+                    WHERE base_dir_norm = ?
+                      AND source_path = ?
+                      AND file_hash = ?
+                      AND status IN ('pending', 'dismissed')
+                    ORDER BY id DESC
+                    LIMIT 1
+                    """,
+                    (norm_base, norm_src, file_hash),
+                ).fetchone()
+                if existing is not None:
+                    return self._row_to_review_queue_item(existing), False
+
+                # If the file changed (new hash), update any older pending entry for this path
+                stale_pending = conn.execute(
+                    """
+                    SELECT id FROM review_queue
+                    WHERE base_dir_norm = ?
+                      AND source_path = ?
+                      AND status = 'pending'
+                    ORDER BY id DESC
+                    LIMIT 1
+                    """,
+                    (norm_base, norm_src),
+                ).fetchone()
+                if stale_pending is not None:
+                    row_id = int(stale_pending[0])
+                    conn.execute(
+                        """
+                        UPDATE review_queue
+                        SET file_hash = ?,
+                            suggested_folder = ?,
+                            ambiguity_reason = ?,
+                            confidence = ?,
+                            updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            file_hash,
+                            norm_suggested,
+                            reason_str,
+                            conf_val,
+                            now,
+                            row_id,
+                        ),
+                    )
+                else:
+                    cursor = conn.execute(
+                        """
+                        INSERT INTO review_queue (
+                            base_dir, base_dir_norm, source_path, file_hash,
+                            suggested_folder, ambiguity_reason, confidence,
+                            status, resolved_folder, created_at, updated_at
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?)
+                        """,
+                        (
+                            base_dir,
+                            norm_base,
+                            norm_src,
+                            file_hash,
+                            norm_suggested,
+                            reason_str,
+                            conf_val,
+                            now,
+                            now,
+                        ),
+                    )
+                    row_id = int(cursor.lastrowid or 0)
+
+                saved = conn.execute(
+                    """
+                    SELECT id, base_dir, source_path, file_hash, suggested_folder,
+                           ambiguity_reason, confidence, status, resolved_folder,
+                           created_at, updated_at
+                    FROM review_queue
+                    WHERE id = ?
+                    """,
+                    (row_id,),
+                ).fetchone()
+                return self._row_to_review_queue_item(saved), True
+
+        return self.worker.execute_write(_write)
+
+    def get_review_queue_item(self, item_id: int) -> dict[str, Any] | None:
+        """Fetch a single review queue item by its integer ID."""
+        conn = get_db_connection(self.db_path)
+        with conn:
+            row = conn.execute(
+                """
+                SELECT id, base_dir, source_path, file_hash, suggested_folder,
+                       ambiguity_reason, confidence, status, resolved_folder,
+                       created_at, updated_at
+                FROM review_queue
+                WHERE id = ?
+                """,
+                (int(item_id),),
+            ).fetchone()
+            return self._row_to_review_queue_item(row) if row is not None else None
+
+    def list_review_queue_items(
+        self,
+        base_dir: str | None = None,
+        status: str | None = "pending",
+    ) -> list[dict[str, Any]]:
+        """List review queue items filtered optionally by workspace and status."""
+        conn = get_db_connection(self.db_path)
+        norm_status = (
+            status.strip().lower()
+            if isinstance(status, str) and status.strip()
+            else None
+        )
+        clauses: list[str] = []
+        params: list[Any] = []
+        if base_dir:
+            clauses.append("base_dir_norm = ?")
+            params.append(_normalize_quarantine_base_dir(base_dir))
+        if norm_status and norm_status != "all":
+            clauses.append("status = ?")
+            params.append(norm_status)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with conn:
+            rows = conn.execute(
+                f"""
+                SELECT id, base_dir, source_path, file_hash, suggested_folder,
+                       ambiguity_reason, confidence, status, resolved_folder,
+                       created_at, updated_at
+                FROM review_queue
+                {where_sql}
+                ORDER BY created_at ASC, id ASC
+                """,
+                params,
+            ).fetchall()
+            return [self._row_to_review_queue_item(r) for r in rows]
+
+    def count_pending_review_items(self, base_dir: str | None = None) -> int:
+        """Return the count of pending review queue items (optionally scoped to ``base_dir``)."""
+        conn = get_db_connection(self.db_path)
+        with conn:
+            if base_dir:
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM review_queue WHERE base_dir_norm = ? AND status = 'pending'",
+                    (_normalize_quarantine_base_dir(base_dir),),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM review_queue WHERE status = 'pending'"
+                ).fetchone()
+            return int(row[0]) if row else 0
+
+    def update_review_queue_status(
+        self,
+        item_id: int,
+        status: str,
+        *,
+        resolved_folder: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Update the status (and optional resolved folder) of a review queue item."""
+        import time
+
+        from app.core.domain_contracts import VALID_REVIEW_QUEUE_STATUSES
+
+        norm_status = str(status or "").strip().lower()
+        if norm_status not in VALID_REVIEW_QUEUE_STATUSES:
+            raise ValueError(
+                f"Invalid review queue status: '{status}'. "
+                f"Must be one of {sorted(VALID_REVIEW_QUEUE_STATUSES)}."
+            )
+        norm_folder = (
+            resolved_folder.replace("\\", "/").strip("/")
+            if isinstance(resolved_folder, str) and resolved_folder.strip()
+            else None
+        )
+        now = time.time()
+
+        def _write() -> dict[str, Any] | None:
+            conn = get_db_connection(self.db_path)
+            with conn:
+                conn.execute(
+                    """
+                    UPDATE review_queue
+                    SET status = ?,
+                        resolved_folder = COALESCE(?, resolved_folder),
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (norm_status, norm_folder, now, int(item_id)),
+                )
+                row = conn.execute(
+                    """
+                    SELECT id, base_dir, source_path, file_hash, suggested_folder,
+                           ambiguity_reason, confidence, status, resolved_folder,
+                           created_at, updated_at
+                    FROM review_queue
+                    WHERE id = ?
+                    """,
+                    (int(item_id),),
+                ).fetchone()
+                return self._row_to_review_queue_item(row) if row is not None else None
+
+        return self.worker.execute_write(_write)

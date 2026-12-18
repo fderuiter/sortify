@@ -45,6 +45,7 @@ def register_cli_subcommands(subparsers: argparse._SubParsersAction) -> None:
     from app.cli.ledger_cli import register_subparser as register_ledger
     from app.cli.model_cli import register_subparser as register_model
     from app.cli.quarantine_cli import register_subparser as register_quarantine
+    from app.cli.review_cli import register_subparser as register_review
     from app.cli.rules_cli import register_subparser as register_rules
 
     register_daemon(subparsers)
@@ -52,6 +53,7 @@ def register_cli_subcommands(subparsers: argparse._SubParsersAction) -> None:
     register_ledger(subparsers)
     register_model(subparsers)
     register_quarantine(subparsers)
+    register_review(subparsers)
     register_rules(subparsers)
 
 
@@ -78,6 +80,10 @@ def handle_cli_command(args: argparse.Namespace, settings: AppSettings) -> bool:
         from app.cli.quarantine_cli import handle_quarantine_command
 
         return handle_quarantine_command(args, settings)
+    elif subcmd == "review":
+        from app.cli.review_cli import handle_review_command
+
+        return handle_review_command(args, settings)
     elif subcmd == "rules":
         from app.cli.rules_cli import handle_rules_command
 

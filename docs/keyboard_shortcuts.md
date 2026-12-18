@@ -85,6 +85,12 @@ Press `?` or `F1` in the app to see these shortcuts.
 |---|---|
 | `Alt+R` | Reset to Original |
 
+### Review Queue
+
+| Keys | Action |
+|---|---|
+| `Space` | Select |
+
 ### Rollback Confirm
 
 | Keys | Action |

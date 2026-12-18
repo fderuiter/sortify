@@ -234,16 +234,23 @@ async def test_daemon_triage_unclassified_fallback(tmp_path):
         daemon.stop()
         clear_connection_cache(only_current_and_inactive=False)
 
-    # The unclassified file falls through to the slow path and still gets sorted:
-    # it leaves the top level and its bytes survive in a sorted folder.
-    assert not unclassified_file.exists()
-    sorted_copies = [
-        p
-        for p in base_dir.rglob("random_file.dat")
-        if "_Quarantine_Staging" not in p.parts
-    ]
-    assert len(sorted_copies) == 1
-    assert sorted_copies[0].read_bytes() == b"1234567890"
+    # Under default hold_in_place policy, the unclassified unsupported file falls
+    # through to the slow path, stays safely in place (no Miscellaneous folder),
+    # and is queued in the persistent review queue.
+    assert unclassified_file.exists()
+    assert unclassified_file.read_bytes() == b"1234567890"
+    assert not (base_dir / "Miscellaneous").exists()
+    assert not (base_dir / "Review Required").exists()
+    from app.core.services import acquire_services
+
+    lease = acquire_services()
+    try:
+        pending = lease.db.list_review_queue_items(
+            base_dir=str(base_dir), status="pending"
+        )
+        assert any(item["source_path"] == "random_file.dat" for item in pending)
+    finally:
+        lease.close()
 
 
 @pytest.mark.anyio

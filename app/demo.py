@@ -177,7 +177,7 @@ def run_demo(
                     print(f"Nothing to sort in '{target_path}'.", file=sys.stderr)
             sys.exit(EXIT_SUCCESS)
 
-        outcome = pipeline.execute(plan)
+        outcome = pipeline.execute(plan, ambiguous_routing_policy="move_to_folder")
         moved_count = len(outcome.moved) + len(outcome.quarantined)
         staged_count = len(outcome.staged)
         trashed_count = len(outcome.trashed)

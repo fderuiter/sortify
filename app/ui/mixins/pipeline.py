@@ -1788,9 +1788,13 @@ class SortPipelineMixin:
                     raw_moves = int(summary.get("moves") or 0)
                     reversible_count = max(0, raw_moves - len(result.trashed))
                 undo_hint = " [Ctrl+Z] Undo available." if reversible_count > 0 else ""
-                msg = (
-                    f"Execution completed successfully! {result.describe()}{undo_hint}"
+                held_items = list(getattr(result, "held", None) or [])
+                held_hint = (
+                    f" {len(held_items)} ambiguous file(s) held in place (Ctrl+Y to review)."
+                    if held_items
+                    else ""
                 )
+                msg = f"Execution completed successfully! {result.describe()}{held_hint}{undo_hint}"
             self.call_from_thread(self.announce, msg)
             from app.core.plan_format import format_trash_handoff_warning
 

@@ -1,0 +1,198 @@
+{
+  "_metadata": {
+    "checksum": "07df0de339e77098bd240aabb1f30b56a77bd2ec300712c151da206477aab0ab"
+  },
+  "classes": [],
+  "cli": [
+    {
+      "args": [
+        "review"
+      ],
+      "caller": "subparsers",
+      "keywords": {
+        "help": "Inspect and resolve held ambiguous files in the local review queue",
+        "parents": "[build_global_subparser_parent()]"
+      },
+      "method": "add_parser"
+    },
+    {
+      "args": [
+        "list"
+      ],
+      "caller": "review_subparsers",
+      "keywords": {
+        "help": "List held ambiguous files in the review queue",
+        "parents": "[build_global_subparser_parent()]"
+      },
+      "method": "add_parser"
+    },
+    {
+      "args": [
+        "--status"
+      ],
+      "caller": "p_list",
+      "keywords": {
+        "choices": [
+          "pending",
+          "approved",
+          "dismissed",
+          "all"
+        ],
+        "default": "pending",
+        "help": "Filter items by review status (default: pending)",
+        "type": "str"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--base-dir"
+      ],
+      "caller": "p_list",
+      "keywords": {
+        "default": null,
+        "help": "Filter items by workspace base directory",
+        "type": "str"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "approve"
+      ],
+      "caller": "review_subparsers",
+      "keywords": {
+        "help": "Approve a suggested folder (or override with --folder) and move the held file",
+        "parents": "[build_global_subparser_parent()]"
+      },
+      "method": "add_parser"
+    },
+    {
+      "args": [
+        "item_id"
+      ],
+      "caller": "p_approve",
+      "keywords": {
+        "help": "Review queue item ID",
+        "metavar": "ID",
+        "type": "int"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--folder"
+      ],
+      "caller": "p_approve",
+      "keywords": {
+        "default": null,
+        "help": "Optional destination folder override (uses suggested folder if omitted)",
+        "type": "str"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "move"
+      ],
+      "caller": "review_subparsers",
+      "keywords": {
+        "help": "Move a held review item to an explicitly chosen destination folder",
+        "parents": "[build_global_subparser_parent()]"
+      },
+      "method": "add_parser"
+    },
+    {
+      "args": [
+        "item_id"
+      ],
+      "caller": "p_move",
+      "keywords": {
+        "help": "Review queue item ID",
+        "metavar": "ID",
+        "type": "int"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--folder"
+      ],
+      "caller": "p_move",
+      "keywords": {
+        "help": "Destination folder relative to the item's workspace",
+        "required": true,
+        "type": "str"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "dismiss"
+      ],
+      "caller": "review_subparsers",
+      "keywords": {
+        "help": "Dismiss a held review item, leaving the file in place",
+        "parents": "[build_global_subparser_parent()]"
+      },
+      "method": "add_parser"
+    },
+    {
+      "args": [
+        "item_id"
+      ],
+      "caller": "p_dismiss",
+      "keywords": {
+        "help": "Review queue item ID",
+        "metavar": "ID",
+        "type": "int"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--db-path"
+      ],
+      "caller": "p",
+      "keywords": {
+        "default": null,
+        "help": "Path to local SQLite database file",
+        "type": "str"
+      },
+      "method": "add_argument"
+    }
+  ],
+  "functions": [
+    {
+      "async": false,
+      "decorators": [],
+      "name": "handle_review_command",
+      "parameters": [
+        {
+          "annotation": "argparse.Namespace",
+          "default": null,
+          "name": "args"
+        },
+        {
+          "annotation": "AppSettings",
+          "default": null,
+          "name": "settings"
+        }
+      ],
+      "returns": "bool"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "register_subparser",
+      "parameters": [
+        {
+          "annotation": "argparse._SubParsersAction",
+          "default": null,
+          "name": "subparsers"
+        }
+      ],
+      "returns": "None"
+    }
+  ]
+}

@@ -1148,14 +1148,80 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                 base_dir=effective_base_dir,
                 settings=settings,
             )
+            raw_ambig_policy = (
+                str(
+                    getattr(settings, "AMBIGUOUS_ROUTING_POLICY", "hold_in_place")
+                    or "hold_in_place"
+                )
+                .strip()
+                .lower()
+            )
+            is_interactive_tty = (
+                not json_output
+                and not bool(getattr(args, "non_interactive", False))
+                and os.environ.get("NON_INTERACTIVE", "").strip().lower()
+                not in ("1", "true", "yes", "on")
+                and bool(getattr(sys.stdin, "isatty", lambda: False)())
+            )
+            if raw_ambig_policy == "prompt" and is_interactive_tty:
+                from app.core.pipeline import extract_ambiguous_items
+
+                _, prompt_candidates = extract_ambiguous_items(str(target_path), plan)
+                if prompt_candidates:
+                    print(
+                        f"Found {len(prompt_candidates)} ambiguous file(s) requiring review:",
+                        file=sys.stderr,
+                    )
+                    for cand in prompt_candidates:
+                        rel_src = cand["source_path"]
+                        reason = cand["ambiguity_reason"]
+                        suggested = cand.get("suggested_folder")
+                        sugg_note = f" [suggested: {suggested}]" if suggested else ""
+                        choice = input(
+                            f"  {rel_src} ({reason}){sugg_note} — "
+                            f"enter target folder, [h]old in queue (default), or [s]kip: "
+                        ).strip()
+                        if choice and choice.lower() not in ("h", "hold", "s", "skip"):
+                            target_fld = choice.replace("\\", "/").strip("/")
+                            # Remove from original fallback bucket and place in chosen folder
+                            for b_name in ("Review Required", "Miscellaneous"):
+                                if isinstance(plan, dict) and isinstance(
+                                    plan.get(b_name), dict
+                                ):
+                                    plan[b_name].pop(rel_src, None)
+                                    if not plan[b_name]:
+                                        plan.pop(b_name, None)
+                            if isinstance(plan, dict):
+                                parts = [p for p in target_fld.split("/") if p]
+                                cursor = plan
+                                for idx, part in enumerate(parts):
+                                    cursor.setdefault(part, {})
+                                    if idx == len(parts) - 1:
+                                        cursor[part][rel_src] = {
+                                            "__type__": "file",
+                                            "relative_source": rel_src,
+                                            "source_path": cand["abs_path"],
+                                            "routed_by": "review_prompt",
+                                            "is_confirmed": True,
+                                            "user_confirmed": True,
+                                        }
+                                    else:
+                                        cursor = cursor[part]
+
             flush_trash = bool(getattr(args, "flush_trash", False))
             outcome = pipeline.execute(plan, flush_trash=flush_trash)
             moved_count = len(outcome.moved)
             quarantined_count = len(outcome.quarantined)
+            held_items = list(getattr(outcome, "held", None) or [])
+            held_count = len(held_items)
             staged_count = len(outcome.staged)
             trashed_count = len(outcome.trashed)
             succeeded_count = (
-                moved_count + quarantined_count + staged_count + trashed_count
+                moved_count
+                + quarantined_count
+                + staged_count
+                + trashed_count
+                + held_count
             )
             failed_entries = [
                 {"source": source, "reason": reason}
@@ -1187,9 +1253,11 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                 ),
                 "moved_count": moved_count,
                 "quarantined_count": quarantined_count,
+                "held_count": held_count,
                 "staged_count": staged_count,
                 "trashed_count": trashed_count,
                 "quarantined": list(outcome.quarantined),
+                "held_for_review": held_items,
                 "staged": list(outcome.staged),
                 "trashed": list(outcome.trashed),
                 "scan_diagnostics": scan_diagnostics,
@@ -1231,7 +1299,11 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
             else:
                 reversible_count = moved_count + quarantined_count + staged_count
                 total_handled = (
-                    moved_count + quarantined_count + staged_count + trashed_count
+                    moved_count
+                    + quarantined_count
+                    + staged_count
+                    + trashed_count
+                    + held_count
                 )
                 if total_handled == 0 and not outcome.failed:
                     print(
@@ -1251,6 +1323,8 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                             extra_counts: list[str] = []
                             if quarantined_count > 0:
                                 extra_counts.append(f"{quarantined_count} quarantined")
+                            if held_count > 0:
+                                extra_counts.append(f"{held_count} held for review")
                             if staged_count > 0:
                                 extra_counts.append(f"{staged_count} staged")
                             if trashed_count > 0:
@@ -1270,6 +1344,22 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                         )
                     if not quiet:
                         print(outcome.describe(), file=sys.stderr)
+                        if held_count > 0:
+                            print(
+                                f"Held {held_count} ambiguous file(s) in place for review:",
+                                file=sys.stderr,
+                            )
+                            for h_item in held_items[:10]:
+                                h_src = h_item.get("source_path") or ""
+                                h_reason = h_item.get("ambiguity_reason") or "ambiguous"
+                                print(
+                                    f"  - {h_src} ({h_reason})",
+                                    file=sys.stderr,
+                                )
+                            print(
+                                "To review and resolve held files, run: sortify review list",
+                                file=sys.stderr,
+                            )
                         if quarantined_count > 0:
                             print(
                                 "To review quarantined files, run: sortify quarantine list",

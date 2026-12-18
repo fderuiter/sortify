@@ -23,6 +23,7 @@ from app.core.db import (
     Database,
     _backfill_quarantine_query_columns,
     _main_db_baseline,
+    _migrate_create_review_queue_table,
     _migrate_purge_legacy_index_and_plaintext_vectors,
     _migrate_quarantine_query_indexes,
     _normalize_quarantine_base_dir,
@@ -194,6 +195,11 @@ STORE_MIGRATIONS = (
         10,
         "moves_pending_state_index",
         _migrate_moves_pending_state_index,
+    ),
+    Migration(
+        11,
+        "review_queue_table",
+        _migrate_create_review_queue_table,
     ),
 )
 

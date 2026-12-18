@@ -96,6 +96,10 @@ This document is automatically generated. Do not edit manually.
 
 ::: app.ui.modals.reports
 
+## `app.ui.modals.review_queue`
+
+::: app.ui.modals.review_queue
+
 ## `app.ui.modals.rules`
 
 ::: app.ui.modals.rules

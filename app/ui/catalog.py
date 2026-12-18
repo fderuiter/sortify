@@ -49,6 +49,7 @@ from app.ui.modals.reports import (
     ExportReportModal,
     ExtractionPreviewModal,
 )
+from app.ui.modals.review_queue import ReviewQueueModal
 from app.ui.modals.rules import (
     ActiveRuleManagerModal,
     ExportRulesModal,
@@ -255,6 +256,13 @@ CATALOG_REGISTRY: list[dict[str, Any]] = [
         "category": "modal",
         "description": "Modal vault manager for viewing and restoring quarantined files.",
         "factory": lambda settings=None: QuarantineVaultModal(),
+    },
+    {
+        "id": "review_queue_modal",
+        "name": "Review Queue Modal",
+        "category": "modal",
+        "description": "Modal dialog for inspecting, approving, or dismissing held ambiguous files.",
+        "factory": lambda settings=None: ReviewQueueModal(),
     },
     {
         "id": "quarantine_release_confirm_modal",

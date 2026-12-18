@@ -340,6 +340,7 @@ def test_build_parser_factory():
         "ledger",
         "model",
         "quarantine",
+        "review",
         "undo",
         "drop",
         "rules",
