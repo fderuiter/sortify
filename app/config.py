@@ -169,7 +169,7 @@ _PostUnarchiveAction: TypeAlias = Literal[
     "keep",
 ]
 _AdvisoryFallbackPolicy: TypeAlias = Literal["strict", "permissive"]
-_VisionEngine: TypeAlias = Literal["easyocr", "florence-2"]
+_VisionEngine: TypeAlias = Literal["easyocr"]
 _ConflictPolicy: TypeAlias = Literal["skip", "rename", "overwrite"]
 _MoveErrorPolicy: TypeAlias = Literal["rollback", "partial_commit"]
 _DuplicateAction: TypeAlias = Literal["off", "review", "skip", "stage", "trash"]
@@ -204,6 +204,8 @@ def _resolve_setting_alias(name: str) -> str:
 
 def _format_choice_error(field_name: str, choices: tuple[str, ...]) -> str:
     """Format the allowed-values ValueError message for a choice setting."""
+    if len(choices) == 1:
+        return f"{field_name} must be '{choices[0]}'."
     if len(choices) == 2:
         return f"{field_name} must be either '{choices[0]}' or '{choices[1]}'."
     if 3 <= len(choices) <= 5:
@@ -965,8 +967,8 @@ class Settings(BaseSettings):
     VISION_ENGINE: _VisionEngine = Field(
         default="easyocr",
         description=(
-            "Visual text and caption extraction backend: 'easyocr' for standard OCR "
-            "or 'florence-2' for vision-language document understanding."
+            "Visual text extraction backend: 'easyocr' for standard OCR. "
+            "Legacy 'florence-2' values are automatically normalized to 'easyocr' with a warning."
         ),
     )
     CONFLICT_POLICY: Annotated[
@@ -1261,7 +1263,12 @@ class Settings(BaseSettings):
     @field_validator("VISION_ENGINE", mode="before")
     @classmethod
     def validate_vision_engine(cls, v: str) -> str:
-        """Validate that VISION_ENGINE is either 'easyocr' or 'florence-2'."""
+        """Validate that VISION_ENGINE is 'easyocr', coercing legacy 'florence-2' with a warning."""
+        if isinstance(v, str) and v.strip().lower() == "florence-2":
+            logging.warning(
+                "VISION_ENGINE='florence-2' is no longer supported; falling back to 'easyocr'."
+            )
+            return "easyocr"
         return _validate_choice(v, "VISION_ENGINE", _VISION_ENGINE_CHOICES)
 
     @field_validator("OCR_LANGUAGES")
@@ -2141,6 +2148,16 @@ class AppSettings:
                             data["PROXY"] = "<DECRYPTION_FAILED>"
                     else:
                         needs_migration = True
+
+            if (
+                isinstance(data, dict)
+                and isinstance(data.get("VISION_ENGINE"), str)
+                and data["VISION_ENGINE"].strip().lower() == "florence-2"
+            ):
+                logging.warning(
+                    "VISION_ENGINE='florence-2' in configuration is no longer supported; falling back to 'easyocr'."
+                )
+                data["VISION_ENGINE"] = "easyocr"
 
             # Validate against static schema file if it exists
             schema_errors = _collect_schema_errors(data, log_field_warnings=True)

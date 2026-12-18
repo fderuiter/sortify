@@ -281,9 +281,9 @@ Comma-separated list of non-empty OCR language codes (alphanumeric characters an
 ### `VISION_ENGINE`
 - **Type**: `str`
 - **Default**: `'easyocr'`
-- **Allowed**: `easyocr`, `florence-2`
+- **Allowed**: `easyocr`
 
-Visual text and caption extraction backend: 'easyocr' for standard OCR or 'florence-2' for vision-language document understanding.
+Visual text extraction backend: 'easyocr' for standard OCR. Legacy 'florence-2' values are automatically normalized to 'easyocr' with a warning.
 
 ### `CONFLICT_POLICY`
 - **Type**: `str`

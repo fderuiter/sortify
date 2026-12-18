@@ -75,7 +75,11 @@ def test_expanded_controls_present_and_roundtrip_persistence(tmp_path: Path) -> 
             modal.query_one("#input-coherence-threshold", Input).value = "0.75"
             modal.query_one("#input-model-threads", Input).value = "8"
 
-            modal.query_one("#select-vision-engine", Select).value = "florence-2"
+            vision_select = modal.query_one("#select-vision-engine", Select)
+            assert [
+                val for _label, val in vision_select._options if val is not Select.NULL
+            ] == ["easyocr"]
+            vision_select.value = "easyocr"
             modal.query_one("#input-ocr-languages", Input).value = "en,fr,de"
             modal.query_one("#switch-ocr-gpu-enabled", Switch).value = True
             modal.query_one("#input-visual-timeout", Input).value = "45"
@@ -101,7 +105,7 @@ def test_expanded_controls_present_and_roundtrip_persistence(tmp_path: Path) -> 
             assert settings.MAX_FEATURES == 6
             assert settings.COHERENCE_THRESHOLD == pytest.approx(0.75)
             assert settings.MODEL_THREADS == 8
-            assert settings.VISION_ENGINE == "florence-2"
+            assert settings.VISION_ENGINE == "easyocr"
             assert settings.OCR_LANGUAGES == "en,fr,de"
             assert settings.OCR_GPU_ENABLED is True
             assert settings.VISUAL_TIMEOUT == 45
@@ -136,8 +140,7 @@ def test_expanded_controls_present_and_roundtrip_persistence(tmp_path: Path) -> 
                 )
                 assert modal2.query_one("#input-model-threads", Input).value == "8"
                 assert (
-                    modal2.query_one("#select-vision-engine", Select).value
-                    == "florence-2"
+                    modal2.query_one("#select-vision-engine", Select).value == "easyocr"
                 )
                 assert (
                     modal2.query_one("#input-ocr-languages", Input).value == "en,fr,de"

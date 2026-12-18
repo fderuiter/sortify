@@ -1196,7 +1196,8 @@ def test_download_and_prepare_weights_pinned_hashes_success(tmp_path, monkeypatc
             assert hashes_registry_path.exists()
             content = hashes_registry_path.read_text(encoding="utf-8")
             assert "HASHES =" in content
-            assert "florence-2" in content
+            assert "florence-2" not in content
+            assert "easyocr" in content
             assert "model_download" in content
 
 

@@ -282,9 +282,6 @@
     "tests/test_verifier.py": {
       "unsupported-operator": 3
     },
-    "tests/test_vlm_router_fallback.py": {
-      "invalid-assignment": 2
-    },
     "tests/test_wizard_modal.py": {
       "invalid-argument-type": 1
     }

@@ -542,12 +542,9 @@
       "type": "string"
     },
     "VISION_ENGINE": {
+      "const": "easyocr",
       "default": "easyocr",
-      "description": "Visual text and caption extraction backend: 'easyocr' for standard OCR or 'florence-2' for vision-language document understanding.",
-      "enum": [
-        "easyocr",
-        "florence-2"
-      ],
+      "description": "Visual text extraction backend: 'easyocr' for standard OCR. Legacy 'florence-2' values are automatically normalized to 'easyocr' with a warning.",
       "title": "Vision Engine",
       "type": "string"
     },

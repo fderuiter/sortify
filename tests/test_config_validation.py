@@ -1202,7 +1202,7 @@ def test_literal_choice_fields_normalize_uppercase_and_preserve_errors(tmp_path)
     assert cfg.SECURITY_ADVISORY_FALLBACK_POLICY == "permissive"
     assert cfg.CONFLICT_POLICY == "overwrite"
     assert cfg.MOVE_ERROR_POLICY == "partial_commit"
-    assert cfg.VISION_ENGINE == "florence-2"
+    assert cfg.VISION_ENGINE == "easyocr"
     assert cfg.DUPLICATE_ACTION == "stage"
     assert cfg.DETECT_ORIGINAL_BY == "-lastmodified"
 
@@ -1246,11 +1246,41 @@ def test_literal_choice_fields_normalize_uppercase_and_preserve_errors(tmp_path)
         Settings.validate_duplicate_action("invalid")
     with pytest.raises(
         ValueError,
-        match="VISION_ENGINE must be either 'easyocr' or 'florence-2'.",
+        match="VISION_ENGINE must be 'easyocr'.",
     ):
         Settings.validate_vision_engine("invalid")
     with pytest.raises(ValueError, match="DETECT_ORIGINAL_BY must be one of"):
         Settings.validate_detect_original_by("invalid")
+
+
+def test_legacy_florence2_vision_engine_coerces_to_easyocr_with_warning(
+    tmp_path, caplog
+):
+    """Legacy VISION_ENGINE='florence-2' coerces to 'easyocr' with a warning in Settings and AppSettings."""
+    with caplog.at_level(logging.WARNING):
+        cfg = Settings.model_validate({"VISION_ENGINE": "  FLORENCE-2  "})
+    assert cfg.VISION_ENGINE == "easyocr"
+    assert "florence-2" in caplog.text.lower()
+    assert "easyocr" in caplog.text.lower()
+
+    caplog.clear()
+    cfg_path = tmp_path / "legacy_settings.json"
+    cfg_path.write_text(
+        json.dumps({"VISION_ENGINE": "florence-2"}),
+        encoding="utf-8",
+    )
+    with caplog.at_level(logging.WARNING):
+        app_settings = AppSettings(filepath=str(cfg_path))
+    try:
+        assert app_settings.VISION_ENGINE == "easyocr"
+        assert app_settings._has_validation_errors is False
+        assert app_settings._validation_errors == []
+        assert app_settings.revalidate() is True
+        assert "florence-2" in caplog.text.lower()
+        assert "easyocr" in caplog.text.lower()
+    finally:
+        if app_settings._save_timer:
+            app_settings._save_timer.cancel()
 
 
 def test_app_settings_revalidate_fails_closed_on_schema_validator_crash(tmp_path):

@@ -218,16 +218,11 @@ def check_ai_status(settings) -> tuple[bool, str | None]:
             )
 
     if registry.get_expected_hashes("florence-2"):
-        from app.core.offline_loader import (
-            ModelWeightsNotFoundError,
-            OfflineModelLoader,
-        )
+        from app.core.offline_loader import OfflineModelLoader
 
         try:
             florence_dir = OfflineModelLoader.resolve_model_path("florence-2")
             registry.verify_integrity("florence-2", florence_dir)
-        except ModelWeightsNotFoundError:
-            pass
         except Exception as e:  # noqa: BLE001 - any failure is reported as unhealthy
             if is_sandboxed:
                 raise ValueError(
