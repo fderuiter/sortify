@@ -1220,21 +1220,17 @@ def test_auto_merge_controller_workflow_uses_job_level_concurrency_and_permissio
     )
     assert workflow.get("permissions") == {}
     triggers = workflow.get("on") or workflow.get(True) or {}
-    pr_trigger_cfg = triggers.get("pull_request") or {}
-    assert "closed" in (pr_trigger_cfg.get("types") or [])
+    assert "pull_request" not in triggers, (
+        "pr-automation.yml must not trigger on pull_request events; classification lives in pr-classify.yml"
+    )
     workflow_run_cfg = triggers.get("workflow_run") or {}
     assert workflow_run_cfg.get("workflows") == ["CI Pipeline"]
     assert workflow_run_cfg.get("types") == ["completed"]
     assert triggers.get("schedule") == [{"cron": "0 */6 * * *"}]
 
-    classify_job = workflow["jobs"]["classify"]
-    assert classify_job["concurrency"] == {
-        "group": "pr-classify-${{ github.event.pull_request.number || github.ref }}",
-        "cancel-in-progress": True,
-    }
-    classify_if = str(classify_job.get("if") or "")
-    assert "github.event.action != 'closed'" in classify_if
-    assert classify_if.count("github.event.pull_request.state == 'open'") >= 2
+    assert "classify" not in workflow["jobs"], (
+        "jobs.classify must live in pr-classify.yml with workflow-level concurrency"
+    )
 
     check_job = workflow["jobs"]["check-queue"]
     assert check_job["concurrency"] == {
