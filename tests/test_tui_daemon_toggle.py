@@ -356,8 +356,10 @@ def test_daemon_idle_poll_executes_zero_stat_calls(temp_workspace):
         )
 
         async with app.run_test() as pilot:
-            await app.workers.wait_for_complete()
             await pilot.pause(0.05)
+            while list(app.workers):
+                await app.workers.wait_for_complete()
+                await pilot.pause()
 
             with (
                 patch("os.path.lexists") as mock_lexists,
