@@ -4,7 +4,7 @@ description: Troubleshooting guide for Sortify covering model download failures,
 
 # Troubleshooting Guide
 
-Welcome to the Smart AutoSorter AI Pro troubleshooting guide. This page covers model downloads, settings errors, interrupted sessions, the DropZone and CRO ingestion. The **Help** buttons in the terminal UI open the matching section.
+Welcome to the Sortify troubleshooting guide. This page covers model downloads, settings errors, interrupted sessions, the DropZone and CRO ingestion. The **Help** buttons in the terminal UI open the matching section.
 
 ![Setup Wizard Network Flow](assets/diagrams/setup_wizard_flow.svg)
 
@@ -16,9 +16,9 @@ The Onboarding Wizard (`[Ctrl+W]`) and Model Manager (`[Ctrl+G]` or Command Pale
 The message names a network, connection or timeout error. A firewall, antivirus, VPN or proxy is blocking `huggingface.co`, or the machine is offline.
 
 - Check your internet connection, and try again with the VPN off.
-- Behind a corporate proxy, enter the proxy URL directly in the Onboarding Wizard (`#input-wizard-proxy`), in the Model Manager (`[Ctrl+G]`), or on the CLI via `smart-autosorter model download --proxy http://proxy.example.com:8080`.
+- Behind a corporate proxy, enter the proxy URL directly in the Onboarding Wizard (`#input-wizard-proxy`), in the Model Manager (`[Ctrl+G]`), or on the CLI via `sortify model download --proxy http://proxy.example.com:8080`.
 - On metered or offline networks, enable **Defer model download** in the Onboarding Wizard (or pass `--defer-model-download` on the CLI) to skip background transfers and sort immediately in `[AI: Fallback]` mode.
-- If verified weights are present on disk but the badge still shows `[AI: Fallback]`, run `smart-autosorter model status` to check `ONNX Runtime:`; install `smart-autosorter[ml]` (`uv tool install 'smart-autosorter[ml]'`, `pipx install 'smart-autosorter[ml]' --pip-args="--extra-index-url https://download.pytorch.org/whl/cpu"`, `uv sync --extra ml` from source, or `pip install --extra-index-url https://download.pytorch.org/whl/cpu 'smart-autosorter[ml]'` since `pip` ignores `tool.uv.sources`) so `onnxruntime` can execute local semantic inference.
+- If verified weights are present on disk but the badge still shows `[AI: Fallback]`, run `sortify model status` to check `ONNX Runtime:`; install `smart-autosorter[ml]` (`uv tool install 'smart-autosorter[ml]'`, `pipx install 'smart-autosorter[ml]' --pip-args="--extra-index-url https://download.pytorch.org/whl/cpu"`, `uv sync --extra ml` from source, or `pip install --extra-index-url https://download.pytorch.org/whl/cpu 'smart-autosorter[ml]'` since `pip` ignores `tool.uv.sources`) so `onnxruntime` can execute local semantic inference.
 - If the network can't be opened, ask your administrator for the offline deployment bundle, which includes the pre-verified model files.
 
 ### "Insufficient disk space"
@@ -29,31 +29,31 @@ The message reads `Insufficient disk space. Required: N bytes, Free: M bytes.` o
 Completing onboarding with **AI Consent Granted** switched on automatically starts a background model download when verified weights are absent (unless deferred), while scanning your workspace right away. Once SHA-256 verification finishes (and `onnxruntime` is installed), the status bar switches from `[AI: Downloading …]` to `[AI: Active]` and automatically re-scans an unedited mock sorting plan with semantic embeddings.
 
 ### In the terminal UI
-1. Start the app with `smart-autosorter` (or `smart-autosorter --tui`).
+1. Start the app with `sortify` (or `sortify --tui`).
 2. On first launch (or by pressing `[Ctrl+W]`), switch **AI Consent Granted** on with `[Space]`, optionally configure a proxy URL or opt into starter rule template packs, and choose **Finish & Save** to save consent and start background provisioning automatically.
 3. To inspect progress, retry an interrupted download, verify hashes, or delete cached weights later, press `[Ctrl+G]` (or open the Command Palette with `[Ctrl+K]` and select **Open Model Manager**).
 
 ### From the command line
 - Save AI consent across restarts, verify or download model weights with terminal progress output, and run directly from top-level setup or `scan`, `sort`, `drop`, and `daemon`:
   ```bash
-  smart-autosorter --accept-ai-consent
-  smart-autosorter scan ~/Downloads --accept-ai-consent
-  smart-autosorter sort ~/Downloads --accept-ai-consent
+  sortify --accept-ai-consent
+  sortify scan ~/Downloads --accept-ai-consent
+  sortify sort ~/Downloads --accept-ai-consent
   ```
 - Save AI consent in headless scripts or on metered/offline links without downloading weights immediately:
   ```bash
-  smart-autosorter --accept-ai-consent --non-interactive
-  smart-autosorter scan ~/Downloads --accept-ai-consent --defer-model-download
+  sortify --accept-ai-consent --non-interactive
+  sortify scan ~/Downloads --accept-ai-consent --defer-model-download
   ```
 - Check model and ONNX Runtime status, retry downloads (including `--proxy`), verify SHA-256 hashes, or remove local model files directly:
   ```bash
-  smart-autosorter model status
-  smart-autosorter model download --proxy http://proxy.example.com:8080
-  smart-autosorter model verify
-  smart-autosorter model remove
+  sortify model status
+  sortify model download --proxy http://proxy.example.com:8080
+  sortify model verify
+  sortify model remove
   ```
 
-You can also decline AI consent permanently (`smart-autosorter --decline-ai-consent`). Files are still clustered locally by content using TF-IDF keyword vectors; see [Offline Mode](user_guide.md#offline-mode).
+You can also decline AI consent permanently (`sortify --decline-ai-consent`). Files are still clustered locally by content using TF-IDF keyword vectors; see [Offline Mode](user_guide.md#offline-mode).
 
 ## Settings configuration
 
@@ -74,7 +74,7 @@ If Sortify was closed while it was moving files, the next start shows **Interrup
 - **Rollback** undoes the moves that session already made, using its ledger, then rescans the folder. If the rollback fails, for example because of a permission error, the session files are kept so you can try again.
 - **Clean** deletes the session's working files and leaves your files where they are now. Clean also deletes the session's rollback journal, so the dialog can no longer undo the moves it had already made. Choose Rollback if you're not sure.
 
-From the command line, `smart-autosorter undo --list` shows recent sessions and `smart-autosorter undo --session-id ID` rolls one back. For automated headless batch recovery, transaction state transitions, or CLI reconciliation without interactive prompts, see the dedicated [Ledger Reconciliation Runbook](runbooks/ledger_reconciliation.md).
+From the command line, `sortify undo --list` shows recent sessions and `sortify undo --session-id ID` rolls one back. For automated headless batch recovery, transaction state transitions, or CLI reconciliation without interactive prompts, see the dedicated [Ledger Reconciliation Runbook](runbooks/ledger_reconciliation.md).
 
 ### Multi-session recovery
 
@@ -87,11 +87,11 @@ You can manage all sessions at once or take action on individual sessions:
 - **Rollback** (`#btn-rollback`): Rolls back only the selected session.
 - **Clean** (`#btn-clean`): Cleans working files for the selected session only, allowing selective recovery of remaining sessions.
 
-For authoritative headless batch procedures, CLI commands (`smart-autosorter ledger status`, `reconcile`, `purge`, `export`), and resolving stale daemon locks (`.autosorter.pid` / `.autosorter.sock`), refer to the [Operational Runbook for Ledger Reconciliation](runbooks/ledger_reconciliation.md).
+For authoritative headless batch procedures, CLI commands (`sortify ledger status`, `reconcile`, `purge`, `export`), and resolving stale daemon locks (`.autosorter.pid` / `.autosorter.sock`), refer to the [Operational Runbook for Ledger Reconciliation](runbooks/ledger_reconciliation.md).
 
 ## DropZone errors
 
-The DropZone (`[Ctrl+D]` or `smart-autosorter drop --tui`) sorts files and folders you paste or drop into its queue, either in place or into a chosen destination folder (**Destination folder** input or **Browse** button). **Sort Items** reports an error when nothing in the queue can be sorted or the destination is invalid:
+The DropZone (`[Ctrl+D]` or `sortify drop --tui`) sorts files and folders you paste or drop into its queue, either in place or into a chosen destination folder (**Destination folder** input or **Browse** button). **Sort Items** reports an error when nothing in the queue can be sorted or the destination is invalid:
 
 - **"No file or folder paths provided."** The queue is empty. Paste or drop one or more file or folder paths (including multi-file terminal drops or `file://` URIs) into the input and press Enter.
 - **"Protected path blocked: NAME"** A queued source item or the selected destination folder is inside one of your protected paths (Settings, General), so Sortify will not move files from or into it. Remove the path from the protected list or pick another destination folder if you want to proceed.

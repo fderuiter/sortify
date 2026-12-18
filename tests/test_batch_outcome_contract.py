@@ -54,11 +54,11 @@ def test_batch_outcome_constants_and_resolver() -> None:
 
     assert (
         build_ledger_retry_hint("sess-42")
-        == "Run 'smart-autosorter ledger retry --session-id sess-42' to retry failed moves."
+        == "Run 'sortify ledger retry --session-id sess-42' to retry failed moves."
     )
     assert (
         build_ledger_retry_hint(None)
-        == "Run 'smart-autosorter ledger retry --latest' to retry failed moves."
+        == "Run 'sortify ledger retry --latest' to retry failed moves."
     )
 
 
@@ -152,7 +152,7 @@ def test_drop_command_human_mode_success_no_json_leak(
     assert not stdout.lstrip().startswith("{")
     assert "Drop triage finished (success)" in stderr
     assert "1 moved" in stderr
-    assert "smart-autosorter undo --latest" in stderr
+    assert "sortify undo --latest" in stderr
 
 
 def test_drop_command_partial_and_total_failure_json_human_and_quiet(
@@ -201,7 +201,7 @@ def test_drop_command_partial_and_total_failure_json_human_and_quiet(
             {"source": str(src_fail), "reason": "PermissionError: locked"}
         ]
         assert (
-            "smart-autosorter ledger retry --session-id sess_drop_partial"
+            "sortify ledger retry --session-id sess_drop_partial"
             in payload["recovery_hint"]
         )
 
@@ -219,10 +219,9 @@ def test_drop_command_partial_and_total_failure_json_human_and_quiet(
         assert "1 moved, 1 failed" in err_h
         assert f"Failed: {src_fail}: PermissionError: locked" in err_h
         assert (
-            "Hint: Run 'smart-autosorter ledger retry --session-id sess_drop_partial'"
-            in err_h
+            "Hint: Run 'sortify ledger retry --session-id sess_drop_partial'" in err_h
         )
-        assert "smart-autosorter undo --latest" in err_h
+        assert "sortify undo --latest" in err_h
 
         # Quiet human mode partial_success -> exit 3, summaries/hints suppressed, failure line visible
         code_q, out_q, err_q = _invoke_cli(
@@ -267,7 +266,7 @@ def test_drop_command_partial_and_total_failure_json_human_and_quiet(
         fail_payload = json.loads(out_fj)
         assert fail_payload["status"] == "failed"
         assert fail_payload["failed_count"] == 1
-        assert "smart-autosorter ledger retry --latest" in fail_payload["recovery_hint"]
+        assert "sortify ledger retry --latest" in fail_payload["recovery_hint"]
 
         code_fh, out_fh, err_fh = _invoke_cli(
             ["drop", str(src_fail), "--decline-ai-consent"],
@@ -279,7 +278,7 @@ def test_drop_command_partial_and_total_failure_json_human_and_quiet(
         assert code_fh == 1
         assert out_fh == ""
         assert f"Failed: {src_fail}: OSError: disk full" in err_fh
-        assert "Hint: Run 'smart-autosorter ledger retry --latest'" in err_fh
+        assert "Hint: Run 'sortify ledger retry --latest'" in err_fh
         assert "undo --latest" not in err_fh
 
 
@@ -401,7 +400,7 @@ def test_demo_partial_and_total_failure_exit_codes_and_json_envelope(
             {"source": "demo_tech.txt", "reason": "PermissionError: file locked"}
         ]
         assert (
-            "smart-autosorter ledger retry --session-id sess_demo_partial"
+            "sortify ledger retry --session-id sess_demo_partial"
             in payload["recovery_hint"]
         )
 
@@ -415,10 +414,9 @@ def test_demo_partial_and_total_failure_exit_codes_and_json_envelope(
         assert code_h == 3
         assert "Failed: demo_tech.txt: PermissionError: file locked" in err_h
         assert (
-            "Hint: Run 'smart-autosorter ledger retry --session-id sess_demo_partial'"
-            in err_h
+            "Hint: Run 'sortify ledger retry --session-id sess_demo_partial'" in err_h
         )
-        assert "smart-autosorter undo --latest" in err_h
+        assert "sortify undo --latest" in err_h
 
         code_q, _out_q, err_q = _invoke_cli(
             ["--demo", "--quiet", "--decline-ai-consent"],
@@ -460,7 +458,7 @@ def test_demo_partial_and_total_failure_exit_codes_and_json_envelope(
         assert fail_payload["failed"] == [
             {"source": "demo_tech.txt", "reason": "OSError: I/O error"}
         ]
-        assert "smart-autosorter ledger retry --latest" in fail_payload["recovery_hint"]
+        assert "sortify ledger retry --latest" in fail_payload["recovery_hint"]
 
 
 def test_sort_quiet_mode_keeps_failure_lines_visible(

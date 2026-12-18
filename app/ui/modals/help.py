@@ -35,7 +35,7 @@ def _fallback_section(anchor: str) -> tuple[str, str, bool]:
     body = (
         f"## {title}\n\n"
         "Local troubleshooting documentation could not be loaded for this topic.\n\n"
-        "- Run `smart-autosorter --help` or `smart-autosorter undo --list` for CLI recovery options.\n"
+        "- Run `sortify --help` or `sortify undo --list` for CLI recovery options.\n"
         "- Select **Open in Browser** below if you want to view the online guide."
     )
     return title, body, False

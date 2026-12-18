@@ -83,9 +83,9 @@ def build_ledger_retry_hint(session_id: str | None = None) -> str:
         Actionable recovery hint string suitable for JSON payloads and stderr output.
     """
     retry_cmd = (
-        f"smart-autosorter ledger retry --session-id {session_id}"
+        f"sortify ledger retry --session-id {session_id}"
         if session_id
-        else "smart-autosorter ledger retry --latest"
+        else "sortify ledger retry --latest"
     )
     return f"Run '{retry_cmd}' to retry failed moves."
 

@@ -607,7 +607,7 @@ def execute_undo_command(
             )
             recovery_hint = (
                 f"Remount the target folder and re-run "
-                f"'smart-autosorter undo --session-id {target_session_id}', "
+                f"'sortify undo --session-id {target_session_id}', "
                 "or pass '--force' to skip missing targets and finalize rollback."
             )
         is_selective = selected_step_ids is not None

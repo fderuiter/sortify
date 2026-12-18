@@ -231,7 +231,7 @@ class TestCliJsonErrors:
             emit_cli_error(
                 "Permission denied",
                 error_code="PERMISSION_DENIED",
-                hint="Run 'smart-autosorter ledger retry --latest'.",
+                hint="Run 'sortify ledger retry --latest'.",
                 json_mode=False,
                 exit_code=1,
                 stream=stream,
@@ -239,7 +239,7 @@ class TestCliJsonErrors:
         assert exc_info.value.code == 1
         output = stream.getvalue()
         assert "Error [PERMISSION_DENIED]: Permission denied" in output
-        assert "Hint: Run 'smart-autosorter ledger retry --latest'." in output
+        assert "Hint: Run 'sortify ledger retry --latest'." in output
 
     def test_exception_boundary_non_json_formats_error_and_hint_without_traceback(
         self, caplog
@@ -315,14 +315,14 @@ class TestCliJsonErrors:
             ]
             assert payload["session_id"] == "sess_partial_123"
             assert (
-                "smart-autosorter ledger retry --session-id sess_partial_123"
+                "sortify ledger retry --session-id sess_partial_123"
                 in payload["recovery_hint"]
             )
 
             code_txt, _stdout_txt, stderr_txt = run_cli(["sort", str(target)])
             assert code_txt == 3
             assert (
-                "Hint: Run 'smart-autosorter ledger retry --session-id sess_partial_123'"
+                "Hint: Run 'sortify ledger retry --session-id sess_partial_123'"
                 in stderr_txt
             )
 
@@ -350,8 +350,8 @@ class TestCliJsonErrors:
             payload = json.loads(stdout)
             assert payload["status"] == "failed"
             assert payload["failed_count"] == 1
-            assert "smart-autosorter ledger retry --latest" in payload["recovery_hint"]
+            assert "sortify ledger retry --latest" in payload["recovery_hint"]
 
             code_txt, _stdout_txt, stderr_txt = run_cli(["sort", str(target)])
             assert code_txt == 1
-            assert "Hint: Run 'smart-autosorter ledger retry --latest'" in stderr_txt
+            assert "Hint: Run 'sortify ledger retry --latest'" in stderr_txt

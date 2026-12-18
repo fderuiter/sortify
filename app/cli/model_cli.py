@@ -152,7 +152,7 @@ def maybe_provision_model_for_cli_consent(
             print(
                 f"Warning: Could not download AI model weights ({exc}). "
                 "Proceeding with local keyword/TF-IDF fallback. "
-                "Retry anytime with 'smart-autosorter model download'.",
+                "Retry anytime with 'sortify model download'.",
                 file=sys.stderr,
             )
     except (OSError, ValueError, RuntimeError, TypeError) as exc:

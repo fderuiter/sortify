@@ -9,6 +9,8 @@ import pytest
 from scripts.lint_readme_editorial import (
     DEFAULT_MARKDOWN_TARGETS,
     RETIRED_BRAND_NAMES,
+    _collect_brand_only_targets,
+    lint_retired_brands,
     lint_text_file,
     main,
 )
@@ -101,3 +103,82 @@ def test_editorial_linter_cli_passes_on_repository(
     assert main() == 0
     captured = capsys.readouterr()
     assert "Editorial lint passed" in captured.out
+
+
+def test_lint_retired_brands_ignores_typography_and_buzzwords(tmp_path: Path) -> None:
+    """Brand-only linting on non-entry-point guides allows dashes/buzzwords but rejects retired brands."""
+    clean_guide = tmp_path / "guide.md"
+    clean_guide.write_text(
+        "# Guide — Sortify\n\nThis comprehensive guide leverages Sortify.\n",
+        encoding="utf-8",
+    )
+    assert lint_retired_brands(clean_guide) == []
+
+    drifted_guide = tmp_path / "drifted.md"
+    drifted_guide.write_text(
+        "# Guide — Smart AutoSorter AI Pro\n\nLocal file organizer.\n",
+        encoding="utf-8",
+    )
+    errors = lint_retired_brands(drifted_guide)
+    assert len(errors) == 1
+    assert "Smart AutoSorter AI Pro" in errors[0]
+
+
+def test_default_brand_only_targets_cover_docs_markdown_and_nested_svgs() -> None:
+    """Default brand-only target discovery covers docs/**/*.md and docs/assets/**/*.svg without duplicates."""
+    from scripts.lint_readme_editorial import REPO_ROOT
+
+    strict_targets = [
+        (REPO_ROOT / rel).resolve()
+        for rel in DEFAULT_MARKDOWN_TARGETS
+        if (REPO_ROOT / rel).is_file()
+    ]
+    strict_targets.extend(
+        p.resolve() for p in sorted((REPO_ROOT / "docs" / "assets").glob("*.svg"))
+    )
+    extra = _collect_brand_only_targets(strict_targets)
+    extra_rel = {p.relative_to(REPO_ROOT).as_posix() for p in extra}
+
+    assert "docs/user_guide.md" in extra_rel
+    assert "docs/tutorials/01_ml_analyzer_clustering.md" in extra_rel
+    assert "docs/assets/diagrams/contributor_onboarding.svg" in extra_rel
+    assert "docs/index.md" not in extra_rel
+
+
+def test_main_rejects_retired_brand_in_nested_doc_and_svg(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Running main() with default targets catches retired brand names in nested docs and diagram SVGs."""
+    import scripts.lint_readme_editorial as linter
+
+    (tmp_path / "README.md").write_text("# Sortify\n", encoding="utf-8")
+    nested_md = tmp_path / "docs" / "tutorials" / "demo.md"
+    nested_md.parent.mkdir(parents=True)
+    nested_md.write_text(
+        "# Tutorial — Smart AutoSorter AI Pro\n\nComprehensive example.\n",
+        encoding="utf-8",
+    )
+    nested_svg = tmp_path / "docs" / "assets" / "diagrams" / "arch.svg"
+    nested_svg.parent.mkdir(parents=True)
+    nested_svg.write_text(
+        "<svg><text>Sortify&#160;AI&#160;Pro</text></svg>\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(linter, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr("sys.argv", ["lint_readme_editorial.py"])
+
+    assert main() == 1
+    captured = capsys.readouterr()
+    assert (
+        "docs/tutorials/demo.md:1: retired product name 'Smart AutoSorter AI Pro'"
+        in captured.err
+    )
+    assert (
+        "docs/assets/diagrams/arch.svg:1: retired product name 'Sortify AI Pro'"
+        in captured.err
+    )
+    assert "banned AI vocabulary" not in captured.err
+    assert "forbidden U+2014" not in captured.err

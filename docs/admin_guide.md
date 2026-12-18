@@ -8,7 +8,7 @@ This document is automatically generated. Do not edit manually.
 
 ## Configuration Parameters
 
-The following parameters are extracted directly from the application's configuration schema (`app.config.Settings`). Set them with `smart-autosorter config --set NAME VALUE`, in `~/.autosorter/settings.json`, or as an environment variable with the `SORTIFY_` prefix (for example `SORTIFY_MAX_FOLDERS`). For recovering interrupted sorting sessions, reconciling headless transaction ledgers, or resolving stale lock files, see the [Ledger Reconciliation Runbook](runbooks/ledger_reconciliation.md).
+The following parameters are extracted directly from the application's configuration schema (`app.config.Settings`). Set them with `sortify config --set NAME VALUE`, in `~/.autosorter/settings.json`, or as an environment variable with the `SORTIFY_` prefix (for example `SORTIFY_MAX_FOLDERS`). For recovering interrupted sorting sessions, reconciling headless transaction ledgers, or resolving stale lock files, see the [Ledger Reconciliation Runbook](runbooks/ledger_reconciliation.md).
 
 ### `CONTEXTUAL_RENAMING`
 - **Type**: `bool`
@@ -590,17 +590,16 @@ Main command-line interface for Sortify.
 
 #### Top-Level Usage
 ```text
-usage: smart-autosorter [-h] [-q] [--no-color] [--demo] [--smoke-test]
-                        [--json] [--daemon] [--tui] [--interactive]
-                        [--accept-ai-consent | --decline-ai-consent]
-                        [--defer-model-download] [--prefetch-without-runtime]
-                        [--skip-wizard] [--non-interactive]
-                        [--settings-file SETTINGS_FILE | --profile PROFILE]
-                        [--create-profile]
-                        [--duplicates {off,review,skip,stage,trash}]
-                        [--detect-original-by {first_seen,-first_seen,name,-name,created,-created,lastmodified,-lastmodified}]
-                        {sort,scan,config,undo,drop,daemon,diagnostics,ledger,model,quarantine,rules}
-                        ...
+usage: sortify [-h] [-q] [--no-color] [--demo] [--smoke-test] [--json]
+               [--daemon] [--tui] [--interactive]
+               [--accept-ai-consent | --decline-ai-consent]
+               [--defer-model-download] [--prefetch-without-runtime]
+               [--skip-wizard] [--non-interactive]
+               [--settings-file SETTINGS_FILE | --profile PROFILE]
+               [--create-profile] [--duplicates {off,review,skip,stage,trash}]
+               [--detect-original-by {first_seen,-first_seen,name,-name,created,-created,lastmodified,-lastmodified}]
+               {sort,scan,config,undo,drop,daemon,diagnostics,ledger,model,quarantine,rules}
+               ...
 
 Sortify: sort a folder of documents into topic
 folders, offline. Every move can be undone.
@@ -666,14 +665,14 @@ options:
                         duplicate clusters
 
 examples:
-  smart-autosorter                         open the full-screen TUI
-  smart-autosorter sort ~/Downloads --dry-run
+  sortify                                  open the full-screen TUI
+  sortify sort ~/Downloads --dry-run
                                            preview the plan without moving files
-  smart-autosorter sort ~/Downloads        sort the folder
-  smart-autosorter undo --latest           move the last sort's files back
-  smart-autosorter undo --list             list past sorts you can undo
+  sortify sort ~/Downloads                 sort the folder
+  sortify undo --latest                    move the last sort's files back
+  sortify undo --list                      list past sorts you can undo
 
-Run 'smart-autosorter <command> --help' for a command's options.
+Run 'sortify <command> --help' for a command's options.
 ```
 
 #### Non-Interactive / Headless Execution Guard
@@ -693,7 +692,7 @@ Automation pipelines invoking CLI commands with `--json` can rely on determinist
 - **Exit Codes**:
   - `0`: Command succeeded (full batch success with `status: 'success'`, or dry-run planning succeeded).
   - `1`: Operational, validation, or runtime failure (missing directories, invalid configuration values, missing records, or batch runs across `sort`, `drop`, `quarantine`, `ledger retry`, `daemon run-all`, `daemon start --all`, `daemon stop|pause|resume --all`, and `--demo` where all items/jobs failed with `status: 'failed'`).
-  - `2`: CLI usage or argument validation failure (unrecognized flags, invalid option choices, missing nested `ledger` or `quarantine` subcommand, missing required `<job_id>` / `--job-ids`, or invoking `smart-autosorter` with no target path or subcommand on a non-interactive `stdin` stream). Passing `--json` anywhere on the command line formats exit-code `2` parser errors as JSON on `sys.stdout`.
+  - `2`: CLI usage or argument validation failure (unrecognized flags, invalid option choices, missing nested `ledger` or `quarantine` subcommand, missing required `<job_id>` / `--job-ids`, or invoking `sortify` with no target path or subcommand on a non-interactive `stdin` stream). Passing `--json` anywhere on the command line formats exit-code `2` parser errors as JSON on `sys.stdout`.
   - `3`: Partial success across batch commands (`sort`, `drop`, `quarantine process`, `quarantine release`, `quarantine dismiss`, `ledger retry`, `daemon run-all`, `daemon start --all`, `daemon stop|pause|resume --all`, and `--demo`) where at least one item/job succeeded and at least one failed (`status: 'partial_success'`). Note: `quarantine` batch partial failures deliberately exit `3` (previously `0`) to enforce one uniform batch outcome contract.
 - **Quarantine Batch Status Envelope (`quarantine process`, `release`, `dismiss`)**: Batch commands return `{"status": "<batch_status>", "count": N, "results": [...]}` (plus top-level convenience keys `"job_id"` and `"status_code"` when `count == 1`), where `status` is one of:
   - `'success'`: Every requested job ID completed its target transition (`exit code 0`).
@@ -704,29 +703,24 @@ Automation pipelines invoking CLI commands with `--json` can rely on determinist
 
 ##### `sort`
 ```text
-usage: smart-autosorter sort [-h]
-                             [--settings-file SETTINGS_FILE | --profile PROFILE]
-                             [--create-profile] [-q] [--no-color] [--json]
-                             [--accept-ai-consent | --decline-ai-consent]
-                             [--defer-model-download]
-                             [--prefetch-without-runtime] [--skip-wizard]
-                             [--non-interactive]
-                             [--max-depth MAX_DEPTH | --recursive | --no-recursive]
-                             [--preserve-hierarchy | --no-preserve-hierarchy]
-                             [--max-folders MAX_FOLDERS]
-                             [--strategy {default,generative,clinical_tmf,clinical_isf}]
-                             [--conflict-policy {skip,rename,overwrite}]
-                             [--duplicates {off,review,skip,stage,trash}]
-                             [--detect-original-by {first_seen,-first_seen,name,-name,created,-created,lastmodified,-lastmodified}]
-                             [--contextual-renaming]
-                             [--no-contextual-renaming]
-                             [--export-report EXPORT_REPORT]
-                             [--report-format {html,json}] [--tui]
-                             [--interactive]
-                             [--preset {demo,downloads,documents}]
-                             [--dest-dir DEST_DIR] [-y] [--dry-run]
-                             [--flush-trash]
-                             [directory]
+usage: sortify sort [-h] [--settings-file SETTINGS_FILE | --profile PROFILE]
+                    [--create-profile] [-q] [--no-color] [--json]
+                    [--accept-ai-consent | --decline-ai-consent]
+                    [--defer-model-download] [--prefetch-without-runtime]
+                    [--skip-wizard] [--non-interactive]
+                    [--max-depth MAX_DEPTH | --recursive | --no-recursive]
+                    [--preserve-hierarchy | --no-preserve-hierarchy]
+                    [--max-folders MAX_FOLDERS]
+                    [--strategy {default,generative,clinical_tmf,clinical_isf}]
+                    [--conflict-policy {skip,rename,overwrite}]
+                    [--duplicates {off,review,skip,stage,trash}]
+                    [--detect-original-by {first_seen,-first_seen,name,-name,created,-created,lastmodified,-lastmodified}]
+                    [--contextual-renaming] [--no-contextual-renaming]
+                    [--export-report EXPORT_REPORT]
+                    [--report-format {html,json}] [--tui] [--interactive]
+                    [--preset {demo,downloads,documents}]
+                    [--dest-dir DEST_DIR] [-y] [--dry-run] [--flush-trash]
+                    [directory]
 
 positional arguments:
   directory             Target directory to sort
@@ -803,27 +797,23 @@ options:
 
 ##### `scan`
 ```text
-usage: smart-autosorter scan [-h]
-                             [--settings-file SETTINGS_FILE | --profile PROFILE]
-                             [--create-profile] [-q] [--no-color] [--json]
-                             [--accept-ai-consent | --decline-ai-consent]
-                             [--defer-model-download]
-                             [--prefetch-without-runtime] [--skip-wizard]
-                             [--non-interactive]
-                             [--max-depth MAX_DEPTH | --recursive | --no-recursive]
-                             [--preserve-hierarchy | --no-preserve-hierarchy]
-                             [--max-folders MAX_FOLDERS]
-                             [--strategy {default,generative,clinical_tmf,clinical_isf}]
-                             [--conflict-policy {skip,rename,overwrite}]
-                             [--duplicates {off,review,skip,stage,trash}]
-                             [--detect-original-by {first_seen,-first_seen,name,-name,created,-created,lastmodified,-lastmodified}]
-                             [--contextual-renaming]
-                             [--no-contextual-renaming]
-                             [--export-report EXPORT_REPORT]
-                             [--report-format {html,json}] [--tui]
-                             [--interactive]
-                             [--preset {demo,downloads,documents}]
-                             [directory]
+usage: sortify scan [-h] [--settings-file SETTINGS_FILE | --profile PROFILE]
+                    [--create-profile] [-q] [--no-color] [--json]
+                    [--accept-ai-consent | --decline-ai-consent]
+                    [--defer-model-download] [--prefetch-without-runtime]
+                    [--skip-wizard] [--non-interactive]
+                    [--max-depth MAX_DEPTH | --recursive | --no-recursive]
+                    [--preserve-hierarchy | --no-preserve-hierarchy]
+                    [--max-folders MAX_FOLDERS]
+                    [--strategy {default,generative,clinical_tmf,clinical_isf}]
+                    [--conflict-policy {skip,rename,overwrite}]
+                    [--duplicates {off,review,skip,stage,trash}]
+                    [--detect-original-by {first_seen,-first_seen,name,-name,created,-created,lastmodified,-lastmodified}]
+                    [--contextual-renaming] [--no-contextual-renaming]
+                    [--export-report EXPORT_REPORT]
+                    [--report-format {html,json}] [--tui] [--interactive]
+                    [--preset {demo,downloads,documents}]
+                    [directory]
 
 positional arguments:
   directory             Target directory to scan
@@ -894,14 +884,12 @@ options:
 
 ##### `config`
 ```text
-usage: smart-autosorter config [-h]
-                               [--settings-file SETTINGS_FILE | --profile PROFILE]
-                               [--create-profile] [-q] [--no-color] [--json]
-                               [--accept-ai-consent | --decline-ai-consent]
-                               [--defer-model-download]
-                               [--prefetch-without-runtime] [--skip-wizard]
-                               [--non-interactive] [--show] [--set KEY VALUE]
-                               [--list-profiles]
+usage: sortify config [-h] [--settings-file SETTINGS_FILE | --profile PROFILE]
+                      [--create-profile] [-q] [--no-color] [--json]
+                      [--accept-ai-consent | --decline-ai-consent]
+                      [--defer-model-download] [--prefetch-without-runtime]
+                      [--skip-wizard] [--non-interactive] [--show]
+                      [--set KEY VALUE] [--list-profiles]
 
 options:
   -h, --help            show this help message and exit
@@ -936,17 +924,15 @@ options:
 
 ##### `undo`
 ```text
-usage: smart-autosorter undo [-h]
-                             [--settings-file SETTINGS_FILE | --profile PROFILE]
-                             [--create-profile] [-q] [--no-color] [--json]
-                             [--accept-ai-consent | --decline-ai-consent]
-                             [--defer-model-download]
-                             [--prefetch-without-runtime] [--skip-wizard]
-                             [--non-interactive] [--session-id SESSION_ID]
-                             [--list] [--latest] [--export PATH] [--force]
-                             [-y] [--list-moves] [--dry-run]
-                             [--step-id STEP_IDS] [--file FILES]
-                             [-f {csv,json}] [--ledger-db LEDGER_DB]
+usage: sortify undo [-h] [--settings-file SETTINGS_FILE | --profile PROFILE]
+                    [--create-profile] [-q] [--no-color] [--json]
+                    [--accept-ai-consent | --decline-ai-consent]
+                    [--defer-model-download] [--prefetch-without-runtime]
+                    [--skip-wizard] [--non-interactive]
+                    [--session-id SESSION_ID] [--list] [--latest]
+                    [--export PATH] [--force] [-y] [--list-moves] [--dry-run]
+                    [--step-id STEP_IDS] [--file FILES] [-f {csv,json}]
+                    [--ledger-db LEDGER_DB]
 
 options:
   -h, --help            show this help message and exit
@@ -997,27 +983,23 @@ options:
 
 ##### `drop`
 ```text
-usage: smart-autosorter drop [-h]
-                             [--settings-file SETTINGS_FILE | --profile PROFILE]
-                             [--create-profile] [-q] [--no-color] [--json]
-                             [--accept-ai-consent | --decline-ai-consent]
-                             [--defer-model-download]
-                             [--prefetch-without-runtime] [--skip-wizard]
-                             [--non-interactive]
-                             [--max-depth MAX_DEPTH | --recursive | --no-recursive]
-                             [--preserve-hierarchy | --no-preserve-hierarchy]
-                             [--max-folders MAX_FOLDERS]
-                             [--strategy {default,generative,clinical_tmf,clinical_isf}]
-                             [--conflict-policy {skip,rename,overwrite}]
-                             [--duplicates {off,review,skip,stage,trash}]
-                             [--detect-original-by {first_seen,-first_seen,name,-name,created,-created,lastmodified,-lastmodified}]
-                             [--contextual-renaming]
-                             [--no-contextual-renaming]
-                             [--export-report EXPORT_REPORT]
-                             [--report-format {html,json}] [--tui]
-                             [--interactive] [--dest-dir DEST_DIR] [--dry-run]
-                             [--flush-trash]
-                             [paths ...]
+usage: sortify drop [-h] [--settings-file SETTINGS_FILE | --profile PROFILE]
+                    [--create-profile] [-q] [--no-color] [--json]
+                    [--accept-ai-consent | --decline-ai-consent]
+                    [--defer-model-download] [--prefetch-without-runtime]
+                    [--skip-wizard] [--non-interactive]
+                    [--max-depth MAX_DEPTH | --recursive | --no-recursive]
+                    [--preserve-hierarchy | --no-preserve-hierarchy]
+                    [--max-folders MAX_FOLDERS]
+                    [--strategy {default,generative,clinical_tmf,clinical_isf}]
+                    [--conflict-policy {skip,rename,overwrite}]
+                    [--duplicates {off,review,skip,stage,trash}]
+                    [--detect-original-by {first_seen,-first_seen,name,-name,created,-created,lastmodified,-lastmodified}]
+                    [--contextual-renaming] [--no-contextual-renaming]
+                    [--export-report EXPORT_REPORT]
+                    [--report-format {html,json}] [--tui] [--interactive]
+                    [--dest-dir DEST_DIR] [--dry-run] [--flush-trash]
+                    [paths ...]
 
 positional arguments:
   paths                 Target file or directory paths to process
@@ -1090,14 +1072,12 @@ options:
 
 ##### `daemon`
 ```text
-usage: smart-autosorter daemon [-h]
-                               [--settings-file SETTINGS_FILE | --profile PROFILE]
-                               [--create-profile] [-q] [--no-color] [--json]
-                               [--accept-ai-consent | --decline-ai-consent]
-                               [--defer-model-download]
-                               [--prefetch-without-runtime] [--skip-wizard]
-                               [--non-interactive]
-                               ACTION ...
+usage: sortify daemon [-h] [--settings-file SETTINGS_FILE | --profile PROFILE]
+                      [--create-profile] [-q] [--no-color] [--json]
+                      [--accept-ai-consent | --decline-ai-consent]
+                      [--defer-model-download] [--prefetch-without-runtime]
+                      [--skip-wizard] [--non-interactive]
+                      ACTION ...
 
 positional arguments:
   ACTION                Daemon control and management actions
@@ -1149,28 +1129,25 @@ options:
 
 ###### `daemon start`
 ```text
-usage: smart-autosorter daemon start [-h]
-                                     [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                     [--create-profile] [-q] [--no-color]
-                                     [--json]
-                                     [--accept-ai-consent | --decline-ai-consent]
-                                     [--defer-model-download]
-                                     [--prefetch-without-runtime]
-                                     [--skip-wizard] [--non-interactive]
-                                     [--max-depth MAX_DEPTH | --recursive | --no-recursive]
-                                     [--preserve-hierarchy | --no-preserve-hierarchy]
-                                     [--max-folders MAX_FOLDERS]
-                                     [--strategy {default,generative,clinical_tmf,clinical_isf}]
-                                     [--conflict-policy {skip,rename,overwrite}]
-                                     [--duplicates {off,review,skip,stage,trash}]
-                                     [--detect-original-by {first_seen,-first_seen,name,-name,created,-created,lastmodified,-lastmodified}]
-                                     [--contextual-renaming]
-                                     [--no-contextual-renaming]
-                                     [--export-report EXPORT_REPORT]
-                                     [--report-format {html,json}]
-                                     [--target TARGET] [--all] [--foreground]
-                                     [--no-save]
-                                     [directory]
+usage: sortify daemon start [-h]
+                            [--settings-file SETTINGS_FILE | --profile PROFILE]
+                            [--create-profile] [-q] [--no-color] [--json]
+                            [--accept-ai-consent | --decline-ai-consent]
+                            [--defer-model-download]
+                            [--prefetch-without-runtime] [--skip-wizard]
+                            [--non-interactive]
+                            [--max-depth MAX_DEPTH | --recursive | --no-recursive]
+                            [--preserve-hierarchy | --no-preserve-hierarchy]
+                            [--max-folders MAX_FOLDERS]
+                            [--strategy {default,generative,clinical_tmf,clinical_isf}]
+                            [--conflict-policy {skip,rename,overwrite}]
+                            [--duplicates {off,review,skip,stage,trash}]
+                            [--detect-original-by {first_seen,-first_seen,name,-name,created,-created,lastmodified,-lastmodified}]
+                            [--contextual-renaming] [--no-contextual-renaming]
+                            [--export-report EXPORT_REPORT]
+                            [--report-format {html,json}] [--target TARGET]
+                            [--all] [--foreground] [--no-save]
+                            [directory]
 
 positional arguments:
   directory             Target directory to watch
@@ -1242,16 +1219,14 @@ options:
 
 ###### `daemon stop`
 ```text
-usage: smart-autosorter daemon stop [-h]
-                                    [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                    [--create-profile] [-q] [--no-color]
-                                    [--json]
-                                    [--accept-ai-consent | --decline-ai-consent]
-                                    [--defer-model-download]
-                                    [--prefetch-without-runtime]
-                                    [--skip-wizard] [--non-interactive]
-                                    [--target TARGET] [--all]
-                                    [directory]
+usage: sortify daemon stop [-h]
+                           [--settings-file SETTINGS_FILE | --profile PROFILE]
+                           [--create-profile] [-q] [--no-color] [--json]
+                           [--accept-ai-consent | --decline-ai-consent]
+                           [--defer-model-download]
+                           [--prefetch-without-runtime] [--skip-wizard]
+                           [--non-interactive] [--target TARGET] [--all]
+                           [directory]
 
 positional arguments:
   directory             Target watched directory to stop
@@ -1287,16 +1262,14 @@ options:
 
 ###### `daemon pause`
 ```text
-usage: smart-autosorter daemon pause [-h]
-                                     [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                     [--create-profile] [-q] [--no-color]
-                                     [--json]
-                                     [--accept-ai-consent | --decline-ai-consent]
-                                     [--defer-model-download]
-                                     [--prefetch-without-runtime]
-                                     [--skip-wizard] [--non-interactive]
-                                     [--target TARGET] [--all]
-                                     [directory]
+usage: sortify daemon pause [-h]
+                            [--settings-file SETTINGS_FILE | --profile PROFILE]
+                            [--create-profile] [-q] [--no-color] [--json]
+                            [--accept-ai-consent | --decline-ai-consent]
+                            [--defer-model-download]
+                            [--prefetch-without-runtime] [--skip-wizard]
+                            [--non-interactive] [--target TARGET] [--all]
+                            [directory]
 
 positional arguments:
   directory             Target watched directory to pause
@@ -1332,16 +1305,14 @@ options:
 
 ###### `daemon resume`
 ```text
-usage: smart-autosorter daemon resume [-h]
-                                      [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                      [--create-profile] [-q] [--no-color]
-                                      [--json]
-                                      [--accept-ai-consent | --decline-ai-consent]
-                                      [--defer-model-download]
-                                      [--prefetch-without-runtime]
-                                      [--skip-wizard] [--non-interactive]
-                                      [--target TARGET] [--all]
-                                      [directory]
+usage: sortify daemon resume [-h]
+                             [--settings-file SETTINGS_FILE | --profile PROFILE]
+                             [--create-profile] [-q] [--no-color] [--json]
+                             [--accept-ai-consent | --decline-ai-consent]
+                             [--defer-model-download]
+                             [--prefetch-without-runtime] [--skip-wizard]
+                             [--non-interactive] [--target TARGET] [--all]
+                             [directory]
 
 positional arguments:
   directory             Target watched directory to resume
@@ -1377,16 +1348,14 @@ options:
 
 ###### `daemon status`
 ```text
-usage: smart-autosorter daemon status [-h]
-                                      [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                      [--create-profile] [-q] [--no-color]
-                                      [--json]
-                                      [--accept-ai-consent | --decline-ai-consent]
-                                      [--defer-model-download]
-                                      [--prefetch-without-runtime]
-                                      [--skip-wizard] [--non-interactive]
-                                      [--target TARGET] [--watch]
-                                      [directory]
+usage: sortify daemon status [-h]
+                             [--settings-file SETTINGS_FILE | --profile PROFILE]
+                             [--create-profile] [-q] [--no-color] [--json]
+                             [--accept-ai-consent | --decline-ai-consent]
+                             [--defer-model-download]
+                             [--prefetch-without-runtime] [--skip-wizard]
+                             [--non-interactive] [--target TARGET] [--watch]
+                             [directory]
 
 positional arguments:
   directory             Target watched directory to inspect
@@ -1422,16 +1391,14 @@ options:
 
 ###### `daemon health`
 ```text
-usage: smart-autosorter daemon health [-h]
-                                      [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                      [--create-profile] [-q] [--no-color]
-                                      [--json]
-                                      [--accept-ai-consent | --decline-ai-consent]
-                                      [--defer-model-download]
-                                      [--prefetch-without-runtime]
-                                      [--skip-wizard] [--non-interactive]
-                                      [--target TARGET]
-                                      [directory]
+usage: sortify daemon health [-h]
+                             [--settings-file SETTINGS_FILE | --profile PROFILE]
+                             [--create-profile] [-q] [--no-color] [--json]
+                             [--accept-ai-consent | --decline-ai-consent]
+                             [--defer-model-download]
+                             [--prefetch-without-runtime] [--skip-wizard]
+                             [--non-interactive] [--target TARGET]
+                             [directory]
 
 positional arguments:
   directory             Target watched directory to check
@@ -1466,16 +1433,14 @@ options:
 
 ###### `daemon metrics`
 ```text
-usage: smart-autosorter daemon metrics [-h]
-                                       [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                       [--create-profile] [-q] [--no-color]
-                                       [--json]
-                                       [--accept-ai-consent | --decline-ai-consent]
-                                       [--defer-model-download]
-                                       [--prefetch-without-runtime]
-                                       [--skip-wizard] [--non-interactive]
-                                       [--target TARGET]
-                                       [directory]
+usage: sortify daemon metrics [-h]
+                              [--settings-file SETTINGS_FILE | --profile PROFILE]
+                              [--create-profile] [-q] [--no-color] [--json]
+                              [--accept-ai-consent | --decline-ai-consent]
+                              [--defer-model-download]
+                              [--prefetch-without-runtime] [--skip-wizard]
+                              [--non-interactive] [--target TARGET]
+                              [directory]
 
 positional arguments:
   directory             Target watched directory to query
@@ -1510,16 +1475,15 @@ options:
 
 ###### `daemon events`
 ```text
-usage: smart-autosorter daemon events [-h]
-                                      [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                      [--create-profile] [-q] [--no-color]
-                                      [--json]
-                                      [--accept-ai-consent | --decline-ai-consent]
-                                      [--defer-model-download]
-                                      [--prefetch-without-runtime]
-                                      [--skip-wizard] [--non-interactive]
-                                      [--target TARGET] [--limit LIMIT]
-                                      [directory]
+usage: sortify daemon events [-h]
+                             [--settings-file SETTINGS_FILE | --profile PROFILE]
+                             [--create-profile] [-q] [--no-color] [--json]
+                             [--accept-ai-consent | --decline-ai-consent]
+                             [--defer-model-download]
+                             [--prefetch-without-runtime] [--skip-wizard]
+                             [--non-interactive] [--target TARGET]
+                             [--limit LIMIT]
+                             [directory]
 
 positional arguments:
   directory             Target watched directory to query
@@ -1556,14 +1520,13 @@ options:
 
 ###### `daemon list`
 ```text
-usage: smart-autosorter daemon list [-h]
-                                    [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                    [--create-profile] [-q] [--no-color]
-                                    [--json]
-                                    [--accept-ai-consent | --decline-ai-consent]
-                                    [--defer-model-download]
-                                    [--prefetch-without-runtime]
-                                    [--skip-wizard] [--non-interactive]
+usage: sortify daemon list [-h]
+                           [--settings-file SETTINGS_FILE | --profile PROFILE]
+                           [--create-profile] [-q] [--no-color] [--json]
+                           [--accept-ai-consent | --decline-ai-consent]
+                           [--defer-model-download]
+                           [--prefetch-without-runtime] [--skip-wizard]
+                           [--non-interactive]
 
 options:
   -h, --help            show this help message and exit
@@ -1594,15 +1557,14 @@ options:
 
 ###### `daemon watch`
 ```text
-usage: smart-autosorter daemon watch [-h]
-                                     [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                     [--create-profile] [-q] [--no-color]
-                                     [--json]
-                                     [--accept-ai-consent | --decline-ai-consent]
-                                     [--defer-model-download]
-                                     [--prefetch-without-runtime]
-                                     [--skip-wizard] [--non-interactive]
-                                     SUBACTION ...
+usage: sortify daemon watch [-h]
+                            [--settings-file SETTINGS_FILE | --profile PROFILE]
+                            [--create-profile] [-q] [--no-color] [--json]
+                            [--accept-ai-consent | --decline-ai-consent]
+                            [--defer-model-download]
+                            [--prefetch-without-runtime] [--skip-wizard]
+                            [--non-interactive]
+                            SUBACTION ...
 
 positional arguments:
   SUBACTION             Watched directory list operations (list, add, remove)
@@ -1639,14 +1601,13 @@ options:
 
 ###### `daemon watch list`
 ```text
-usage: smart-autosorter daemon watch list [-h]
-                                          [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                          [--create-profile] [-q] [--no-color]
-                                          [--json]
-                                          [--accept-ai-consent | --decline-ai-consent]
-                                          [--defer-model-download]
-                                          [--prefetch-without-runtime]
-                                          [--skip-wizard] [--non-interactive]
+usage: sortify daemon watch list [-h]
+                                 [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                 [--create-profile] [-q] [--no-color] [--json]
+                                 [--accept-ai-consent | --decline-ai-consent]
+                                 [--defer-model-download]
+                                 [--prefetch-without-runtime] [--skip-wizard]
+                                 [--non-interactive]
 
 options:
   -h, --help            show this help message and exit
@@ -1677,16 +1638,14 @@ options:
 
 ###### `daemon watch add`
 ```text
-usage: smart-autosorter daemon watch add [-h]
-                                         [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                         [--create-profile] [-q] [--no-color]
-                                         [--json]
-                                         [--accept-ai-consent | --decline-ai-consent]
-                                         [--defer-model-download]
-                                         [--prefetch-without-runtime]
-                                         [--skip-wizard] [--non-interactive]
-                                         [--target TARGET]
-                                         [directory]
+usage: sortify daemon watch add [-h]
+                                [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                [--create-profile] [-q] [--no-color] [--json]
+                                [--accept-ai-consent | --decline-ai-consent]
+                                [--defer-model-download]
+                                [--prefetch-without-runtime] [--skip-wizard]
+                                [--non-interactive] [--target TARGET]
+                                [directory]
 
 positional arguments:
   directory             Target directory to add to WATCH_DIRECTORIES
@@ -1721,17 +1680,16 @@ options:
 
 ###### `daemon watch remove`
 ```text
-usage: smart-autosorter daemon watch remove [-h]
-                                            [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                            [--create-profile] [-q]
-                                            [--no-color] [--json]
-                                            [--accept-ai-consent | --decline-ai-consent]
-                                            [--defer-model-download]
-                                            [--prefetch-without-runtime]
-                                            [--skip-wizard]
-                                            [--non-interactive]
-                                            [--target TARGET]
-                                            [directory]
+usage: sortify daemon watch remove [-h]
+                                   [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                   [--create-profile] [-q] [--no-color]
+                                   [--json]
+                                   [--accept-ai-consent | --decline-ai-consent]
+                                   [--defer-model-download]
+                                   [--prefetch-without-runtime]
+                                   [--skip-wizard] [--non-interactive]
+                                   [--target TARGET]
+                                   [directory]
 
 positional arguments:
   directory             Target directory to remove from WATCH_DIRECTORIES
@@ -1766,26 +1724,25 @@ options:
 
 ###### `daemon run-all`
 ```text
-usage: smart-autosorter daemon run-all [-h]
-                                       [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                       [--create-profile] [-q] [--no-color]
-                                       [--json]
-                                       [--accept-ai-consent | --decline-ai-consent]
-                                       [--defer-model-download]
-                                       [--prefetch-without-runtime]
-                                       [--skip-wizard] [--non-interactive]
-                                       [--max-depth MAX_DEPTH | --recursive | --no-recursive]
-                                       [--preserve-hierarchy | --no-preserve-hierarchy]
-                                       [--max-folders MAX_FOLDERS]
-                                       [--strategy {default,generative,clinical_tmf,clinical_isf}]
-                                       [--conflict-policy {skip,rename,overwrite}]
-                                       [--duplicates {off,review,skip,stage,trash}]
-                                       [--detect-original-by {first_seen,-first_seen,name,-name,created,-created,lastmodified,-lastmodified}]
-                                       [--contextual-renaming]
-                                       [--no-contextual-renaming]
-                                       [--export-report EXPORT_REPORT]
-                                       [--report-format {html,json}]
-                                       [--dry-run] [--flush-trash]
+usage: sortify daemon run-all [-h]
+                              [--settings-file SETTINGS_FILE | --profile PROFILE]
+                              [--create-profile] [-q] [--no-color] [--json]
+                              [--accept-ai-consent | --decline-ai-consent]
+                              [--defer-model-download]
+                              [--prefetch-without-runtime] [--skip-wizard]
+                              [--non-interactive]
+                              [--max-depth MAX_DEPTH | --recursive | --no-recursive]
+                              [--preserve-hierarchy | --no-preserve-hierarchy]
+                              [--max-folders MAX_FOLDERS]
+                              [--strategy {default,generative,clinical_tmf,clinical_isf}]
+                              [--conflict-policy {skip,rename,overwrite}]
+                              [--duplicates {off,review,skip,stage,trash}]
+                              [--detect-original-by {first_seen,-first_seen,name,-name,created,-created,lastmodified,-lastmodified}]
+                              [--contextual-renaming]
+                              [--no-contextual-renaming]
+                              [--export-report EXPORT_REPORT]
+                              [--report-format {html,json}] [--dry-run]
+                              [--flush-trash]
 
 options:
   -h, --help            show this help message and exit
@@ -1852,15 +1809,14 @@ options:
 
 ###### `daemon autostart`
 ```text
-usage: smart-autosorter daemon autostart [-h]
-                                         [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                         [--create-profile] [-q] [--no-color]
-                                         [--json]
-                                         [--accept-ai-consent | --decline-ai-consent]
-                                         [--defer-model-download]
-                                         [--prefetch-without-runtime]
-                                         [--skip-wizard] [--non-interactive]
-                                         SUBACTION ...
+usage: sortify daemon autostart [-h]
+                                [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                [--create-profile] [-q] [--no-color] [--json]
+                                [--accept-ai-consent | --decline-ai-consent]
+                                [--defer-model-download]
+                                [--prefetch-without-runtime] [--skip-wizard]
+                                [--non-interactive]
+                                SUBACTION ...
 
 positional arguments:
   SUBACTION             OS login autostart operations (enable, disable,
@@ -1899,16 +1855,15 @@ options:
 
 ###### `daemon autostart enable`
 ```text
-usage: smart-autosorter daemon autostart enable [-h]
-                                                [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                                [--create-profile] [-q]
-                                                [--no-color] [--json]
-                                                [--accept-ai-consent | --decline-ai-consent]
-                                                [--defer-model-download]
-                                                [--prefetch-without-runtime]
-                                                [--skip-wizard]
-                                                [--non-interactive]
-                                                [--backend {auto,systemd,xdg}]
+usage: sortify daemon autostart enable [-h]
+                                       [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                       [--create-profile] [-q] [--no-color]
+                                       [--json]
+                                       [--accept-ai-consent | --decline-ai-consent]
+                                       [--defer-model-download]
+                                       [--prefetch-without-runtime]
+                                       [--skip-wizard] [--non-interactive]
+                                       [--backend {auto,systemd,xdg}]
 
 options:
   -h, --help            show this help message and exit
@@ -1941,15 +1896,14 @@ options:
 
 ###### `daemon autostart disable`
 ```text
-usage: smart-autosorter daemon autostart disable [-h]
-                                                 [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                                 [--create-profile] [-q]
-                                                 [--no-color] [--json]
-                                                 [--accept-ai-consent | --decline-ai-consent]
-                                                 [--defer-model-download]
-                                                 [--prefetch-without-runtime]
-                                                 [--skip-wizard]
-                                                 [--non-interactive]
+usage: sortify daemon autostart disable [-h]
+                                        [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                        [--create-profile] [-q] [--no-color]
+                                        [--json]
+                                        [--accept-ai-consent | --decline-ai-consent]
+                                        [--defer-model-download]
+                                        [--prefetch-without-runtime]
+                                        [--skip-wizard] [--non-interactive]
 
 options:
   -h, --help            show this help message and exit
@@ -1980,15 +1934,14 @@ options:
 
 ###### `daemon autostart status`
 ```text
-usage: smart-autosorter daemon autostart status [-h]
-                                                [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                                [--create-profile] [-q]
-                                                [--no-color] [--json]
-                                                [--accept-ai-consent | --decline-ai-consent]
-                                                [--defer-model-download]
-                                                [--prefetch-without-runtime]
-                                                [--skip-wizard]
-                                                [--non-interactive]
+usage: sortify daemon autostart status [-h]
+                                       [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                       [--create-profile] [-q] [--no-color]
+                                       [--json]
+                                       [--accept-ai-consent | --decline-ai-consent]
+                                       [--defer-model-download]
+                                       [--prefetch-without-runtime]
+                                       [--skip-wizard] [--non-interactive]
 
 options:
   -h, --help            show this help message and exit
@@ -2019,15 +1972,14 @@ options:
 
 ###### `daemon schedule`
 ```text
-usage: smart-autosorter daemon schedule [-h]
-                                        [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                        [--create-profile] [-q] [--no-color]
-                                        [--json]
-                                        [--accept-ai-consent | --decline-ai-consent]
-                                        [--defer-model-download]
-                                        [--prefetch-without-runtime]
-                                        [--skip-wizard] [--non-interactive]
-                                        SUBACTION ...
+usage: sortify daemon schedule [-h]
+                               [--settings-file SETTINGS_FILE | --profile PROFILE]
+                               [--create-profile] [-q] [--no-color] [--json]
+                               [--accept-ai-consent | --decline-ai-consent]
+                               [--defer-model-download]
+                               [--prefetch-without-runtime] [--skip-wizard]
+                               [--non-interactive]
+                               SUBACTION ...
 
 positional arguments:
   SUBACTION             Scheduled sweep operations (set, clear, status)
@@ -2064,17 +2016,16 @@ options:
 
 ###### `daemon schedule set`
 ```text
-usage: smart-autosorter daemon schedule set [-h]
-                                            [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                            [--create-profile] [-q]
-                                            [--no-color] [--json]
-                                            [--accept-ai-consent | --decline-ai-consent]
-                                            [--defer-model-download]
-                                            [--prefetch-without-runtime]
-                                            [--skip-wizard]
-                                            [--non-interactive] [--time TIME]
-                                            [--day DAY]
-                                            [interval]
+usage: sortify daemon schedule set [-h]
+                                   [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                   [--create-profile] [-q] [--no-color]
+                                   [--json]
+                                   [--accept-ai-consent | --decline-ai-consent]
+                                   [--defer-model-download]
+                                   [--prefetch-without-runtime]
+                                   [--skip-wizard] [--non-interactive]
+                                   [--time TIME] [--day DAY]
+                                   [interval]
 
 positional arguments:
   interval              Schedule cadence (every-30m, hourly, daily, weekly)
@@ -2112,15 +2063,14 @@ options:
 
 ###### `daemon schedule clear`
 ```text
-usage: smart-autosorter daemon schedule clear [-h]
-                                              [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                              [--create-profile] [-q]
-                                              [--no-color] [--json]
-                                              [--accept-ai-consent | --decline-ai-consent]
-                                              [--defer-model-download]
-                                              [--prefetch-without-runtime]
-                                              [--skip-wizard]
-                                              [--non-interactive]
+usage: sortify daemon schedule clear [-h]
+                                     [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                     [--create-profile] [-q] [--no-color]
+                                     [--json]
+                                     [--accept-ai-consent | --decline-ai-consent]
+                                     [--defer-model-download]
+                                     [--prefetch-without-runtime]
+                                     [--skip-wizard] [--non-interactive]
 
 options:
   -h, --help            show this help message and exit
@@ -2151,15 +2101,14 @@ options:
 
 ###### `daemon schedule status`
 ```text
-usage: smart-autosorter daemon schedule status [-h]
-                                               [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                               [--create-profile] [-q]
-                                               [--no-color] [--json]
-                                               [--accept-ai-consent | --decline-ai-consent]
-                                               [--defer-model-download]
-                                               [--prefetch-without-runtime]
-                                               [--skip-wizard]
-                                               [--non-interactive]
+usage: sortify daemon schedule status [-h]
+                                      [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                      [--create-profile] [-q] [--no-color]
+                                      [--json]
+                                      [--accept-ai-consent | --decline-ai-consent]
+                                      [--defer-model-download]
+                                      [--prefetch-without-runtime]
+                                      [--skip-wizard] [--non-interactive]
 
 options:
   -h, --help            show this help message and exit
@@ -2190,15 +2139,14 @@ options:
 
 ##### `diagnostics`
 ```text
-usage: smart-autosorter diagnostics [-h]
-                                    [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                    [--create-profile] [-q] [--no-color]
-                                    [--json]
-                                    [--accept-ai-consent | --decline-ai-consent]
-                                    [--defer-model-download]
-                                    [--prefetch-without-runtime]
-                                    [--skip-wizard] [--non-interactive]
-                                    {export,doctor} ...
+usage: sortify diagnostics [-h]
+                           [--settings-file SETTINGS_FILE | --profile PROFILE]
+                           [--create-profile] [-q] [--no-color] [--json]
+                           [--accept-ai-consent | --decline-ai-consent]
+                           [--defer-model-download]
+                           [--prefetch-without-runtime] [--skip-wizard]
+                           [--non-interactive]
+                           {export,doctor} ...
 
 positional arguments:
   {export,doctor}       Diagnostics actions
@@ -2235,15 +2183,14 @@ options:
 
 ###### `diagnostics export`
 ```text
-usage: smart-autosorter diagnostics export [-h]
-                                           [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                           [--create-profile] [-q]
-                                           [--no-color] [--json]
-                                           [--accept-ai-consent | --decline-ai-consent]
-                                           [--defer-model-download]
-                                           [--prefetch-without-runtime]
-                                           [--skip-wizard] [--non-interactive]
-                                           [--output OUTPUT]
+usage: sortify diagnostics export [-h]
+                                  [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                  [--create-profile] [-q] [--no-color]
+                                  [--json]
+                                  [--accept-ai-consent | --decline-ai-consent]
+                                  [--defer-model-download]
+                                  [--prefetch-without-runtime] [--skip-wizard]
+                                  [--non-interactive] [--output OUTPUT]
 
 options:
   -h, --help            show this help message and exit
@@ -2277,14 +2224,14 @@ options:
 
 ###### `diagnostics doctor`
 ```text
-usage: smart-autosorter diagnostics doctor [-h]
-                                           [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                           [--create-profile] [-q]
-                                           [--no-color] [--json]
-                                           [--accept-ai-consent | --decline-ai-consent]
-                                           [--defer-model-download]
-                                           [--prefetch-without-runtime]
-                                           [--skip-wizard] [--non-interactive]
+usage: sortify diagnostics doctor [-h]
+                                  [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                  [--create-profile] [-q] [--no-color]
+                                  [--json]
+                                  [--accept-ai-consent | --decline-ai-consent]
+                                  [--defer-model-download]
+                                  [--prefetch-without-runtime] [--skip-wizard]
+                                  [--non-interactive]
 
 options:
   -h, --help            show this help message and exit
@@ -2315,14 +2262,12 @@ options:
 
 ##### `ledger`
 ```text
-usage: smart-autosorter ledger [-h]
-                               [--settings-file SETTINGS_FILE | --profile PROFILE]
-                               [--create-profile] [-q] [--no-color] [--json]
-                               [--accept-ai-consent | --decline-ai-consent]
-                               [--defer-model-download]
-                               [--prefetch-without-runtime] [--skip-wizard]
-                               [--non-interactive]
-                               {status,reconcile,retry,purge,export} ...
+usage: sortify ledger [-h] [--settings-file SETTINGS_FILE | --profile PROFILE]
+                      [--create-profile] [-q] [--no-color] [--json]
+                      [--accept-ai-consent | --decline-ai-consent]
+                      [--defer-model-download] [--prefetch-without-runtime]
+                      [--skip-wizard] [--non-interactive]
+                      {status,reconcile,retry,purge,export} ...
 
 positional arguments:
   {status,reconcile,retry,purge,export}
@@ -2368,17 +2313,14 @@ For comprehensive operational procedures, headless transaction reconciliation wo
 
 ###### `ledger status`
 ```text
-usage: smart-autosorter ledger status [-h]
-                                      [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                      [--create-profile] [-q] [--no-color]
-                                      [--json]
-                                      [--accept-ai-consent | --decline-ai-consent]
-                                      [--defer-model-download]
-                                      [--prefetch-without-runtime]
-                                      [--skip-wizard] [--non-interactive]
-                                      [--ledger-db LEDGER_DB]
-                                      [--session-id SESSION_ID] [--failed]
-                                      [--aborted]
+usage: sortify ledger status [-h]
+                             [--settings-file SETTINGS_FILE | --profile PROFILE]
+                             [--create-profile] [-q] [--no-color] [--json]
+                             [--accept-ai-consent | --decline-ai-consent]
+                             [--defer-model-download]
+                             [--prefetch-without-runtime] [--skip-wizard]
+                             [--non-interactive] [--ledger-db LEDGER_DB]
+                             [--session-id SESSION_ID] [--failed] [--aborted]
 
 options:
   -h, --help            show this help message and exit
@@ -2415,15 +2357,13 @@ options:
 
 ###### `ledger reconcile`
 ```text
-usage: smart-autosorter ledger reconcile [-h]
-                                         [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                         [--create-profile] [-q] [--no-color]
-                                         [--json]
-                                         [--accept-ai-consent | --decline-ai-consent]
-                                         [--defer-model-download]
-                                         [--prefetch-without-runtime]
-                                         [--skip-wizard] [--non-interactive]
-                                         [--ledger-db LEDGER_DB]
+usage: sortify ledger reconcile [-h]
+                                [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                [--create-profile] [-q] [--no-color] [--json]
+                                [--accept-ai-consent | --decline-ai-consent]
+                                [--defer-model-download]
+                                [--prefetch-without-runtime] [--skip-wizard]
+                                [--non-interactive] [--ledger-db LEDGER_DB]
 
 options:
   -h, --help            show this help message and exit
@@ -2456,17 +2396,15 @@ options:
 
 ###### `ledger retry`
 ```text
-usage: smart-autosorter ledger retry [-h]
-                                     [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                     [--create-profile] [-q] [--no-color]
-                                     [--json]
-                                     [--accept-ai-consent | --decline-ai-consent]
-                                     [--defer-model-download]
-                                     [--prefetch-without-runtime]
-                                     [--skip-wizard] [--non-interactive]
-                                     [--ledger-db LEDGER_DB]
-                                     [--session-id SESSION_ID] [--latest]
-                                     [--entry-id ENTRY_ID] [--dry-run]
+usage: sortify ledger retry [-h]
+                            [--settings-file SETTINGS_FILE | --profile PROFILE]
+                            [--create-profile] [-q] [--no-color] [--json]
+                            [--accept-ai-consent | --decline-ai-consent]
+                            [--defer-model-download]
+                            [--prefetch-without-runtime] [--skip-wizard]
+                            [--non-interactive] [--ledger-db LEDGER_DB]
+                            [--session-id SESSION_ID] [--latest]
+                            [--entry-id ENTRY_ID] [--dry-run]
 
 options:
   -h, --help            show this help message and exit
@@ -2507,18 +2445,15 @@ options:
 
 ###### `ledger purge`
 ```text
-usage: smart-autosorter ledger purge [-h]
-                                     [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                     [--create-profile] [-q] [--no-color]
-                                     [--json]
-                                     [--accept-ai-consent | --decline-ai-consent]
-                                     [--defer-model-download]
-                                     [--prefetch-without-runtime]
-                                     [--skip-wizard] [--non-interactive]
-                                     [--ledger-db LEDGER_DB]
-                                     [--session-id SESSION_ID] [--completed]
-                                     [--failed] [--aborted] [-y] [--dry-run]
-                                     [--force]
+usage: sortify ledger purge [-h]
+                            [--settings-file SETTINGS_FILE | --profile PROFILE]
+                            [--create-profile] [-q] [--no-color] [--json]
+                            [--accept-ai-consent | --decline-ai-consent]
+                            [--defer-model-download]
+                            [--prefetch-without-runtime] [--skip-wizard]
+                            [--non-interactive] [--ledger-db LEDGER_DB]
+                            [--session-id SESSION_ID] [--completed] [--failed]
+                            [--aborted] [-y] [--dry-run] [--force]
 
 options:
   -h, --help            show this help message and exit
@@ -2562,17 +2497,15 @@ options:
 
 ###### `ledger export`
 ```text
-usage: smart-autosorter ledger export [-h]
-                                      [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                      [--create-profile] [-q] [--no-color]
-                                      [--json]
-                                      [--accept-ai-consent | --decline-ai-consent]
-                                      [--defer-model-download]
-                                      [--prefetch-without-runtime]
-                                      [--skip-wizard] [--non-interactive]
-                                      [--ledger-db LEDGER_DB]
-                                      [--session-id SESSION_ID] [-o OUTPUT]
-                                      [-f {csv,json}] [--csv]
+usage: sortify ledger export [-h]
+                             [--settings-file SETTINGS_FILE | --profile PROFILE]
+                             [--create-profile] [-q] [--no-color] [--json]
+                             [--accept-ai-consent | --decline-ai-consent]
+                             [--defer-model-download]
+                             [--prefetch-without-runtime] [--skip-wizard]
+                             [--non-interactive] [--ledger-db LEDGER_DB]
+                             [--session-id SESSION_ID] [-o OUTPUT]
+                             [-f {csv,json}] [--csv]
 
 options:
   -h, --help            show this help message and exit
@@ -2612,14 +2545,12 @@ options:
 
 ##### `model`
 ```text
-usage: smart-autosorter model [-h]
-                              [--settings-file SETTINGS_FILE | --profile PROFILE]
-                              [--create-profile] [-q] [--no-color] [--json]
-                              [--accept-ai-consent | --decline-ai-consent]
-                              [--defer-model-download]
-                              [--prefetch-without-runtime] [--skip-wizard]
-                              [--non-interactive]
-                              {status,download,verify,remove,delete} ...
+usage: sortify model [-h] [--settings-file SETTINGS_FILE | --profile PROFILE]
+                     [--create-profile] [-q] [--no-color] [--json]
+                     [--accept-ai-consent | --decline-ai-consent]
+                     [--defer-model-download] [--prefetch-without-runtime]
+                     [--skip-wizard] [--non-interactive]
+                     {status,download,verify,remove,delete} ...
 
 positional arguments:
   {status,download,verify,remove,delete}
@@ -2662,15 +2593,13 @@ options:
 
 ###### `model status`
 ```text
-usage: smart-autosorter model status [-h]
-                                     [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                     [--create-profile] [-q] [--no-color]
-                                     [--json]
-                                     [--accept-ai-consent | --decline-ai-consent]
-                                     [--defer-model-download]
-                                     [--prefetch-without-runtime]
-                                     [--skip-wizard] [--non-interactive]
-                                     [--model-dir MODEL_DIR]
+usage: sortify model status [-h]
+                            [--settings-file SETTINGS_FILE | --profile PROFILE]
+                            [--create-profile] [-q] [--no-color] [--json]
+                            [--accept-ai-consent | --decline-ai-consent]
+                            [--defer-model-download]
+                            [--prefetch-without-runtime] [--skip-wizard]
+                            [--non-interactive] [--model-dir MODEL_DIR]
 
 options:
   -h, --help            show this help message and exit
@@ -2703,16 +2632,14 @@ options:
 
 ###### `model download`
 ```text
-usage: smart-autosorter model download [-h]
-                                       [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                       [--create-profile] [-q] [--no-color]
-                                       [--json]
-                                       [--accept-ai-consent | --decline-ai-consent]
-                                       [--defer-model-download]
-                                       [--prefetch-without-runtime]
-                                       [--skip-wizard] [--non-interactive]
-                                       [--model-dir MODEL_DIR] [--url URL]
-                                       [--proxy PROXY] [--force]
+usage: sortify model download [-h]
+                              [--settings-file SETTINGS_FILE | --profile PROFILE]
+                              [--create-profile] [-q] [--no-color] [--json]
+                              [--accept-ai-consent | --decline-ai-consent]
+                              [--defer-model-download]
+                              [--prefetch-without-runtime] [--skip-wizard]
+                              [--non-interactive] [--model-dir MODEL_DIR]
+                              [--url URL] [--proxy PROXY] [--force]
 
 options:
   -h, --help            show this help message and exit
@@ -2749,15 +2676,13 @@ options:
 
 ###### `model verify`
 ```text
-usage: smart-autosorter model verify [-h]
-                                     [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                     [--create-profile] [-q] [--no-color]
-                                     [--json]
-                                     [--accept-ai-consent | --decline-ai-consent]
-                                     [--defer-model-download]
-                                     [--prefetch-without-runtime]
-                                     [--skip-wizard] [--non-interactive]
-                                     [--model-dir MODEL_DIR]
+usage: sortify model verify [-h]
+                            [--settings-file SETTINGS_FILE | --profile PROFILE]
+                            [--create-profile] [-q] [--no-color] [--json]
+                            [--accept-ai-consent | --decline-ai-consent]
+                            [--defer-model-download]
+                            [--prefetch-without-runtime] [--skip-wizard]
+                            [--non-interactive] [--model-dir MODEL_DIR]
 
 options:
   -h, --help            show this help message and exit
@@ -2790,15 +2715,14 @@ options:
 
 ###### `model remove`
 ```text
-usage: smart-autosorter model remove [-h]
-                                     [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                     [--create-profile] [-q] [--no-color]
-                                     [--json]
-                                     [--accept-ai-consent | --decline-ai-consent]
-                                     [--defer-model-download]
-                                     [--prefetch-without-runtime]
-                                     [--skip-wizard] [--non-interactive]
-                                     [--model-dir MODEL_DIR] [-y] [--dry-run]
+usage: sortify model remove [-h]
+                            [--settings-file SETTINGS_FILE | --profile PROFILE]
+                            [--create-profile] [-q] [--no-color] [--json]
+                            [--accept-ai-consent | --decline-ai-consent]
+                            [--defer-model-download]
+                            [--prefetch-without-runtime] [--skip-wizard]
+                            [--non-interactive] [--model-dir MODEL_DIR] [-y]
+                            [--dry-run]
 
 options:
   -h, --help            show this help message and exit
@@ -2834,15 +2758,14 @@ options:
 
 ###### `model delete`
 ```text
-usage: smart-autosorter model remove [-h]
-                                     [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                     [--create-profile] [-q] [--no-color]
-                                     [--json]
-                                     [--accept-ai-consent | --decline-ai-consent]
-                                     [--defer-model-download]
-                                     [--prefetch-without-runtime]
-                                     [--skip-wizard] [--non-interactive]
-                                     [--model-dir MODEL_DIR] [-y] [--dry-run]
+usage: sortify model remove [-h]
+                            [--settings-file SETTINGS_FILE | --profile PROFILE]
+                            [--create-profile] [-q] [--no-color] [--json]
+                            [--accept-ai-consent | --decline-ai-consent]
+                            [--defer-model-download]
+                            [--prefetch-without-runtime] [--skip-wizard]
+                            [--non-interactive] [--model-dir MODEL_DIR] [-y]
+                            [--dry-run]
 
 options:
   -h, --help            show this help message and exit
@@ -2878,15 +2801,14 @@ options:
 
 ##### `quarantine`
 ```text
-usage: smart-autosorter quarantine [-h]
-                                   [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                   [--create-profile] [-q] [--no-color]
-                                   [--json]
-                                   [--accept-ai-consent | --decline-ai-consent]
-                                   [--defer-model-download]
-                                   [--prefetch-without-runtime]
-                                   [--skip-wizard] [--non-interactive]
-                                   {list,inspect,process,release,dismiss} ...
+usage: sortify quarantine [-h]
+                          [--settings-file SETTINGS_FILE | --profile PROFILE]
+                          [--create-profile] [-q] [--no-color] [--json]
+                          [--accept-ai-consent | --decline-ai-consent]
+                          [--defer-model-download]
+                          [--prefetch-without-runtime] [--skip-wizard]
+                          [--non-interactive]
+                          {list,inspect,process,release,dismiss} ...
 
 positional arguments:
   {list,inspect,process,release,dismiss}
@@ -2929,16 +2851,14 @@ options:
 
 ###### `quarantine list`
 ```text
-usage: smart-autosorter quarantine list [-h]
-                                        [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                        [--create-profile] [-q] [--no-color]
-                                        [--json]
-                                        [--accept-ai-consent | --decline-ai-consent]
-                                        [--defer-model-download]
-                                        [--prefetch-without-runtime]
-                                        [--skip-wizard] [--non-interactive]
-                                        [--db-path DB_PATH] [--status STATUS]
-                                        [--base-dir BASE_DIR]
+usage: sortify quarantine list [-h]
+                               [--settings-file SETTINGS_FILE | --profile PROFILE]
+                               [--create-profile] [-q] [--no-color] [--json]
+                               [--accept-ai-consent | --decline-ai-consent]
+                               [--defer-model-download]
+                               [--prefetch-without-runtime] [--skip-wizard]
+                               [--non-interactive] [--db-path DB_PATH]
+                               [--status STATUS] [--base-dir BASE_DIR]
 
 options:
   -h, --help            show this help message and exit
@@ -2975,17 +2895,16 @@ options:
 
 ###### `quarantine inspect`
 ```text
-usage: smart-autosorter quarantine inspect [-h]
-                                           [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                           [--create-profile] [-q]
-                                           [--no-color] [--json]
-                                           [--accept-ai-consent | --decline-ai-consent]
-                                           [--defer-model-download]
-                                           [--prefetch-without-runtime]
-                                           [--skip-wizard] [--non-interactive]
-                                           [--db-path DB_PATH]
-                                           [--job-id JOB_ID]
-                                           [JOB_ID]
+usage: sortify quarantine inspect [-h]
+                                  [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                  [--create-profile] [-q] [--no-color]
+                                  [--json]
+                                  [--accept-ai-consent | --decline-ai-consent]
+                                  [--defer-model-download]
+                                  [--prefetch-without-runtime] [--skip-wizard]
+                                  [--non-interactive] [--db-path DB_PATH]
+                                  [--job-id JOB_ID]
+                                  [JOB_ID]
 
 positional arguments:
   JOB_ID                Quarantine job ID
@@ -3021,19 +2940,17 @@ options:
 
 ###### `quarantine process`
 ```text
-usage: smart-autosorter quarantine process [-h]
-                                           [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                           [--create-profile] [-q]
-                                           [--no-color] [--json]
-                                           [--accept-ai-consent | --decline-ai-consent]
-                                           [--defer-model-download]
-                                           [--prefetch-without-runtime]
-                                           [--skip-wizard] [--non-interactive]
-                                           [--db-path DB_PATH]
-                                           [--job-id JOB_ID]
-                                           [--job-ids JOB_IDS]
-                                           [--timeout TIMEOUT]
-                                           [JOB_ID ...]
+usage: sortify quarantine process [-h]
+                                  [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                  [--create-profile] [-q] [--no-color]
+                                  [--json]
+                                  [--accept-ai-consent | --decline-ai-consent]
+                                  [--defer-model-download]
+                                  [--prefetch-without-runtime] [--skip-wizard]
+                                  [--non-interactive] [--db-path DB_PATH]
+                                  [--job-id JOB_ID] [--job-ids JOB_IDS]
+                                  [--timeout TIMEOUT]
+                                  [JOB_ID ...]
 
 positional arguments:
   JOB_ID                Quarantine job ID(s)
@@ -3071,21 +2988,19 @@ options:
 
 ###### `quarantine release`
 ```text
-usage: smart-autosorter quarantine release [-h]
-                                           [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                           [--create-profile] [-q]
-                                           [--no-color] [--json]
-                                           [--accept-ai-consent | --decline-ai-consent]
-                                           [--defer-model-download]
-                                           [--prefetch-without-runtime]
-                                           [--skip-wizard] [--non-interactive]
-                                           [--db-path DB_PATH]
-                                           [--job-id JOB_ID]
-                                           [--job-ids JOB_IDS]
-                                           [--dest-dir DEST_DIR]
-                                           [--conflict-policy {rename,skip,overwrite}]
-                                           [--allow-external-dest]
-                                           [JOB_ID ...]
+usage: sortify quarantine release [-h]
+                                  [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                  [--create-profile] [-q] [--no-color]
+                                  [--json]
+                                  [--accept-ai-consent | --decline-ai-consent]
+                                  [--defer-model-download]
+                                  [--prefetch-without-runtime] [--skip-wizard]
+                                  [--non-interactive] [--db-path DB_PATH]
+                                  [--job-id JOB_ID] [--job-ids JOB_IDS]
+                                  [--dest-dir DEST_DIR]
+                                  [--conflict-policy {rename,skip,overwrite}]
+                                  [--allow-external-dest]
+                                  [JOB_ID ...]
 
 positional arguments:
   JOB_ID                Quarantine job ID(s)
@@ -3130,20 +3045,18 @@ options:
 
 ###### `quarantine dismiss`
 ```text
-usage: smart-autosorter quarantine dismiss [-h]
-                                           [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                           [--create-profile] [-q]
-                                           [--no-color] [--json]
-                                           [--accept-ai-consent | --decline-ai-consent]
-                                           [--defer-model-download]
-                                           [--prefetch-without-runtime]
-                                           [--skip-wizard] [--non-interactive]
-                                           [--db-path DB_PATH]
-                                           [--job-id JOB_ID]
-                                           [--job-ids JOB_IDS]
-                                           [--restore-source] [--trash] [-y]
-                                           [--dry-run]
-                                           [JOB_ID ...]
+usage: sortify quarantine dismiss [-h]
+                                  [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                  [--create-profile] [-q] [--no-color]
+                                  [--json]
+                                  [--accept-ai-consent | --decline-ai-consent]
+                                  [--defer-model-download]
+                                  [--prefetch-without-runtime] [--skip-wizard]
+                                  [--non-interactive] [--db-path DB_PATH]
+                                  [--job-id JOB_ID] [--job-ids JOB_IDS]
+                                  [--restore-source] [--trash] [-y]
+                                  [--dry-run]
+                                  [JOB_ID ...]
 
 positional arguments:
   JOB_ID                Quarantine job ID(s)
@@ -3187,15 +3100,13 @@ options:
 
 ##### `rules`
 ```text
-usage: smart-autosorter rules [-h]
-                              [--settings-file SETTINGS_FILE | --profile PROFILE]
-                              [--create-profile] [-q] [--no-color] [--json]
-                              [--accept-ai-consent | --decline-ai-consent]
-                              [--defer-model-download]
-                              [--prefetch-without-runtime] [--skip-wizard]
-                              [--non-interactive] [--folder FOLDER]
-                              {import,export,templates,test,list,add,remove,enable,disable}
-                              ...
+usage: sortify rules [-h] [--settings-file SETTINGS_FILE | --profile PROFILE]
+                     [--create-profile] [-q] [--no-color] [--json]
+                     [--accept-ai-consent | --decline-ai-consent]
+                     [--defer-model-download] [--prefetch-without-runtime]
+                     [--skip-wizard] [--non-interactive] [--folder FOLDER]
+                     {import,export,templates,test,list,add,remove,enable,disable}
+                     ...
 
 positional arguments:
   {import,export,templates,test,list,add,remove,enable,disable}
@@ -3249,20 +3160,17 @@ options:
 
 ###### `rules import`
 ```text
-usage: smart-autosorter rules import [-h]
-                                     [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                     [--create-profile] [-q] [--no-color]
-                                     [--json]
-                                     [--accept-ai-consent | --decline-ai-consent]
-                                     [--defer-model-download]
-                                     [--prefetch-without-runtime]
-                                     [--skip-wizard] [--non-interactive]
-                                     [--folder FOLDER] [-f FILE_OPT]
-                                     [--dry-run]
-                                     [--conflict-strategy {keep_existing,overwrite,skip_conflicting}]
-                                     [--resolve IDENT=STRATEGY]
-                                     [--disabled | --enable]
-                                     [FILE]
+usage: sortify rules import [-h]
+                            [--settings-file SETTINGS_FILE | --profile PROFILE]
+                            [--create-profile] [-q] [--no-color] [--json]
+                            [--accept-ai-consent | --decline-ai-consent]
+                            [--defer-model-download]
+                            [--prefetch-without-runtime] [--skip-wizard]
+                            [--non-interactive] [--folder FOLDER]
+                            [-f FILE_OPT] [--dry-run]
+                            [--conflict-strategy {keep_existing,overwrite,skip_conflicting}]
+                            [--resolve IDENT=STRATEGY] [--disabled | --enable]
+                            [FILE]
 
 positional arguments:
   FILE                  Path to rule file (.hazelrules, .plist, .ini, .xml,
@@ -3312,18 +3220,17 @@ options:
 
 ###### `rules export`
 ```text
-usage: smart-autosorter rules export [-h]
-                                     [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                     [--create-profile] [-q] [--no-color]
-                                     [--json]
-                                     [--accept-ai-consent | --decline-ai-consent]
-                                     [--defer-model-download]
-                                     [--prefetch-without-runtime]
-                                     [--skip-wizard] [--non-interactive]
-                                     [--folder FOLDER] [-o OUTPUT_OPT]
-                                     [-f {sortify_json,hazel,dropit_ini,json,hazelrules,ini}]
-                                     [--dry-run]
-                                     [OUTPUT]
+usage: sortify rules export [-h]
+                            [--settings-file SETTINGS_FILE | --profile PROFILE]
+                            [--create-profile] [-q] [--no-color] [--json]
+                            [--accept-ai-consent | --decline-ai-consent]
+                            [--defer-model-download]
+                            [--prefetch-without-runtime] [--skip-wizard]
+                            [--non-interactive] [--folder FOLDER]
+                            [-o OUTPUT_OPT]
+                            [-f {sortify_json,hazel,dropit_ini,json,hazelrules,ini}]
+                            [--dry-run]
+                            [OUTPUT]
 
 positional arguments:
   OUTPUT                Destination file path for exported rules
@@ -3365,16 +3272,14 @@ options:
 
 ###### `rules templates`
 ```text
-usage: smart-autosorter rules templates [-h]
-                                        [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                        [--create-profile] [-q] [--no-color]
-                                        [--json]
-                                        [--accept-ai-consent | --decline-ai-consent]
-                                        [--defer-model-download]
-                                        [--prefetch-without-runtime]
-                                        [--skip-wizard] [--non-interactive]
-                                        [--folder FOLDER]
-                                        {list,apply} ...
+usage: sortify rules templates [-h]
+                               [--settings-file SETTINGS_FILE | --profile PROFILE]
+                               [--create-profile] [-q] [--no-color] [--json]
+                               [--accept-ai-consent | --decline-ai-consent]
+                               [--defer-model-download]
+                               [--prefetch-without-runtime] [--skip-wizard]
+                               [--non-interactive] [--folder FOLDER]
+                               {list,apply} ...
 
 positional arguments:
   {list,apply}          Starter rule template operations
@@ -3412,16 +3317,15 @@ options:
 
 ###### `rules templates list`
 ```text
-usage: smart-autosorter rules templates list [-h]
-                                             [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                             [--create-profile] [-q]
-                                             [--no-color] [--json]
-                                             [--accept-ai-consent | --decline-ai-consent]
-                                             [--defer-model-download]
-                                             [--prefetch-without-runtime]
-                                             [--skip-wizard]
-                                             [--non-interactive]
-                                             [--folder FOLDER]
+usage: sortify rules templates list [-h]
+                                    [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                    [--create-profile] [-q] [--no-color]
+                                    [--json]
+                                    [--accept-ai-consent | --decline-ai-consent]
+                                    [--defer-model-download]
+                                    [--prefetch-without-runtime]
+                                    [--skip-wizard] [--non-interactive]
+                                    [--folder FOLDER]
 
 options:
   -h, --help            show this help message and exit
@@ -3453,20 +3357,19 @@ options:
 
 ###### `rules templates apply`
 ```text
-usage: smart-autosorter rules templates apply [-h]
-                                              [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                              [--create-profile] [-q]
-                                              [--no-color] [--json]
-                                              [--accept-ai-consent | --decline-ai-consent]
-                                              [--defer-model-download]
-                                              [--prefetch-without-runtime]
-                                              [--skip-wizard]
-                                              [--non-interactive]
-                                              [--folder FOLDER] [--dry-run]
-                                              [--conflict-strategy {keep_existing,overwrite,skip_conflicting}]
-                                              [--resolve IDENT=STRATEGY]
-                                              [--disabled | --enable]
-                                              [PACK_ID ...]
+usage: sortify rules templates apply [-h]
+                                     [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                     [--create-profile] [-q] [--no-color]
+                                     [--json]
+                                     [--accept-ai-consent | --decline-ai-consent]
+                                     [--defer-model-download]
+                                     [--prefetch-without-runtime]
+                                     [--skip-wizard] [--non-interactive]
+                                     [--folder FOLDER] [--dry-run]
+                                     [--conflict-strategy {keep_existing,overwrite,skip_conflicting}]
+                                     [--resolve IDENT=STRATEGY]
+                                     [--disabled | --enable]
+                                     [PACK_ID ...]
 
 positional arguments:
   PACK_ID               Starter template pack ID(s) to preview or apply (or
@@ -3513,16 +3416,15 @@ options:
 
 ###### `rules test`
 ```text
-usage: smart-autosorter rules test [-h]
-                                   [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                   [--create-profile] [-q] [--no-color]
-                                   [--json]
-                                   [--accept-ai-consent | --decline-ai-consent]
-                                   [--defer-model-download]
-                                   [--prefetch-without-runtime]
-                                   [--skip-wizard] [--non-interactive]
-                                   [--folder FOLDER] [--all-matches]
-                                   PATH
+usage: sortify rules test [-h]
+                          [--settings-file SETTINGS_FILE | --profile PROFILE]
+                          [--create-profile] [-q] [--no-color] [--json]
+                          [--accept-ai-consent | --decline-ai-consent]
+                          [--defer-model-download]
+                          [--prefetch-without-runtime] [--skip-wizard]
+                          [--non-interactive] [--folder FOLDER]
+                          [--all-matches]
+                          PATH
 
 positional arguments:
   PATH                  File or directory path to test against active routing
@@ -3560,18 +3462,15 @@ options:
 
 ###### `rules list`
 ```text
-usage: smart-autosorter rules list [-h]
-                                   [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                   [--create-profile] [-q] [--no-color]
-                                   [--json]
-                                   [--accept-ai-consent | --decline-ai-consent]
-                                   [--defer-model-download]
-                                   [--prefetch-without-runtime]
-                                   [--skip-wizard] [--non-interactive]
-                                   [--folder FOLDER]
-                                   [--kind {all,keyword,learned,extension,policy}]
-                                   [--status {all,active,disabled}]
-                                   [--local-only]
+usage: sortify rules list [-h]
+                          [--settings-file SETTINGS_FILE | --profile PROFILE]
+                          [--create-profile] [-q] [--no-color] [--json]
+                          [--accept-ai-consent | --decline-ai-consent]
+                          [--defer-model-download]
+                          [--prefetch-without-runtime] [--skip-wizard]
+                          [--non-interactive] [--folder FOLDER]
+                          [--kind {all,keyword,learned,extension,policy}]
+                          [--status {all,active,disabled}] [--local-only]
 
 options:
   -h, --help            show this help message and exit
@@ -3610,25 +3509,21 @@ options:
 
 ###### `rules add`
 ```text
-usage: smart-autosorter rules add [-h]
-                                  [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                  [--create-profile] [-q] [--no-color]
-                                  [--json]
-                                  [--accept-ai-consent | --decline-ai-consent]
-                                  [--defer-model-download]
-                                  [--prefetch-without-runtime] [--skip-wizard]
-                                  [--non-interactive] [--folder FOLDER]
-                                  [--pattern PATTERN_OPT]
-                                  [--target TARGET_OPT]
-                                  [--kind {keyword,learned,extension,policy}]
-                                  [--type {keyword,pattern,override,action,compliance,unarchive,duplicate,age,modified_date,created_date,exif_date,size,glob,regex,extension}]
-                                  [--action ACTION] [--priority PRIORITY]
-                                  [--halting | --no-halting]
-                                  [--rename-pattern RENAME_PATTERN]
-                                  [--match-mode {all,any,none}]
-                                  [--condition FIELD:OPERATOR:VALUE]
-                                  [--disabled]
-                                  [PATTERN] [TARGET]
+usage: sortify rules add [-h]
+                         [--settings-file SETTINGS_FILE | --profile PROFILE]
+                         [--create-profile] [-q] [--no-color] [--json]
+                         [--accept-ai-consent | --decline-ai-consent]
+                         [--defer-model-download] [--prefetch-without-runtime]
+                         [--skip-wizard] [--non-interactive] [--folder FOLDER]
+                         [--pattern PATTERN_OPT] [--target TARGET_OPT]
+                         [--kind {keyword,learned,extension,policy}]
+                         [--type {keyword,pattern,override,action,compliance,unarchive,duplicate,age,modified_date,created_date,exif_date,size,glob,regex,extension}]
+                         [--action ACTION] [--priority PRIORITY]
+                         [--halting | --no-halting]
+                         [--rename-pattern RENAME_PATTERN]
+                         [--match-mode {all,any,none}]
+                         [--condition FIELD:OPERATOR:VALUE] [--disabled]
+                         [PATTERN] [TARGET]
 
 positional arguments:
   PATTERN               Keyword, learned stem, comma-separated extensions, or
@@ -3693,18 +3588,17 @@ options:
 
 ###### `rules remove`
 ```text
-usage: smart-autosorter rules remove [-h]
-                                     [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                     [--create-profile] [-q] [--no-color]
-                                     [--json]
-                                     [--accept-ai-consent | --decline-ai-consent]
-                                     [--defer-model-download]
-                                     [--prefetch-without-runtime]
-                                     [--skip-wizard] [--non-interactive]
-                                     [--folder FOLDER] [--pattern PATTERN_OPT]
-                                     [--kind {all,keyword,learned,extension,policy}]
-                                     [--local-only] [-y] [--dry-run]
-                                     [PATTERN]
+usage: sortify rules remove [-h]
+                            [--settings-file SETTINGS_FILE | --profile PROFILE]
+                            [--create-profile] [-q] [--no-color] [--json]
+                            [--accept-ai-consent | --decline-ai-consent]
+                            [--defer-model-download]
+                            [--prefetch-without-runtime] [--skip-wizard]
+                            [--non-interactive] [--folder FOLDER]
+                            [--pattern PATTERN_OPT]
+                            [--kind {all,keyword,learned,extension,policy}]
+                            [--local-only] [-y] [--dry-run]
+                            [PATTERN]
 
 positional arguments:
   PATTERN               Rule pattern, extension, category, or policy
@@ -3751,19 +3645,17 @@ options:
 
 ###### `rules enable`
 ```text
-usage: smart-autosorter rules enable [-h]
-                                     [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                     [--create-profile] [-q] [--no-color]
-                                     [--json]
-                                     [--accept-ai-consent | --decline-ai-consent]
-                                     [--defer-model-download]
-                                     [--prefetch-without-runtime]
-                                     [--skip-wizard] [--non-interactive]
-                                     [--folder FOLDER] [--pattern PATTERN_OPT]
-                                     [--all]
-                                     [--kind {all,keyword,learned,extension,policy}]
-                                     [--local-only]
-                                     [PATTERN]
+usage: sortify rules enable [-h]
+                            [--settings-file SETTINGS_FILE | --profile PROFILE]
+                            [--create-profile] [-q] [--no-color] [--json]
+                            [--accept-ai-consent | --decline-ai-consent]
+                            [--defer-model-download]
+                            [--prefetch-without-runtime] [--skip-wizard]
+                            [--non-interactive] [--folder FOLDER]
+                            [--pattern PATTERN_OPT] [--all]
+                            [--kind {all,keyword,learned,extension,policy}]
+                            [--local-only]
+                            [PATTERN]
 
 positional arguments:
   PATTERN               Rule pattern, wildcard (e.g. '*.log', 'invoice*'), or
@@ -3807,19 +3699,17 @@ options:
 
 ###### `rules disable`
 ```text
-usage: smart-autosorter rules disable [-h]
-                                      [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                      [--create-profile] [-q] [--no-color]
-                                      [--json]
-                                      [--accept-ai-consent | --decline-ai-consent]
-                                      [--defer-model-download]
-                                      [--prefetch-without-runtime]
-                                      [--skip-wizard] [--non-interactive]
-                                      [--folder FOLDER]
-                                      [--pattern PATTERN_OPT] [--all]
-                                      [--kind {all,keyword,learned,extension,policy}]
-                                      [--local-only] [-y] [--dry-run]
-                                      [PATTERN]
+usage: sortify rules disable [-h]
+                             [--settings-file SETTINGS_FILE | --profile PROFILE]
+                             [--create-profile] [-q] [--no-color] [--json]
+                             [--accept-ai-consent | --decline-ai-consent]
+                             [--defer-model-download]
+                             [--prefetch-without-runtime] [--skip-wizard]
+                             [--non-interactive] [--folder FOLDER]
+                             [--pattern PATTERN_OPT] [--all]
+                             [--kind {all,keyword,learned,extension,policy}]
+                             [--local-only] [-y] [--dry-run]
+                             [PATTERN]
 
 positional arguments:
   PATTERN               Rule pattern, wildcard (e.g. '*.log', 'invoice*'), or

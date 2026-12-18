@@ -312,9 +312,12 @@ def test_build_parser_factory():
 
     parser = build_parser()
     assert isinstance(parser, argparse.ArgumentParser)
-    assert parser.prog == "smart-autosorter"
+    assert parser.prog == "sortify"
 
     help_text = parser.format_help()
+    assert "usage: sortify" in help_text
+    assert "sortify sort ~/Downloads" in help_text
+    assert "smart-autosorter" not in help_text
     assert "--demo" in help_text
     assert "--smoke-test" in help_text
     assert "--tui" in help_text

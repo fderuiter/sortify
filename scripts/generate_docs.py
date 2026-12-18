@@ -392,7 +392,7 @@ def _generate_admin_guide_impl():
         f.write(
             "The following parameters are extracted directly from the application's "
             "configuration schema (`app.config.Settings`). Set them with "
-            "`smart-autosorter config --set NAME VALUE`, in "
+            "`sortify config --set NAME VALUE`, in "
             "`~/.autosorter/settings.json`, or as an environment variable with "
             "the `SORTIFY_` prefix (for example `SORTIFY_MAX_FOLDERS`). "
             "For recovering interrupted sorting sessions, reconciling headless transaction ledgers, or resolving stale lock files, see the [Ledger Reconciliation Runbook](runbooks/ledger_reconciliation.md).\n\n"
@@ -583,7 +583,7 @@ def _generate_admin_guide_impl():
             "- **Exit Codes**:\n"
             "  - `0`: Command succeeded (full batch success with `status: 'success'`, or dry-run planning succeeded).\n"
             "  - `1`: Operational, validation, or runtime failure (missing directories, invalid configuration values, missing records, or batch runs across `sort`, `drop`, `quarantine`, `ledger retry`, `daemon run-all`, `daemon start --all`, `daemon stop|pause|resume --all`, and `--demo` where all items/jobs failed with `status: 'failed'`).\n"
-            "  - `2`: CLI usage or argument validation failure (unrecognized flags, invalid option choices, missing nested `ledger` or `quarantine` subcommand, missing required `<job_id>` / `--job-ids`, or invoking `smart-autosorter` with no target path or subcommand on a non-interactive `stdin` stream). Passing `--json` anywhere on the command line formats exit-code `2` parser errors as JSON on `sys.stdout`.\n"
+            "  - `2`: CLI usage or argument validation failure (unrecognized flags, invalid option choices, missing nested `ledger` or `quarantine` subcommand, missing required `<job_id>` / `--job-ids`, or invoking `sortify` with no target path or subcommand on a non-interactive `stdin` stream). Passing `--json` anywhere on the command line formats exit-code `2` parser errors as JSON on `sys.stdout`.\n"
             "  - `3`: Partial success across batch commands (`sort`, `drop`, `quarantine process`, `quarantine release`, `quarantine dismiss`, `ledger retry`, `daemon run-all`, `daemon start --all`, `daemon stop|pause|resume --all`, and `--demo`) where at least one item/job succeeded and at least one failed (`status: 'partial_success'`). Note: `quarantine` batch partial failures deliberately exit `3` (previously `0`) to enforce one uniform batch outcome contract.\n"
             '- **Quarantine Batch Status Envelope (`quarantine process`, `release`, `dismiss`)**: Batch commands return `{"status": "<batch_status>", "count": N, "results": [...]}` (plus top-level convenience keys `"job_id"` and `"status_code"` when `count == 1`), where `status` is one of:\n'
             "  - `'success'`: Every requested job ID completed its target transition (`exit code 0`).\n"

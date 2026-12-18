@@ -4,7 +4,7 @@ description: Contributor guide for Sortify covering local uv development setup, 
 
 # Contributor Guide
 
-Welcome to the Smart AutoSorter AI Pro project! This page covers local setup and the architectural rules contributors must follow. Checks, baselines and pull request conventions are described in `CONTRIBUTING.md` at the repository root.
+Welcome to the Sortify project! This page covers local setup and the architectural rules contributors must follow. Checks, baselines and pull request conventions are described in `CONTRIBUTING.md` at the repository root.
 
 ## Development Setup
 
@@ -33,13 +33,13 @@ To help new developers see the end-to-end data flow without reading the source, 
 
 ### Running the Demo
 
-The demo seeds sample documents into `sandbox/demo_workspace` whenever that folder is missing or empty (leaving any existing user files untouched), executes real file moves into topic subfolders, prints the resulting folder tree to `stdout` (or structured JSON when `--json` is passed), and records an undoable session in the app store so `uv run smart-autosorter undo --latest` restores the files.
+The demo seeds sample documents into `sandbox/demo_workspace` whenever that folder is missing or empty (leaving any existing user files untouched), executes real file moves into topic subfolders, prints the resulting folder tree to `stdout` (or structured JSON when `--json` is passed), and records an undoable session in the app store so `uv run sortify undo --latest` restores the files.
 
 To run the demo and undo it, use:
 
 ```bash
-uv run smart-autosorter --demo
-uv run smart-autosorter undo --latest
+uv run sortify --demo
+uv run sortify undo --latest
 ```
 
 ### Automated Sample Corpus Utility

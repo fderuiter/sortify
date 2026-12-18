@@ -85,7 +85,7 @@ def test_extract_troubleshooting_section_full_doc_and_missing_fallbacks(tmp_path
     )
     assert missing_found is False
     assert "Unknown Nonexistent Topic" in missing_title
-    assert "smart-autosorter" in missing_md
+    assert "sortify" in missing_md
 
     no_file_title, no_file_md, no_file_found = extract_troubleshooting_section(
         f"{TROUBLESHOOTING_URL}#session-recovery",
