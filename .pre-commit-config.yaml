@@ -52,7 +52,7 @@ repos:
         name: Lint GitHub Actions workflows
         entry: uv run --no-sync python scripts/run_actionlint.py
         language: system
-        files: '^\.github/(workflows/.*\.ya?ml|actionlint\.ya?ml)$'
+        files: '^\.github/(workflows/.*\.ya?ml|actions/.*/action\.ya?ml|actionlint\.ya?ml)$'
       - id: ruff-format
         name: Ruff Format
         entry: uv run --no-sync ruff format --force-exclude

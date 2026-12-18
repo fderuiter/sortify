@@ -20,8 +20,10 @@ from app.core.text_utils import contains_secrets, sanitize_secret_patterns
 from scripts.classify_pr import PRMetadata, classify_pr
 from scripts.install_git_hooks import install_git_hooks
 from scripts.run_actionlint import (
+    _discover_composite_actions,
     _resolve_actionlint_binary,
     run_workflow_lint,
+    validate_composite_actions,
     validate_workflows_offline,
 )
 from scripts.run_secret_scan import (
@@ -152,6 +154,15 @@ def test_precommit_config_uses_only_offline_local_hooks():
     assert "scripts/run_actionlint.py" in actionlint_hook.get("entry", "")
     assert re.search(actionlint_hook["files"], ".github/workflows/ci.yml")
     assert re.search(actionlint_hook["files"], ".github/actionlint.yaml")
+    assert re.search(
+        actionlint_hook["files"], ".github/actions/setup-python-uv/action.yml"
+    )
+    assert re.search(
+        actionlint_hook["files"], ".github/actions/nested/tool/action.yaml"
+    )
+    assert not re.search(
+        actionlint_hook["files"], ".github/actions/setup-python-uv/README.md"
+    )
 
     assert "ruff-exception-ceilings" in hooks
     assert "validate-ruleset" in hooks
@@ -885,6 +896,242 @@ def test_run_workflow_lint_rejects_all_five_semantic_defect_types(
 def test_run_workflow_lint_passes_all_repository_workflows():
     """Verify provisioned actionlint passes every workflow in .github/workflows/ with .github/actionlint.yaml."""
     assert run_workflow_lint(repo_root=REPO_ROOT, force_offline=False) == 0
+
+
+def test_discover_composite_actions_selection_rules(tmp_path: Path):
+    """Verify _discover_composite_actions selects actions on empty args, actionlint config, or action paths."""
+    action_a = tmp_path / ".github" / "actions" / "alpha" / "action.yml"
+    action_b = tmp_path / ".github" / "actions" / "nested" / "beta" / "action.yaml"
+    wf_file = tmp_path / ".github" / "workflows" / "ci.yml"
+    cfg_file = tmp_path / ".github" / "actionlint.yaml"
+    for path in (action_a, action_b, wf_file, cfg_file):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("name: placeholder\n", encoding="utf-8")
+
+    expected_all = sorted([action_a.resolve(), action_b.resolve()])
+    assert _discover_composite_actions(tmp_path, []) == expected_all
+    assert (
+        _discover_composite_actions(tmp_path, [".github/actionlint.yaml"])
+        == expected_all
+    )
+    assert _discover_composite_actions(
+        tmp_path, [".github/actions/alpha/action.yml"]
+    ) == [action_a.resolve()]
+    assert _discover_composite_actions(tmp_path, [".github/workflows/ci.yml"]) == []
+
+
+def test_validate_composite_actions_rules_and_non_composite_runtimes(tmp_path: Path):
+    """Verify validate_composite_actions validates repo actions, rejects defects, and skips docker/node step rules."""
+    repo_actions = _discover_composite_actions(REPO_ROOT, [])
+    assert repo_actions, "Expected at least one composite action in repository"
+    assert validate_composite_actions(REPO_ROOT, repo_actions) == []
+
+    def _write_action(name: str, content: str) -> Path:
+        path = tmp_path / ".github" / "actions" / name / "action.yml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+        return path
+
+    # Invalid YAML
+    bad_yaml = _write_action("bad-yaml", "name: Broken\nruns: [unclosed\n")
+    assert any(
+        "invalid YAML" in e for e in validate_composite_actions(tmp_path, [bad_yaml])
+    )
+
+    # Duplicate keys
+    dup_keys = _write_action(
+        "dup-keys",
+        "name: Dup\nname: DupAgain\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: echo ok\n",
+    )
+    assert any(
+        "duplicate mapping key" in e
+        for e in validate_composite_actions(tmp_path, [dup_keys])
+    )
+
+    # Empty runs.steps
+    empty_steps = _write_action(
+        "empty-steps",
+        "name: Empty\nruns:\n  using: composite\n  steps: []\n",
+    )
+    assert any(
+        "'runs.steps' must be a non-empty list" in e
+        for e in validate_composite_actions(tmp_path, [empty_steps])
+    )
+
+    # Missing shell on run step
+    missing_shell = _write_action(
+        "missing-shell",
+        "name: NoShell\nruns:\n  using: composite\n  steps:\n    - run: echo hi\n",
+    )
+    assert any(
+        "must specify a non-empty 'shell'" in e
+        for e in validate_composite_actions(tmp_path, [missing_shell])
+    )
+
+    # Unknown inputs.<name> in expression and if condition
+    unknown_input = _write_action(
+        "unknown-input",
+        (
+            "name: UnknownInput\n"
+            "inputs:\n"
+            "  known-arg:\n"
+            "    description: known\n"
+            "runs:\n"
+            "  using: composite\n"
+            "  steps:\n"
+            "    - if: inputs.missing-if != ''\n"
+            "      shell: bash\n"
+            "      env:\n"
+            "        VAL: ${{ inputs.missing-env }}\n"
+            "        OK: ${{ inputs.known-arg }}\n"
+            "        EVT: ${{ github.event.inputs.not-action-input }}\n"
+            '      run: echo "$VAL"\n'
+        ),
+    )
+    unknown_errs = validate_composite_actions(tmp_path, [unknown_input])
+    assert any("unknown input 'missing-if'" in e for e in unknown_errs)
+    assert any("unknown input 'missing-env'" in e for e in unknown_errs)
+    assert not any("known-arg" in e for e in unknown_errs)
+    assert not any("not-action-input" in e for e in unknown_errs)
+
+    # Direct ${{ ... }} interpolation inside run block
+    direct_interp = _write_action(
+        "direct-interp",
+        (
+            "name: DirectInterp\n"
+            "inputs:\n"
+            "  msg:\n"
+            "    description: message\n"
+            "runs:\n"
+            "  using: composite\n"
+            "  steps:\n"
+            "    - shell: bash\n"
+            '      run: echo "${{ inputs.msg }}"\n'
+        ),
+    )
+    assert any(
+        "must not directly interpolate" in e
+        for e in validate_composite_actions(tmp_path, [direct_interp])
+    )
+
+    # Docker and Node actions skip composite-only runs.steps rules
+    docker_action = _write_action(
+        "docker-act",
+        "name: DockerAction\nruns:\n  using: docker\n  image: Dockerfile\n",
+    )
+    node_action = _write_action(
+        "node-act",
+        "name: NodeAction\nruns:\n  using: node20\n  main: dist/index.js\n",
+    )
+    assert validate_composite_actions(tmp_path, [docker_action, node_action]) == []
+
+
+def test_run_workflow_lint_validates_composite_actions_in_binary_and_offline_modes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Verify binary and offline modes reject broken composite actions and never pass action.yml to actionlint."""
+    (tmp_path / ".git").mkdir()
+    wf_dir = tmp_path / ".github" / "workflows"
+    wf_dir.mkdir(parents=True)
+    wf_file = wf_dir / "caller.yml"
+    wf_file.write_text(
+        (
+            "name: Caller\n"
+            "on: push\n"
+            "jobs:\n"
+            "  build:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    steps:\n"
+            "      - uses: ./.github/actions/my-action\n"
+            "        with:\n"
+            "          greeting: hello\n"
+        ),
+        encoding="utf-8",
+    )
+
+    action_dir = tmp_path / ".github" / "actions" / "my-action"
+    action_dir.mkdir(parents=True)
+    action_file = action_dir / "action.yml"
+    action_file.write_text(
+        (
+            "name: BrokenComposite\n"
+            "inputs:\n"
+            "  greeting:\n"
+            "    description: greeting\n"
+            "runs:\n"
+            "  using: composite\n"
+            "  steps:\n"
+            "    - run: echo hi\n"
+        ),
+        encoding="utf-8",
+    )
+
+    # 1. Both binary and --offline modes reject the broken composite action
+    assert (
+        run_workflow_lint(
+            repo_root=tmp_path,
+            filenames=[".github/actions/my-action/action.yml"],
+            force_offline=True,
+        )
+        == 1
+    )
+    assert (
+        run_workflow_lint(
+            repo_root=tmp_path,
+            filenames=[".github/actions/my-action/action.yml"],
+            force_offline=False,
+        )
+        == 1
+    )
+
+    # 2. Fix composite action, introduce caller `with:` mismatch, and pass only action.yml:
+    # actionlint must still run on .github/workflows/*.y*ml (never action.yml) so mismatch fails.
+    action_file.write_text(
+        (
+            "name: ValidComposite\n"
+            "inputs:\n"
+            "  renamed-greeting:\n"
+            "    description: renamed\n"
+            "runs:\n"
+            "  using: composite\n"
+            "  steps:\n"
+            "    - shell: bash\n"
+            "      env:\n"
+            "        GREETING: ${{ inputs.renamed-greeting }}\n"
+            '      run: echo "$GREETING"\n'
+        ),
+        encoding="utf-8",
+    )
+    assert (
+        run_workflow_lint(
+            repo_root=tmp_path,
+            filenames=[".github/actions/my-action/action.yml"],
+            force_offline=False,
+        )
+        == 1
+    )
+
+    # 3. Verify actionlint subprocess arguments never include action.yml when passing only action.yml
+    invoked_cmds: list[list[str]] = []
+
+    def _fake_run(
+        cmd: list[str], cwd: Path | None = None, check: bool = False
+    ) -> SimpleNamespace:
+        invoked_cmds.append(list(cmd))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(run_actionlint_mod.subprocess, "run", _fake_run)
+    assert (
+        run_workflow_lint(
+            repo_root=tmp_path,
+            filenames=[".github/actions/my-action/action.yml"],
+            force_offline=False,
+        )
+        == 0
+    )
+    assert len(invoked_cmds) == 1
+    assert invoked_cmds[0][1:] == [".github/workflows/caller.yml"]
+    assert all("action.yml" not in arg for arg in invoked_cmds[0])
 
 
 def test_install_git_hooks_handles_standard_repo_and_core_hookspath(

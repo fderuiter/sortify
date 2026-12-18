@@ -1,9 +1,10 @@
-"""Lint GitHub Actions workflows with `actionlint` when installed or offline YAML rules otherwise."""
+"""Lint GitHub Actions workflows and composite actions with `actionlint` or offline YAML rules."""
 
 from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -14,6 +15,10 @@ import yaml
 from yaml.resolver import BaseResolver
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+_EXPR_RE = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
+_INPUT_REF_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])inputs(?:\.([A-Za-z_][A-Za-z0-9_-]*)|\[\s*['\"]([^'\"]+)['\"]\s*\])"
+)
 
 
 class _StrictSafeLoader(yaml.SafeLoader):
@@ -88,6 +93,50 @@ def _discover_workflows(repo_root: Path, passed_files: list[str]) -> list[Path]:
 
     if scan_all or not selected:
         return all_workflows
+    return sorted(set(selected))
+
+
+def _discover_composite_actions(repo_root: Path, passed_files: list[str]) -> list[Path]:
+    """Resolve `.github/actions/**/action.y*ml` files to validate."""
+    root_resolved = repo_root.resolve()
+    actions_dir = root_resolved / ".github" / "actions"
+    if not actions_dir.is_dir():
+        return []
+
+    all_actions = sorted(
+        p
+        for p in actions_dir.rglob("*")
+        if p.is_file() and p.name.lower() in {"action.yml", "action.yaml"}
+    )
+    if not passed_files:
+        return all_actions
+
+    selected: list[Path] = []
+    scan_all = False
+    for raw in passed_files:
+        candidate = Path(raw)
+        abs_candidate = (
+            candidate.resolve()
+            if candidate.is_absolute()
+            else (root_resolved / candidate).resolve()
+        )
+        try:
+            rel = abs_candidate.relative_to(root_resolved).as_posix()
+        except ValueError:
+            rel = raw.replace("\\", "/")
+
+        if rel in {".github/actionlint.yaml", ".github/actionlint.yml"}:
+            scan_all = True
+            break
+        if (
+            rel.startswith(".github/actions/")
+            and abs_candidate.name.lower() in {"action.yml", "action.yaml"}
+            and abs_candidate.is_file()
+        ):
+            selected.append(abs_candidate)
+
+    if scan_all:
+        return all_actions
     return sorted(set(selected))
 
 
@@ -247,6 +296,145 @@ def validate_workflows_offline(repo_root: Path, workflows: list[Path]) -> list[s
     return errors
 
 
+def _iter_strings(obj: object) -> list[str]:
+    """Recursively collect string values from nested YAML mappings and lists."""
+    strings: list[str] = []
+    if isinstance(obj, str):
+        strings.append(obj)
+    elif isinstance(obj, dict):
+        for value in obj.values():
+            strings.extend(_iter_strings(value))
+    elif isinstance(obj, list):
+        for item in obj:
+            strings.extend(_iter_strings(item))
+    return strings
+
+
+def _extract_input_references(text: str, *, implicit_expr: bool = False) -> list[str]:
+    """Extract `inputs.<name>` references from GitHub Actions expressions."""
+    expressions = (
+        [text] if implicit_expr else [m.group(1) for m in _EXPR_RE.finditer(text)]
+    )
+    names: list[str] = []
+    for expr in expressions:
+        for match in _INPUT_REF_RE.finditer(expr):
+            name = match.group(1) or match.group(2)
+            if name:
+                names.append(name)
+    return names
+
+
+def validate_composite_actions(repo_root: Path, action_files: list[Path]) -> list[str]:
+    """Validate GitHub Actions composite action files using strict safe YAML rules."""
+    errors: list[str] = []
+    root_resolved = repo_root.resolve()
+
+    for action_path in action_files:
+        try:
+            rel_action = action_path.resolve().relative_to(root_resolved).as_posix()
+        except ValueError:
+            rel_action = action_path.as_posix()
+
+        data, yaml_errs = _validate_yaml_mapping(action_path, rel_action)
+        if yaml_errs or data is None:
+            errors.extend(yaml_errs)
+            continue
+
+        raw_inputs = data.get("inputs")
+        if raw_inputs is not None and not isinstance(raw_inputs, dict):
+            errors.append(f"{rel_action}: 'inputs' must be a mapping")
+            declared_inputs: set[str] = set()
+        else:
+            declared_inputs = (
+                {str(k) for k in raw_inputs} if isinstance(raw_inputs, dict) else set()
+            )
+
+        runs = data.get("runs")
+        if not isinstance(runs, dict):
+            errors.append(f"{rel_action}: 'runs' must be a mapping")
+            continue
+
+        using = runs.get("using")
+        if not isinstance(using, str) or not using.strip():
+            errors.append(f"{rel_action}: 'runs.using' must be a non-empty string")
+            continue
+
+        using_normalized = using.strip().lower()
+        if using_normalized == "docker" or using_normalized.startswith("node"):
+            continue
+        if using_normalized != "composite":
+            errors.append(f"{rel_action}: unsupported 'runs.using' value {using!r}")
+            continue
+
+        steps = runs.get("steps")
+        if not isinstance(steps, list) or not steps:
+            errors.append(f"{rel_action}: 'runs.steps' must be a non-empty list")
+            continue
+
+        for idx, step in enumerate(steps, start=1):
+            if not isinstance(step, dict):
+                errors.append(f"{rel_action}: step #{idx} must be a mapping")
+                continue
+
+            has_uses = isinstance(step.get("uses"), str) and bool(
+                str(step["uses"]).strip()
+            )
+            has_run = isinstance(step.get("run"), str) and bool(
+                str(step["run"]).strip()
+            )
+            if not has_uses and not has_run:
+                errors.append(f"{rel_action}: step #{idx} must specify 'uses' or 'run'")
+
+            if has_run:
+                shell = step.get("shell")
+                if not isinstance(shell, str) or not shell.strip():
+                    errors.append(
+                        f"{rel_action}: step #{idx} with 'run' must specify a non-empty 'shell'"
+                    )
+                run_body = str(step["run"])
+                if _EXPR_RE.search(run_body):
+                    errors.append(
+                        f"{rel_action}: step #{idx} 'run' must not directly interpolate "
+                        "'${{ ... }}' expressions; pass values via 'env'"
+                    )
+
+            unknown_inputs: set[str] = set()
+            if_cond = step.get("if")
+            if isinstance(if_cond, str):
+                for input_name in _extract_input_references(
+                    if_cond, implicit_expr=True
+                ):
+                    if input_name not in declared_inputs:
+                        unknown_inputs.add(input_name)
+
+            for key, value in step.items():
+                if key == "if":
+                    continue
+                for text in _iter_strings(value):
+                    for input_name in _extract_input_references(text):
+                        if input_name not in declared_inputs:
+                            unknown_inputs.add(input_name)
+
+            for input_name in sorted(unknown_inputs):
+                errors.append(
+                    f"{rel_action}: step #{idx} references unknown input {input_name!r}"
+                )
+
+        raw_outputs = data.get("outputs")
+        if isinstance(raw_outputs, dict):
+            unknown_output_inputs: set[str] = set()
+            for text in _iter_strings(raw_outputs):
+                for input_name in _extract_input_references(text):
+                    if input_name not in declared_inputs:
+                        unknown_output_inputs.add(input_name)
+            for input_name in sorted(unknown_output_inputs):
+                errors.append(
+                    f"{rel_action}: 'outputs' references unknown input {input_name!r}"
+                )
+
+    return errors
+
+
 def _resolve_actionlint_binary() -> str | None:
     """Locate `actionlint` in `Path(sys.executable).parent` before checking `PATH`."""
     venv_bin_dir = Path(sys.executable).parent
@@ -272,27 +460,41 @@ def run_workflow_lint(
 ) -> int:
     """Delegate workflow linting to `actionlint` if installed, else validate offline."""
     root = (repo_root or REPO_ROOT).resolve()
-    targets = _discover_workflows(root, filenames or [])
-    if not targets:
+    passed = filenames or []
+    workflow_targets = _discover_workflows(root, passed)
+    action_targets = _discover_composite_actions(root, passed)
+    if not workflow_targets and not action_targets:
         return 0
 
-    actionlint_bin = None if force_offline else _resolve_actionlint_binary()
-    if actionlint_bin:
-        rel_args: list[str] = []
-        for path in targets:
-            try:
-                rel_args.append(path.resolve().relative_to(root).as_posix())
-            except ValueError:
-                rel_args.append(str(path))
-        res = subprocess.run([actionlint_bin, *rel_args], cwd=root, check=False)
-        return res.returncode
+    composite_errors = (
+        validate_composite_actions(root, action_targets) if action_targets else []
+    )
 
-    errors = validate_workflows_offline(root, targets)
-    if errors:
-        for err in errors:
+    workflow_rc = 0
+    if workflow_targets:
+        actionlint_bin = None if force_offline else _resolve_actionlint_binary()
+        if actionlint_bin:
+            rel_args: list[str] = []
+            for path in workflow_targets:
+                try:
+                    rel_args.append(path.resolve().relative_to(root).as_posix())
+                except ValueError:
+                    rel_args.append(str(path))
+            res = subprocess.run([actionlint_bin, *rel_args], cwd=root, check=False)
+            workflow_rc = res.returncode
+        else:
+            workflow_errors = validate_workflows_offline(root, workflow_targets)
+            if workflow_errors:
+                for err in workflow_errors:
+                    print(err, file=sys.stderr)
+                workflow_rc = 1
+
+    if composite_errors:
+        for err in composite_errors:
             print(err, file=sys.stderr)
         return 1
-    return 0
+
+    return workflow_rc
 
 
 def main(argv: list[str] | None = None) -> int:

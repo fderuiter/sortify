@@ -1393,6 +1393,15 @@ _OFFLINE_CI_GATE_SPECS = (
     },
     {
         "job": "static-checks",
+        "step_name": "Composite Action Linting Parity",
+        "ci_needle": "scripts/run_actionlint.py --offline",
+        "hook_ids": ("actionlint",),
+        "hook_needle": "scripts/run_actionlint.py",
+        "agents_needle": "scripts/run_actionlint.py",
+        "contributing_needle": "scripts/run_actionlint.py",
+    },
+    {
+        "job": "static-checks",
         "step_name": "Run Multi-Platform ty Guardrail",
         "ci_needle": "scripts/check_ty_warnings.py",
         "hook_ids": ("ty-check",),
@@ -1596,7 +1605,7 @@ def _validate_offline_ci_gate_parity(
     contributing_md: str,
 ) -> None:
     """Assert every offline CI static gate has a local pre-commit hook and AGENTS.md + CONTRIBUTING.md entries."""
-    assert len(_OFFLINE_CI_GATE_SPECS) == 22
+    assert len(_OFFLINE_CI_GATE_SPECS) == 23
     local_repo = next(
         (r for r in precommit_cfg.get("repos", []) if r.get("repo") == "local"),
         None,
@@ -1655,7 +1664,7 @@ def _validate_offline_ci_gate_parity(
 
 
 def test_offline_ci_gates_precommit_and_docs_parity():
-    """Verify all 22 offline CI gates stay synchronized across ci.yml, .pre-commit-config.yaml, AGENTS.md, and CONTRIBUTING.md."""
+    """Verify all 23 offline CI gates stay synchronized across ci.yml, .pre-commit-config.yaml, AGENTS.md, and CONTRIBUTING.md."""
     import copy
 
     repo_root = Path(__file__).resolve().parent.parent
@@ -2137,6 +2146,19 @@ def test_security_and_audit_scopes_gitleaks_on_workflow_dispatch(tmp_path: Path)
         None,
     )
     assert actionlint_step is not None, "Missing actionlint step in static-checks"
+
+    composite_actionlint_step = next(
+        (s for s in steps if s.get("name") == "Composite Action Linting Parity"),
+        None,
+    )
+    assert composite_actionlint_step is not None, (
+        "Missing 'Composite Action Linting Parity' step in static-checks"
+    )
+    assert (
+        "uv run python scripts/run_actionlint.py --offline"
+        in composite_actionlint_step.get("run", "")
+    )
+    assert steps.index(composite_actionlint_step) == steps.index(actionlint_step) + 1
 
     scope_step = next(
         (s for s in steps if s.get("id") == "scope-gitleaks"),
