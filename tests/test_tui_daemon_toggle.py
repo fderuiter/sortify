@@ -358,6 +358,9 @@ def test_daemon_idle_poll_executes_zero_stat_calls(temp_workspace):
         async with app.run_test() as pilot:
             await app.workers.wait_for_complete()
             await pilot.pause(0.05)
+            # Drain debounced AppSettings._save timers so background thread
+            # os.path.exists/os.stat calls cannot race with the global os.stat patch.
+            AppSettings._cancel_all_file_timers()
 
             with (
                 patch("os.path.lexists") as mock_lexists,
