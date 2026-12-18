@@ -523,3 +523,296 @@ def test_hazel_any_target_bare_extension_and_metadata_roundtrip(tmp_path):
 
     csv_rt = next(p for p in res.policies if p["expression"] == "*.csv")
     assert csv_rt["target_path"] == "Data/CSV"
+
+
+def test_export_hazel_compound_metadata_native_roundtrip(tmp_path):
+    """Verify compound metadata policies emit native Hazel Size/Age/Date conditions and round-trip cleanly."""
+    from app.core.rule_templates import plan_rule_export
+
+    settings = AppSettings(filepath=str(tmp_path / "hazel_meta_settings.json"))
+    settings.KEYWORD_RULES = {}
+    settings.LEARNED_RULES = {}
+    settings.EXTENSION_CATEGORIES = {}
+    settings.POLICIES = [
+        {
+            "type": "pattern",
+            "expression": "ALL(extension == 'pdf', size '> 5MB')",
+            "target_path": "Archive/LargePDFs",
+            "priority": 75,
+            "halting": False,
+            "match_mode": "all",
+            "conditions": [
+                {"field": "extension", "operator": "equals", "value": "pdf"},
+                {"field": "size", "operator": "metadata", "value": "> 5MB"},
+            ],
+        },
+        {
+            "type": "pattern",
+            "expression": "ALL(extension == 'pdf', age '> 365d')",
+            "target_path": "Archive/OldPDFs",
+            "priority": 75,
+            "halting": False,
+            "match_mode": "all",
+            "conditions": [
+                {"field": "extension", "operator": "equals", "value": "pdf"},
+                {"field": "age", "operator": "metadata", "value": "> 365d"},
+            ],
+        },
+        {
+            "type": "pattern",
+            "expression": "ALL(modified_date, created_date, exif_date)",
+            "target_path": "Photos/Dated",
+            "priority": 75,
+            "halting": False,
+            "match_mode": "all",
+            "conditions": [
+                {
+                    "field": "modified_date",
+                    "operator": "metadata",
+                    "value": "older than 30d",
+                },
+                {
+                    "field": "created_date",
+                    "operator": "metadata",
+                    "value": ">= 2024-01-01",
+                },
+                {
+                    "field": "exif_date",
+                    "operator": "metadata",
+                    "value": "in the last 7d",
+                },
+            ],
+        },
+    ]
+
+    plan = plan_rule_export(settings, "hazel")
+    assert plan.skipped_count == 0
+    assert plan.policy_count == 3
+
+    out_file = tmp_path / "compound_meta.hazelrules"
+    export_active_rules(settings, "hazel", out_file)
+
+    with open(out_file, "rb") as f:
+        plist_data = plistlib.load(f)
+
+    rules = plist_data["Rules"]
+    assert len(rules) == 3
+
+    large_rule = next(
+        r
+        for r in rules
+        if r["NSRuleActions"][0]["DestinationPath"] == "Archive/LargePDFs"
+    )
+    assert large_rule["NSRuleConditions"][1]["target"] == "Size"
+    assert large_rule["NSRuleConditions"][1]["operator"] == ">"
+    assert large_rule["NSRuleConditions"][1]["value"] == "5MB"
+
+    old_rule = next(
+        r
+        for r in rules
+        if r["NSRuleActions"][0]["DestinationPath"] == "Archive/OldPDFs"
+    )
+    assert old_rule["NSRuleConditions"][1]["target"] == "Age"
+    assert old_rule["NSRuleConditions"][1]["operator"] == ">"
+    assert old_rule["NSRuleConditions"][1]["value"] == "365d"
+
+    dated_rule = next(
+        r for r in rules if r["NSRuleActions"][0]["DestinationPath"] == "Photos/Dated"
+    )
+    assert [c["target"] for c in dated_rule["NSRuleConditions"]] == [
+        "DateModified",
+        "DateCreated",
+        "EXIFDate",
+    ]
+    assert [c["operator"] for c in dated_rule["NSRuleConditions"]] == [
+        "older than",
+        ">=",
+        "in the last",
+    ]
+
+    # Round-trip cleanly through HazelRuleImporter with zero warnings
+    res = HazelRuleImporter().parse_file(out_file)
+    assert res.warnings == []
+    assert res.unsupported == []
+    assert len(res.policies) == 3
+
+    by_target = {p["target_path"]: p for p in res.policies}
+    assert by_target["Archive/LargePDFs"]["conditions"] == [
+        {"field": "extension", "operator": "equals", "value": "pdf"},
+        {"field": "size", "operator": "metadata", "value": "> 5MB"},
+    ]
+    assert by_target["Archive/OldPDFs"]["conditions"] == [
+        {"field": "extension", "operator": "equals", "value": "pdf"},
+        {"field": "age", "operator": "metadata", "value": "> 365d"},
+    ]
+    assert by_target["Photos/Dated"]["conditions"] == [
+        {"field": "modified_date", "operator": "metadata", "value": "older than 30d"},
+        {"field": "created_date", "operator": "metadata", "value": ">= 2024-01-01"},
+        {"field": "exif_date", "operator": "metadata", "value": "in the last 7d"},
+    ]
+
+
+def test_export_hazel_compound_fail_closed_skips_unmapped_and_negated_metadata(
+    tmp_path,
+):
+    """Verify Hazel export fails closed on unmapped compound fields, operators, and unsupported negated metadata."""
+    from types import SimpleNamespace
+
+    from app.core.rule_templates import plan_rule_export
+
+    settings = SimpleNamespace(
+        KEYWORD_RULES={},
+        LEARNED_RULES={},
+        EXTENSION_CATEGORIES={},
+        POLICIES=[
+            {
+                "type": "pattern",
+                "expression": "Unknown field",
+                "target_path": "Archive/Unknown",
+                "priority": 75,
+                "halting": False,
+                "match_mode": "all",
+                "conditions": [
+                    {"field": "unknown_attr", "operator": "contains", "value": "foo"},
+                ],
+            },
+            {
+                "type": "pattern",
+                "expression": "Unknown operator",
+                "target_path": "Archive/BadOp",
+                "priority": 75,
+                "halting": False,
+                "match_mode": "all",
+                "conditions": [
+                    {"field": "name", "operator": "fuzzy_match", "value": "foo"},
+                ],
+            },
+            {
+                "type": "pattern",
+                "expression": "Negated size",
+                "target_path": "Archive/NegSize",
+                "priority": 75,
+                "halting": False,
+                "match_mode": "all",
+                "conditions": [
+                    {"field": "extension", "operator": "equals", "value": "pdf"},
+                    {
+                        "field": "size",
+                        "operator": "metadata",
+                        "value": "> 5MB",
+                        "negate": True,
+                    },
+                ],
+            },
+            {
+                "type": "pattern",
+                "expression": "Nested negated age",
+                "target_path": "Archive/NegAge",
+                "priority": 75,
+                "halting": False,
+                "match_mode": "all",
+                "conditions": [
+                    {
+                        "match_mode": "any",
+                        "conditions": [
+                            {
+                                "field": "age",
+                                "operator": "metadata",
+                                "value": "> 365d",
+                                "negate": True,
+                            }
+                        ],
+                    }
+                ],
+            },
+            {
+                "type": "pattern",
+                "expression": "Valid compound",
+                "target_path": "Archive/Valid",
+                "priority": 75,
+                "halting": False,
+                "match_mode": "all",
+                "conditions": [
+                    {"field": "extension", "operator": "equals", "value": "pdf"},
+                    {"field": "size", "operator": "metadata", "value": "> 5MB"},
+                ],
+            },
+        ],
+    )
+
+    plan = plan_rule_export(settings, "hazel")
+    assert plan.policy_count == 1
+    assert plan.written_count == 1
+    assert plan.skipped_count == 4
+    reasons = [s.reason for s in plan.skipped_rules]
+    assert any("unknown_attr" in r for r in reasons)
+    assert any("fuzzy_match" in r for r in reasons)
+    assert any("negated metadata" in r.lower() and "size" in r for r in reasons)
+    assert any("negated metadata" in r.lower() and "age" in r for r in reasons)
+
+    out_file = tmp_path / "fail_closed.hazelrules"
+    export_active_rules(settings, "hazel", out_file)
+    with open(out_file, "rb") as f:
+        plist_data = plistlib.load(f)
+
+    assert len(plist_data["Rules"]) == 1
+    assert (
+        plist_data["Rules"][0]["NSRuleActions"][0]["DestinationPath"] == "Archive/Valid"
+    )
+
+
+def test_export_dropit_compound_metadata_trash_fails_closed(tmp_path):
+    """Verify DropIt INI skips compound metadata policies and emits zero unscoped Delete rules."""
+    from app.core.rule_templates import plan_rule_export
+
+    settings = AppSettings(filepath=str(tmp_path / "dropit_meta_trash.json"))
+    settings.KEYWORD_RULES = {}
+    settings.LEARNED_RULES = {}
+    settings.EXTENSION_CATEGORIES = {}
+    settings.POLICIES = [
+        {
+            "type": "pattern",
+            "expression": "ALL(extension == 'pdf', age '> 365d')",
+            "target_path": "",
+            "action": "trash",
+            "priority": 75,
+            "halting": False,
+            "match_mode": "all",
+            "conditions": [
+                {"field": "extension", "operator": "equals", "value": "pdf"},
+                {"field": "age", "operator": "metadata", "value": "> 365d"},
+            ],
+        },
+        {
+            "type": "pattern",
+            "expression": "Nested size trash",
+            "target_path": "",
+            "action": "trash",
+            "priority": 75,
+            "halting": False,
+            "match_mode": "all",
+            "conditions": [
+                {"field": "extension", "operator": "equals", "value": "zip"},
+                {
+                    "match_mode": "any",
+                    "conditions": [
+                        {"field": "size", "operator": "metadata", "value": "> 100MB"}
+                    ],
+                },
+            ],
+        },
+    ]
+
+    plan = plan_rule_export(settings, "dropit_ini")
+    assert plan.written_count == 0
+    assert plan.policy_count == 0
+    assert plan.skipped_count == 2
+    assert all(
+        s.reason == "DropIt INI masks only match filenames" for s in plan.skipped_rules
+    )
+
+    out_file = tmp_path / "dropit_fail_closed.ini"
+    export_active_rules(settings, "dropit_ini", out_file)
+    ini_text = out_file.read_text(encoding="utf-8")
+    assert "[Association_" not in ini_text
+    assert "Action = Delete" not in ini_text

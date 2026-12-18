@@ -978,7 +978,9 @@ def _dropit_policy_skip_reason(entry: _ExportPolicyEntry, rules_val: str) -> str
         return "Disabled rule omitted in DropIt INI"
     if entry.policy_type == "duplicate":
         return "DropIt INI has no byte-duplicate check"
-    if entry.policy_type in _DROPIT_METADATA_POLICY_TYPES:
+    if entry.policy_type in _DROPIT_METADATA_POLICY_TYPES or _conditions_use_fields(
+        entry.conditions, _DROPIT_METADATA_POLICY_TYPES
+    ):
         return "DropIt INI masks only match filenames"
     if entry.policy_type == "content" or _conditions_use_fields(
         entry.conditions, _DROPIT_UNSUPPORTED_CONDITION_FIELDS
@@ -1270,28 +1272,74 @@ def _build_export_bundle(
 
         def _serialize_hazel_node(
             node: dict[str, Any], default_case: bool = False
-        ) -> dict[str, Any]:
+        ) -> tuple[dict[str, Any] | None, str | None]:
             if isinstance(node.get("conditions"), list):
                 grp_mode = str(node.get("match_mode", "all") or "all").lower()
+                child_nodes: list[dict[str, Any]] = []
+                for child in node["conditions"]:
+                    if not isinstance(child, dict):
+                        continue
+                    serialized_child, child_err = _serialize_hazel_node(
+                        child, default_case
+                    )
+                    if child_err is not None or serialized_child is None:
+                        return None, child_err
+                    child_nodes.append(serialized_child)
                 grp_dict: dict[str, Any] = {
                     "NSRuleConditionMode": grp_mode,
                     "ConditionMode": grp_mode,
-                    "NSRuleConditions": [
-                        _serialize_hazel_node(c, default_case)
-                        for c in node["conditions"]
-                        if isinstance(c, dict)
-                    ],
+                    "NSRuleConditions": child_nodes,
                 }
                 if node.get("negate"):
                     grp_dict["negated"] = True
                     grp_dict["NSRuleConditionNegated"] = True
-                return grp_dict
+                return grp_dict, None
 
-            fld = str(node.get("field", "name")).lower()
-            op = str(node.get("operator", "contains")).lower()
+            fld = str(node.get("field", "name")).strip().lower()
+            op = str(node.get("operator", "contains")).strip().lower()
             val = str(node.get("value", ""))
-            hz_target = hazel_field_map.get(fld, "Name")
-            hz_op = hazel_op_map.get(op, "contains")
+
+            if fld in _DROPIT_METADATA_POLICY_TYPES:
+                hz_target, hz_op, hz_val = _build_hazel_policy_condition(
+                    fld, val.strip()
+                )
+                if not hz_val:
+                    return (
+                        None,
+                        f"Hazel export cannot serialize empty metadata condition on '{fld}'",
+                    )
+                if node.get("negate") and (
+                    fld == "size" or "in the last" not in hz_op.lower()
+                ):
+                    return (
+                        None,
+                        f"Hazel export does not support negated metadata condition on '{fld}'",
+                    )
+                meta_entry: dict[str, Any] = {
+                    "target": hz_target,
+                    "operator": hz_op,
+                    "value": hz_val,
+                    "NSRuleConditionTarget": hz_target,
+                    "NSRuleConditionOperator": hz_op,
+                    "NSRuleConditionValue": hz_val,
+                }
+                if node.get("negate"):
+                    meta_entry["negated"] = True
+                    meta_entry["NSRuleConditionNegated"] = True
+                return meta_entry, None
+
+            if fld not in hazel_field_map:
+                return (
+                    None,
+                    f"Hazel export does not support compound condition field '{fld}'",
+                )
+            if op not in hazel_op_map:
+                return (
+                    None,
+                    f"Hazel export does not support compound condition operator '{op}'",
+                )
+            hz_target = hazel_field_map[fld]
+            hz_op = hazel_op_map[op]
             cond_entry: dict[str, Any] = {
                 "target": hz_target,
                 "operator": hz_op,
@@ -1311,7 +1359,7 @@ def _build_export_bundle(
             ):
                 cond_entry["caseSensitive"] = True
                 cond_entry["NSRuleConditionCaseSensitive"] = True
-            return cond_entry
+            return cond_entry, None
 
         rules_list: list[dict[str, Any]] = []
         kw_written = 0
@@ -1400,6 +1448,7 @@ def _build_export_bundle(
             ext_written += 1
 
         pol_written = 0
+        hazel_skipped_rules: list[SkippedExportRule] = []
         for entry in _iter_export_policies(policies):
             if entry.is_trash:
                 hazel_act_type = "NSRuleActionTrash"
@@ -1434,11 +1483,29 @@ def _build_export_bundle(
                 return rule_dict
 
             if entry.conditions is not None:
-                hz_conds = [
-                    _serialize_hazel_node(c, default_case=entry.case_sensitive)
-                    for c in entry.conditions
-                    if isinstance(c, dict)
-                ]
+                hz_conds: list[dict[str, Any]] = []
+                hazel_skip_reason: str | None = None
+                for c in entry.conditions:
+                    if not isinstance(c, dict):
+                        continue
+                    serialized_node, node_err = _serialize_hazel_node(
+                        c, default_case=entry.case_sensitive
+                    )
+                    if node_err is not None or serialized_node is None:
+                        hazel_skip_reason = (
+                            node_err or "Unsupported compound condition in Hazel export"
+                        )
+                        break
+                    hz_conds.append(serialized_node)
+                if hazel_skip_reason is not None:
+                    hazel_skipped_rules.append(
+                        SkippedExportRule(
+                            rule_type="policy",
+                            label=_format_skipped_policy_label(entry),
+                            reason=hazel_skip_reason,
+                        )
+                    )
+                    continue
                 rule_entry: dict[str, Any] = {
                     "NSRuleName": f"Policy {entry.index + 1}: {entry.expression}",
                     "NSRuleIsEnabled": entry.enabled,
@@ -1495,7 +1562,7 @@ def _build_export_bundle(
             extension_count=ext_written,
             policy_count=pol_written,
             written_count=kw_written + learned_written + ext_written + pol_written,
-            skipped_rules=[],
+            skipped_rules=hazel_skipped_rules,
         )
         return plan, hazel_data
 

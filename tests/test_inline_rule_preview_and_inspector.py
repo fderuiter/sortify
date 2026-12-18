@@ -1026,3 +1026,109 @@ async def test_rule_edit_modal_compound_metadata_clauses_preview_and_save(
         {"field": "size", "operator": "metadata", "value": "> 2KB"},
     ]
     assert pol["target_path"] == "Archive/LargePDFs"
+
+
+def test_rule_edit_modal_validate_draft_syntax_compound_clauses():
+    """Verify RuleEditModal._validate_draft_syntax validates compound metadata and regex clauses."""
+    modal = RuleEditModal(title="Test Compound Draft")
+
+    base_draft = {
+        "kind": "policy",
+        "match_mode": "all",
+        "negate": False,
+        "regex": False,
+        "case_sensitive": False,
+        "pattern": "",
+        "target": "Archive/Test",
+        "rename_pattern": "",
+        "policy_type": "pattern",
+        "priority_raw": "75",
+        "action": "",
+        "halting": False,
+    }
+
+    # 1. Invalid metadata literal in compound clause
+    bad_size_err = modal._validate_draft_syntax(
+        {
+            **base_draft,
+            "conditions": [
+                {"field": "extension", "operator": "equals", "value": "pdf"},
+                {"field": "size", "operator": "metadata", "value": "not-a-valid-size"},
+            ],
+        }
+    )
+    assert bad_size_err is not None
+    assert "size" in bad_size_err.lower()
+
+    # 2. Unsafe ReDoS regex clause in compound draft
+    unsafe_regex_err = modal._validate_draft_syntax(
+        {
+            **base_draft,
+            "conditions": [
+                {"field": "name", "operator": "regex", "value": "(a+)+$"},
+            ],
+        }
+    )
+    assert unsafe_regex_err is not None
+    assert "regex" in unsafe_regex_err.lower() or "nested" in unsafe_regex_err.lower()
+
+    # 3. Valid compound metadata + regex draft returns None
+    valid_err = modal._validate_draft_syntax(
+        {
+            **base_draft,
+            "conditions": [
+                {"field": "extension", "operator": "equals", "value": "pdf"},
+                {"field": "size", "operator": "metadata", "value": "> 5MB"},
+                {"field": "name", "operator": "regex", "value": r"^INV-\d+$"},
+            ],
+        }
+    )
+    assert valid_err is None
+
+    # 4. Empty initial compound draft returns None so neutral prompt can display
+    empty_err = modal._validate_draft_syntax({**base_draft, "conditions": []})
+    assert empty_err is None
+
+
+@pytest.mark.anyio
+async def test_rule_edit_modal_live_preview_rejects_invalid_compound_size(
+    tmp_path: Path,
+):
+    """Verify RuleEditModal live preview displays validation error for an invalid compound size clause."""
+    from textual.widgets import Button
+
+    from tests.conftest import settle_tui
+
+    sample_pdf = tmp_path / "report.pdf"
+    sample_pdf.write_bytes(b"x" * 1024)
+
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path))
+    editor = RuleEditModal(
+        title="Test Compound Preview", settings=settings, base_dir=str(tmp_path)
+    )
+
+    async with app.run_test(size=(110, 36)) as pilot:
+        await settle_tui(app, pilot)
+        app.push_screen(editor)
+        await settle_tui(app, pilot)
+
+        editor.query_one("#select-rule-kind", Select).value = "policy"
+        await settle_tui(app, pilot)
+        editor.query_one("#sel-rule-match-mode", Select).value = "all"
+        await settle_tui(app, pilot)
+        editor.query_one("#btn-add-clause", Button).press()
+        await settle_tui(app, pilot)
+
+        editor.query_one("#sel-clause-field-0", Select).value = "extension"
+        editor.query_one("#sel-clause-op-0", Select).value = "equals"
+        editor.query_one("#input-clause-val-0", Input).value = "pdf"
+
+        editor.query_one("#sel-clause-field-1", Select).value = "size"
+        await settle_tui(app, pilot)
+        editor.query_one("#input-clause-val-1", Input).value = "not-a-valid-size"
+        await settle_tui(app, pilot, delay=0.25)
+
+        preview_text = str(editor.query_one("#lbl-rule-preview", Label).render())
+        assert "size" in preview_text.lower()
+        assert "✓ MATCH" not in preview_text

@@ -2779,3 +2779,107 @@ def test_hazel_and_dropit_import_combined_text_and_metadata_rules(tmp_path):
         )
         is True
     )
+
+
+def test_organize_rule_importer_multi_filter_size_parity(tmp_path):
+    """Verify OrganizeRuleImporter accepts size in multi-filter rules and preserves standalone size emission."""
+    from app.core.rule_importers import OrganizeRuleImporter
+
+    yaml_content = """
+rules:
+  - name: Large PDFs
+    locations: ~/Downloads
+    filters:
+      - extension: pdf
+      - size: '> 5MB'
+    actions:
+      - move: Archive/LargePDFs/
+
+  - name: Small Logs
+    locations: ~/Downloads
+    filters:
+      - extension: log
+      - not size: '> 10MB'
+    actions:
+      - move: Archive/SmallLogs/
+
+  - name: Standalone Huge Files
+    locations: ~/Downloads
+    filters:
+      - size: '> 100MB'
+    actions:
+      - move: Archive/Huge/
+
+  - name: Invalid Multi Size
+    locations: ~/Downloads
+    filters:
+      - extension: pdf
+      - size: 'not-a-valid-size'
+    actions:
+      - move: Archive/Invalid/
+"""
+    cfg = tmp_path / "organize_size_parity.yaml"
+    cfg.write_text(yaml_content, encoding="utf-8")
+
+    res = OrganizeRuleImporter().parse_file(cfg)
+
+    # All policies live under the ~/Downloads scope
+    all_policies = [
+        p
+        for bucket in res.folder_rule_scopes.values()
+        for p in bucket.get("POLICIES", [])
+    ]
+    by_target = {p["target_path"]: p for p in all_policies}
+
+    # 1. Multi-filter extension + size produces valid compound policy
+    assert "Archive/LargePDFs" in by_target
+    large_pdf = by_target["Archive/LargePDFs"]
+    assert large_pdf["match_mode"] == "all"
+    assert large_pdf["conditions"] == [
+        {"field": "extension", "operator": "equals", "value": ".pdf"},
+        {"field": "size", "operator": "metadata", "value": "> 5MB"},
+    ]
+
+    # 2. Negated size in multi-filter rule preserves negate=True
+    assert "Archive/SmallLogs" in by_target
+    small_log = by_target["Archive/SmallLogs"]
+    assert small_log["match_mode"] == "all"
+    assert small_log["conditions"] == [
+        {"field": "extension", "operator": "equals", "value": ".log"},
+        {"field": "size", "operator": "metadata", "value": "> 10MB", "negate": True},
+    ]
+
+    # 3. Single-filter size rule preserves standalone emission
+    assert "Archive/Huge" in by_target
+    huge = by_target["Archive/Huge"]
+    assert huge["type"] == "size"
+    assert huge["expression"] == "> 100MB"
+    assert "conditions" not in huge
+
+    # 4. Invalid size expression is still skipped with warning
+    assert "Archive/Invalid" not in by_target
+    assert len(res.warnings) == 1
+    assert "Invalid Multi Size" in res.warnings[0]
+
+    # 5. Clean multi-filter file produces zero warnings
+    clean_cfg = tmp_path / "organize_clean_size.yaml"
+    clean_cfg.write_text(
+        """
+rules:
+  - name: Large PDFs Clean
+    filters:
+      - extension: pdf
+      - size: '> 5MB'
+    actions:
+      - move: Archive/LargePDFs/
+""",
+        encoding="utf-8",
+    )
+    clean_res = OrganizeRuleImporter().parse_file(clean_cfg)
+    assert clean_res.warnings == []
+    assert clean_res.unsupported == []
+    assert len(clean_res.policies) == 1
+    assert clean_res.policies[0]["conditions"] == [
+        {"field": "extension", "operator": "equals", "value": ".pdf"},
+        {"field": "size", "operator": "metadata", "value": "> 5MB"},
+    ]
