@@ -701,12 +701,12 @@ def _emit_quarantine_hint_stderr(
         noun = "file" if q_files == 1 else "files"
         print(
             f"Quarantine holds: {q_files} held {noun} skipped. "
-            "Run 'smart-autosorter quarantine list' to review or release.",
+            "Run 'sortify quarantine list' to review or release.",
             file=sys.stderr,
         )
     elif q_dirs > 0:
         print(
-            "Tip: Run 'smart-autosorter quarantine list' to review quarantined items.",
+            "Tip: Run 'sortify quarantine list' to review quarantined items.",
             file=sys.stderr,
         )
 
@@ -1272,7 +1272,7 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                         print(outcome.describe(), file=sys.stderr)
                         if quarantined_count > 0:
                             print(
-                                "To review quarantined files, run: smart-autosorter quarantine list",
+                                "To review quarantined files, run: sortify quarantine list",
                                 file=sys.stderr,
                             )
                         else:
@@ -1289,7 +1289,7 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                         )
                     if not quiet and reversible_count > 0 and outcome.session_id:
                         print(
-                            "To undo this sort, run: smart-autosorter undo --latest",
+                            "To undo this sort, run: sortify undo --latest",
                             file=sys.stderr,
                         )
 
@@ -1664,7 +1664,7 @@ def handle_drop_command(args: argparse.Namespace, settings: AppSettings):
             exit_code=2,
             hint=(
                 "Provide one or more file/directory paths, or run "
-                "'smart-autosorter drop --tui' to open the DropZone."
+                "'sortify drop --tui' to open the DropZone."
             ),
         )
 
@@ -1912,7 +1912,7 @@ def handle_drop_command(args: argparse.Namespace, settings: AppSettings):
                 print(f"Hint: {recovery_hint}", file=sys.stderr)
             if reversible_count > 0 and batch_result.session_id:
                 print(
-                    "To undo this sort, run: smart-autosorter undo --latest",
+                    "To undo this sort, run: sortify undo --latest",
                     file=sys.stderr,
                 )
 
@@ -1921,14 +1921,14 @@ def handle_drop_command(args: argparse.Namespace, settings: AppSettings):
 
 _CLI_EXAMPLES = """\
 examples:
-  smart-autosorter                         open the full-screen TUI
-  smart-autosorter sort ~/Downloads --dry-run
+  sortify                                  open the full-screen TUI
+  sortify sort ~/Downloads --dry-run
                                            preview the plan without moving files
-  smart-autosorter sort ~/Downloads        sort the folder
-  smart-autosorter undo --latest           move the last sort's files back
-  smart-autosorter undo --list             list past sorts you can undo
+  sortify sort ~/Downloads                 sort the folder
+  sortify undo --latest                    move the last sort's files back
+  sortify undo --list                      list past sorts you can undo
 
-Run 'smart-autosorter <command> --help' for a command's options.
+Run 'sortify <command> --help' for a command's options.
 """
 
 
@@ -2002,7 +2002,7 @@ class SortifyArgumentParser(argparse.ArgumentParser):
         super().error(message)
 
 
-def build_parser(prog: str | None = "smart-autosorter") -> argparse.ArgumentParser:
+def build_parser(prog: str | None = "sortify") -> argparse.ArgumentParser:
     """Build and return the main command-line argument parser for Sortify."""
     parser = SortifyArgumentParser(
         prog=prog,
@@ -2327,7 +2327,7 @@ def _main_impl():
         "undo",
         "drop",
     )
-    # `smart-autosorter [flags] DIR`: a directory with no subcommand. Skip
+    # `sortify [flags] DIR`: a directory with no subcommand. Skip
     # values belonging to top-level options so flag arguments are not mistaken
     # for the legacy positional directory, and avoid popping subcommand typos
     # (such as `sortt /tmp`) by requiring no following positional token plus a
@@ -2449,7 +2449,7 @@ def _run_configured_main(args: Any, parser: Any, settings: AppSettings) -> None:
             json_mode=bool(getattr(args, "json", False)),
             error_code="TUI_UNSUPPORTED_SUBCOMMAND",
             hint=(
-                "Run 'smart-autosorter --tui' to launch the full-screen interface, "
+                "Run 'sortify --tui' to launch the full-screen interface, "
                 "or use --tui/--interactive with 'sort', 'scan', or 'drop'."
             ),
         )
@@ -2776,7 +2776,7 @@ def main():
         log_ref = f"log file '{log_file}'" if log_file else "the application log file"
         hint = (
             f"Inspect {log_ref} for the full traceback, or run "
-            "'smart-autosorter ledger status --failed' to review failed moves."
+            "'sortify ledger status --failed' to review failed moves."
         )
         emit_cli_error(
             str(exc) or type(exc).__name__,

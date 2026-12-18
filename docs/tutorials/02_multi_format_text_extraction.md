@@ -1,7 +1,7 @@
 # Multi-Format Text Extraction & Local Session Management
 
 ## 1. Context & Overview
-This notebook demonstrates the document ingestion layer of **Smart AutoSorter AI Pro**. 
+This notebook demonstrates the document ingestion layer of **Sortify**. 
 We will explore:
 1. **Local Session Management**: Initializing and managing the lifespan of an application run via `AppSession`.
 2. **Multi-Format Text Extraction**: Writing programmatically supported formats (`.txt`, `.csv`, `.docx`, `.xlsx`) to disk and extracting their text content safely.
@@ -19,7 +19,7 @@ import tempfile
 import docx
 import openpyxl
 
-# Core Smart AutoSorter imports
+# Core Sortify imports
 from app.config import Settings
 from app.core.db_conn import clear_connection_cache, get_db_connection
 from app.core.extractor import build_corpus_generator

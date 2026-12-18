@@ -3649,7 +3649,7 @@ def _summarize_batch_status(
 def _format_ledger_retry_hint(session_id: str | None = None) -> str:
     """Format a ledger retry recovery hint matching the CLI batch outcome contract."""
     target = f"--session-id {session_id}" if session_id else "--latest"
-    return f"Run 'smart-autosorter ledger retry {target}' to retry failed moves."
+    return f"Run 'sortify ledger retry {target}' to retry failed moves."
 
 
 def start_all_daemons(

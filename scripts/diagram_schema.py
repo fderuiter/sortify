@@ -547,7 +547,7 @@ def _create_core_architecture_spec() -> ComponentDiagramSpec:
     """Build core_architecture diagram specification."""
     return ComponentDiagramSpec(
         id="core_architecture",
-        title="Smart AutoSorter AI Pro Full System Architecture",
+        title="Sortify Full System Architecture",
         diagram_type="flowchart",
         direction="TD",
         subgraphs=[
@@ -2176,7 +2176,7 @@ def _create_contributor_onboarding_spec() -> ComponentDiagramSpec:
                 label="Install Hooks: uv run python scripts/install_git_hooks.py",
             ),
             DiagramNode(id="D", label="Run Test Suite: uv run pytest"),
-            DiagramNode(id="E", label="Run CLI Demo: uv run smart-autosorter --demo"),
+            DiagramNode(id="E", label="Run CLI Demo: uv run sortify --demo"),
             DiagramNode(
                 id="F",
                 label="Run Docs Check: uv run python scripts/generate_docs.py --check",

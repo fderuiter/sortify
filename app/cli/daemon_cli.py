@@ -1025,7 +1025,7 @@ def handle_daemon_command(
         validate_headless_duplicate_mode(args, settings)
         if not explicit_dir:
             emit_cli_error(
-                "Error: 'daemon start' requires an explicit target directory (e.g. 'smart-autosorter daemon start ~/Downloads' or '--target ~/Downloads').",
+                "Error: 'daemon start' requires an explicit target directory (e.g. 'sortify daemon start ~/Downloads' or '--target ~/Downloads').",
                 json_mode=json_output,
                 exit_code=EXIT_USAGE_ERROR,
             )

@@ -4,9 +4,9 @@ description: Complete Sortify user guide covering first-run AI consent, TUI and 
 
 # User Guide
 
-Smart AutoSorter AI Pro organizes a folder of documents into a generated folder tree. You can drive it from the full-screen terminal interface (TUI) or from the command line, and every run can be undone.
+Sortify organizes a folder of documents into a generated folder tree. You can drive it from the full-screen terminal interface (TUI) or from the command line, and every run can be undone.
 
-The examples below use `smart-autosorter`. When running from a source checkout, prefix each command with `uv run`.
+The examples below use `sortify`. When running from a source checkout, prefix each command with `uv run`.
 
 ## First Run and AI Consent
 <a id="first-run-steps--setup-wizard"></a>
@@ -20,32 +20,32 @@ Declining is fine. Sorting still works offline using TF-IDF keyword clustering (
 ### From the command line
 - Grant consent, persist your preference across restarts, verify or download the local ONNX model with terminal progress, and select a workspace in interactive terminals (or combine directly with `scan`, `sort`, `drop`, or `daemon`):
   ```bash
-  smart-autosorter --accept-ai-consent
-  smart-autosorter scan ~/Downloads --accept-ai-consent
-  smart-autosorter sort ~/Downloads --accept-ai-consent
+  sortify --accept-ai-consent
+  sortify scan ~/Downloads --accept-ai-consent
+  sortify sort ~/Downloads --accept-ai-consent
   ```
 - Save AI consent without downloading model weights right away (for metered or offline networks), falling back cleanly to local keyword/TF-IDF clustering:
   ```bash
-  smart-autosorter scan ~/Downloads --accept-ai-consent --defer-model-download
+  sortify scan ~/Downloads --accept-ai-consent --defer-model-download
   ```
 - Decline AI consent, persist that preference across restarts, and stay 100% offline:
   ```bash
-  smart-autosorter --decline-ai-consent
+  sortify --decline-ai-consent
   ```
 - In scripts or headless CI environments, add `--non-interactive` so no workspace prompt or TUI dialog waits for input:
   ```bash
-  smart-autosorter --accept-ai-consent --non-interactive
+  sortify --accept-ai-consent --non-interactive
   ```
 - Manage local model weights directly at any time with the `model` subcommand:
   ```bash
-  smart-autosorter model status
-  smart-autosorter model download --proxy http://proxy.example.com:8080
-  smart-autosorter model verify
-  smart-autosorter model remove
+  sortify model status
+  sortify model download --proxy http://proxy.example.com:8080
+  sortify model verify
+  sortify model remove
   ```
 
 ### In the terminal interface
-The wizard opens automatically on first launch of `smart-autosorter`:
+The wizard opens automatically on first launch of `sortify`:
 1. **AI Consent & Live Model Status**: Use `[Tab]` / `[Shift+Tab]` to focus the AI Consent switch (`#switch-consent`), then press `[Space]` or `[Enter]` to toggle consent. The wizard inspects your local model directory and ONNX Runtime availability on launch and shows whether semantic AI is **Verified** (`[AI: Active]`), **Downloading**, **Missing**, or in `[AI: Fallback]` when `smart-autosorter[ml]` (`onnxruntime`) is not installed (`#lbl-wizard-model-status`).
 2. **Proxy & Deferred Download Options**: Optionally enter a corporate HTTP/HTTPS proxy URL (`#input-wizard-proxy`) or check **Defer model download (metered or offline network)** (`#chk-defer-download`) to skip background transfers and sort immediately using offline keyword/TF-IDF rules.
 3. **Workspace Directory & Quick Presets**: Enter the target directory path (`#input-dir`), or choose a quick preset button:
@@ -59,7 +59,7 @@ The wizard opens automatically on first launch of `smart-autosorter`:
 Reopen the wizard any time with `[Ctrl+W]`, or open the **Model Manager** directly with `[Ctrl+G]` (also available in the Command Palette via `[Ctrl+K]`).
 
 ### AI Status Bar Badges
-The TUI status bar and `smart-autosorter model status` distinguish four runtime AI states:
+The TUI status bar and `sortify model status` distinguish four runtime AI states:
 - `[AI: Active]`: AI consent is enabled, cryptographically verified ONNX model weights exist on disk, and `onnxruntime` (`smart-autosorter[ml]`) is installed and healthy.
 - `[AI: Downloading XX%]`: AI consent is enabled and local model weights are downloading in the background while keyword/TF-IDF clustering remains available.
 - `[AI: Fallback]`: AI consent is enabled, but verified model weights are missing/deferred/degraded or `onnxruntime` (`smart-autosorter[ml]`) is not installed (sorting continues locally with keyword rules and TF-IDF vectors).
@@ -67,10 +67,10 @@ The TUI status bar and `smart-autosorter model status` distinguish four runtime 
 
 ## Sorting a Folder
 
-By default, workspace scans (`scan`, `sort`, and the TUI) inspect **top-level files only** (`SCAN_MAX_DEPTH = 0`) so already-organized category subfolders are not re-clustered on repeat runs. When `ScanFilter` skips subfolders, hidden files, ignored extensions, protected paths, or quarantine directories, the TUI plan tree and CLI output display exact exclusion counts and offer a direct `[D]` action (or `--max-depth`) to include nested subfolders. By contrast, `smart-autosorter drop` (and the TUI Drop Zone) recursively expands any dropped folder (`max_depth = None`) because dropped folders are explicit triage inputs.
+By default, workspace scans (`scan`, `sort`, and the TUI) inspect **top-level files only** (`SCAN_MAX_DEPTH = 0`) so already-organized category subfolders are not re-clustered on repeat runs. When `ScanFilter` skips subfolders, hidden files, ignored extensions, protected paths, or quarantine directories, the TUI plan tree and CLI output display exact exclusion counts and offer a direct `[D]` action (or `--max-depth`) to include nested subfolders. By contrast, `sortify drop` (and the TUI Drop Zone) recursively expands any dropped folder (`max_depth = None`) because dropped folders are explicit triage inputs.
 
 ### In the terminal interface
-1. Start the app with `smart-autosorter` (or `smart-autosorter --tui`).
+1. Start the app with `sortify` (or `sortify --tui`).
 2. Press `[Ctrl+B]` to choose one or more source folders, then `[Ctrl+S]` to scan. The proposed folder tree appears; nothing has moved yet. If top-level scanning finds `0` matching files because subfolders were skipped at `Max Scan Depth = 0`, press `[D]` (or select the subfolder-scan tree action) to rescan nested subfolders at depth `5`.
 3. Review the plan. `[Ctrl+F]` searches the tree (press `[Enter]`, `[Down]`, or `[Esc]` inside the search box to return focus to the tree while keeping the filter active, and press `[Esc]` again on the tree to clear the filter), `[Space]` selects items for batch edits, `[X]` / `[I]` excludes or includes items in the plan, `[Ctrl+L]` locks a file in place, `[F2]` renames a file or folder category node, `[Ctrl+N]` creates a folder, and `[Ctrl+R]` opens the active rule manager modal. Press `[R]` to reassign selected files or the active item to a target folder (if a text input field such as the search box is focused, defocus it first before pressing `[F2]`, `[Ctrl+R]`, or `[R]`; see [Keyboard Shortcuts](keyboard_shortcuts.md)). You can also press `[Ctrl+K]` to open the [Command Palette](#command-palette) for command discovery and to trigger all system actions without memorizing keybindings.
 4. Press `[Ctrl+E]` to execute. You can review duplicates first, and an audit report is shown when the moves finish.
@@ -85,23 +85,23 @@ When compliance policies or the sensitivity classifier place sensitive files on 
 - **TUI Vault Workflow (`[Ctrl+U]`)**: Press `[Ctrl+U]` from the main screen or select **Quarantine Vault** from the post-sort audit report to open the Quarantine Vault modal. The status filter defaults to **Active Holds** and lets you filter by **All Statuses**, **Staged**, **Quarantined**, **Manual Review**, **In Inspection**, **Redacted**, **Archived**, **Unarchived**, **Released**, or **Dismissed**. Select one or more rows to **Release (`[r]`)** to a destination folder, **Dismiss (`[d]`)** (restoring to the original source or moving to OS Trash), or **Re-inspect (`[i]`)**.
 - **CLI Quarantine Commands**:
 ```bash
-smart-autosorter quarantine list [--status ACTIVE|ALL|STAGED|QUARANTINED|MANUAL_REVIEW_REQUIRED|IN_INSPECTION|REDACTED|ARCHIVED|UNARCHIVED|RELEASED|DISMISSED] [--base-dir DIR] [--json]
-smart-autosorter quarantine inspect <JOB_ID> [--json]
-smart-autosorter quarantine process <JOB_ID ...> [--timeout 300] [--json]
-smart-autosorter quarantine release <JOB_ID ...> [--dest-dir DIR] [--conflict-policy rename|skip|overwrite] [--allow-external-dest] [--json]
-smart-autosorter quarantine dismiss <JOB_ID ...> [--restore-source | --trash] [--yes] [--json]
+sortify quarantine list [--status ACTIVE|ALL|STAGED|QUARANTINED|MANUAL_REVIEW_REQUIRED|IN_INSPECTION|REDACTED|ARCHIVED|UNARCHIVED|RELEASED|DISMISSED] [--base-dir DIR] [--json]
+sortify quarantine inspect <JOB_ID> [--json]
+sortify quarantine process <JOB_ID ...> [--timeout 300] [--json]
+sortify quarantine release <JOB_ID ...> [--dest-dir DIR] [--conflict-policy rename|skip|overwrite] [--allow-external-dest] [--json]
+sortify quarantine dismiss <JOB_ID ...> [--restore-source | --trash] [--yes] [--json]
 ```
 
 ### From the command line
 ```bash
-smart-autosorter --demo                              # seed sandbox/demo_workspace and run an undoable demo sort
-smart-autosorter scan ~/Downloads                    # print the proposed folder tree (top-level files by default)
-smart-autosorter scan ~/Downloads --max-depth 2      # include nested subfolders up to 2 levels deep
-smart-autosorter scan ~/Downloads --json             # the same plan + scan_diagnostics as JSON, for scripts
-smart-autosorter sort ~/Downloads --dry-run          # verify the plan without moving
-smart-autosorter sort ~/Downloads                    # sort in place
-smart-autosorter sort ~/Downloads --preserve-hierarchy  # keep relative subfolder paths (auto-promotes depth 0 -> 5)
-smart-autosorter sort ~/Downloads --dest-dir ~/Sorted
+sortify --demo                              # seed sandbox/demo_workspace and run an undoable demo sort
+sortify scan ~/Downloads                    # print the proposed folder tree (top-level files by default)
+sortify scan ~/Downloads --max-depth 2      # include nested subfolders up to 2 levels deep
+sortify scan ~/Downloads --json             # the same plan + scan_diagnostics as JSON, for scripts
+sortify sort ~/Downloads --dry-run          # verify the plan without moving
+sortify sort ~/Downloads                    # sort in place
+sortify sort ~/Downloads --preserve-hierarchy  # keep relative subfolder paths (auto-promotes depth 0 -> 5)
+sortify sort ~/Downloads --dest-dir ~/Sorted
 ```
 
 Global flags (`--json`, `-q` / `--quiet`, `--no-color`, `--accept-ai-consent`, `--decline-ai-consent`, `--defer-model-download`, `--skip-wizard`, `--non-interactive`, `--tui` / `--interactive`, and `--settings-file` / `--profile`) work identically whether placed before or after any top-level or nested subcommand (`sort`, `scan`, `config`, `daemon`, `undo`, `drop`, `ledger`, `quarantine`, `model`, and `rules`).
@@ -160,39 +160,39 @@ Clustering groups documents with similar wording and names each folder after its
 
 ## Supported File Formats
 
-Text is extracted from `.txt`, `.docx`, `.pptx`, `.odt`, `.rtf`, `.eml`, `.csv`, `.tsv`, `.xlsx`, `.xls`, `.pdf`, and structured text formats (`.md`, `.rst`, `.log`, `.json`, `.yaml`, `.yml`, `.html`, `.xml`). With the optional `ml` extra installed (`uv sync --extra ml`), images (`.png`, `.jpg`, `.jpeg`, `.bmp`, `.tiff`, `.webp`) are read with EasyOCR in strictly offline mode (`download_enabled=False`, requiring pre-provisioned `.pth` weights in `~/.EasyOCR/model` or `EASYOCR_MODULE_PATH`) and audio (`.mp3`, `.wav`, `.m4a`) is transcribed with `openai-whisper` (which requires `ffmpeg` and `whisper` on your `PATH`). Inspect local engine readiness anytime with `smart-autosorter model status` or `[Ctrl+G]` in the TUI. Every other file type is still sorted into an extension category folder.
+Text is extracted from `.txt`, `.docx`, `.pptx`, `.odt`, `.rtf`, `.eml`, `.csv`, `.tsv`, `.xlsx`, `.xls`, `.pdf`, and structured text formats (`.md`, `.rst`, `.log`, `.json`, `.yaml`, `.yml`, `.html`, `.xml`). With the optional `ml` extra installed (`uv sync --extra ml`), images (`.png`, `.jpg`, `.jpeg`, `.bmp`, `.tiff`, `.webp`) are read with EasyOCR in strictly offline mode (`download_enabled=False`, requiring pre-provisioned `.pth` weights in `~/.EasyOCR/model` or `EASYOCR_MODULE_PATH`) and audio (`.mp3`, `.wav`, `.m4a`) is transcribed with `openai-whisper` (which requires `ffmpeg` and `whisper` on your `PATH`). Inspect local engine readiness anytime with `sortify model status` or `[Ctrl+G]` in the TUI. Every other file type is still sorted into an extension category folder.
 
 ## Undoing a Run
 
 Every run is recorded as a session that can be rolled back:
 ```bash
-smart-autosorter undo --list           # show recent sessions
-smart-autosorter undo --latest         # roll back the most recent run
-smart-autosorter undo --session-id ID  # roll back a specific run
+sortify undo --list           # show recent sessions
+sortify undo --latest         # roll back the most recent run
+sortify undo --session-id ID  # roll back a specific run
 ```
 In the TUI, `[Ctrl+Y]` opens the history view.
 
 ## Settings
 
-View settings with `smart-autosorter config --show`, and change one with `config --set KEY VALUE`. Settings are stored in `~/.autosorter/settings.json`; command-line flags override them for a single run. In the TUI, `[Ctrl+O]` opens the settings dialog.
+View settings with `sortify config --show`, and change one with `config --set KEY VALUE`. Settings are stored in `~/.autosorter/settings.json`; command-line flags override them for a single run. In the TUI, `[Ctrl+O]` opens the settings dialog.
 
 ### Exclusion list (stop words)
 Stop words are common terms (e.g. 'the', 'and', 'for') ignored when analyzing document text. They don't filter file types. List and set settings accept either a comma-separated string or a JSON array:
 ```bash
-smart-autosorter config --set STOP_WORDS "word1,word2,word3"
-smart-autosorter config --set STOP_WORDS '["word1", "word2", "word3"]'
+sortify config --set STOP_WORDS "word1,word2,word3"
+sortify config --set STOP_WORDS '["word1", "word2", "word3"]'
 ```
 
 ### Cleaning up empty folders
 When enabled, folders left empty after sorting are removed.
 ```bash
-smart-autosorter config --set CLEANUP_EMPTY_FOLDERS true
+sortify config --set CLEANUP_EMPTY_FOLDERS true
 ```
 
 ### AI consent
 ```bash
-smart-autosorter config --set AI_CONSENT_GRANTED true
-smart-autosorter config --set AI_CONSENT_GRANTED null
+sortify config --set AI_CONSENT_GRANTED true
+sortify config --set AI_CONSENT_GRANTED null
 ```
 
 ## Rule Migration and Export
@@ -218,10 +218,10 @@ In the terminal interface (TUI):
 
 From the headless CLI, inspect and stage starter packs directly:
 ```bash
-smart-autosorter rules templates list --folder ~/Downloads --json
-smart-autosorter rules templates apply media_downloads screenshots_captures --folder ~/Downloads --dry-run
-smart-autosorter rules templates apply media_downloads --folder ~/Downloads --disabled
-smart-autosorter rules templates apply developer_workspace --folder ~/Code --enable
+sortify rules templates list --folder ~/Downloads --json
+sortify rules templates apply media_downloads screenshots_captures --folder ~/Downloads --dry-run
+sortify rules templates apply media_downloads --folder ~/Downloads --disabled
+sortify rules templates apply developer_workspace --folder ~/Code --enable
 ```
 
 ### Active Rule Manager
@@ -288,31 +288,31 @@ The **Import External Rules** modal lets you import rules from third-party tools
 You can inspect, add, remove, enable, disable, import, and export rules from scripts or CI—globally, scoped to a folder (`--folder`), or inside a named profile (`--profile` / `--settings-file` across all CLI commands, sharing `store.db` undo history and ONNX models in `~/.autosorter/`):
 ```bash
 # List, add, disable, re-enable, or remove rules (supports --folder, --profile, --settings-file, and --json)
-smart-autosorter rules list --folder ~/Downloads --json
-smart-autosorter rules add invoice Finances/Invoices --folder ~/Downloads
-smart-autosorter rules disable "q1 tax report" --kind learned --folder ~/Downloads
-smart-autosorter rules enable "q1 tax report" --kind learned --folder ~/Downloads
-smart-autosorter rules remove invoice --folder ~/Downloads
+sortify rules list --folder ~/Downloads --json
+sortify rules add invoice Finances/Invoices --folder ~/Downloads
+sortify rules disable "q1 tax report" --kind learned --folder ~/Downloads
+sortify rules enable "q1 tax report" --kind learned --folder ~/Downloads
+sortify rules remove invoice --folder ~/Downloads
 
 # Run sorting or scanning with a named profile (~/.autosorter/profiles/work.json)
-smart-autosorter sort ~/Downloads --profile work --dry-run
+sortify sort ~/Downloads --profile work --dry-run
 
 # Preview converted paths, skipped clauses, and conflicts without modifying settings
-smart-autosorter rules import ~/Exports/profile.ini --dry-run
-smart-autosorter rules import ~/Exports/organize.yaml --dry-run
+sortify rules import ~/Exports/profile.ini --dry-run
+sortify rules import ~/Exports/organize.yaml --dry-run
 
 # Import external rules disabled for review (default) with conflict resolution overrides
-smart-autosorter rules import ~/Exports/rules.hazelrules --conflict-strategy keep_existing --resolve invoice=overwrite
+sortify rules import ~/Exports/rules.hazelrules --conflict-strategy keep_existing --resolve invoice=overwrite
 
 # Import new rules enabled immediately and emit structured JSON output
-smart-autosorter rules import ~/Exports/rules.hazelrules --enable --json
+sortify rules import ~/Exports/rules.hazelrules --enable --json
 
 # Restore a lossless Sortify JSON v2 backup (preserves active, disabled, learned, extension, compound, and folder-scoped rules)
-smart-autosorter rules import ./backup_rules.json
+sortify rules import ./backup_rules.json
 
 # Export rules to Sortify JSON v2, Hazel (.hazelrules), or DropIt (.ini)
-smart-autosorter rules export ./backup_rules.json
-smart-autosorter rules export ./dropit_rules.ini --format dropit_ini --folder ~/Downloads
+sortify rules export ./backup_rules.json
+sortify rules export ./dropit_rules.ini --format dropit_ini --folder ~/Downloads
 ```
 
 ### Conflict Resolution
@@ -341,7 +341,7 @@ The **Export Active Rules** modal (`ExportRulesModal`) and `rules export` CLI co
 #### Export Workflow
 1. Select your target format from the **Export Format** dropdown (`sortify_json`, `hazel`, or `dropit_ini`). The destination filename extension (`.json`, `.hazelrules`, or `.ini`), preflight rule summary, and any fail-closed skipped-rules callout update immediately.
 2. Enter the target file path in the **Destination File Path** field (`#input-export-path`).
-3. Select **Export N Rules** (`#btn-do-export`) or press `[Enter]`. For scripted exports, `smart-autosorter rules export <path> --dry-run --json` previews exact `written_count`, per-store counts, `skipped_count`, and `skipped_rules` before writing.
+3. Select **Export N Rules** (`#btn-do-export`) or press `[Enter]`. For scripted exports, `sortify rules export <path> --dry-run --json` previews exact `written_count`, per-store counts, `skipped_count`, and `skipped_rules` before writing.
 
 #### Path Validation and Safety Guards
 Destination paths are validated before writing:
@@ -355,9 +355,9 @@ For an end-to-end offline walkthrough of `daemon run-all --dry-run`, `daemon sta
 
 The daemon watches a folder and sorts new files as they arrive:
 ```bash
-smart-autosorter daemon start ~/Downloads
-smart-autosorter daemon status
-smart-autosorter daemon stop
+sortify daemon start ~/Downloads
+sortify daemon status
+sortify daemon stop
 ```
 `pause`, `resume`, `health`, `metrics`, and `list` are also available.
 
@@ -365,11 +365,11 @@ smart-autosorter daemon stop
 
 When multiple folders are configured in `WATCH_DIRECTORIES` (via config or the TUI **Background Watchers & Daemon Manager** `[Ctrl+T]`), you can manage every isolated watcher together or run a single bounded sweep:
 ```bash
-smart-autosorter daemon start --all
-smart-autosorter daemon pause --all
-smart-autosorter daemon resume --all
-smart-autosorter daemon stop --all
-smart-autosorter daemon run-all
+sortify daemon start --all
+sortify daemon pause --all
+sortify daemon resume --all
+sortify daemon stop --all
+sortify daemon run-all
 ```
 - Batch lifecycle commands (`--all`) are idempotent: `daemon start --all` skips folders that already have a live watcher PID instead of failing the batch, and every command supports `--json` for structured per-folder reporting.
 - `daemon run-all` executes a single bounded sorting pass across every folder in `WATCH_DIRECTORIES`, honoring per-folder `FolderLock` concurrency guards and scoped rules (`--dry-run` and `--flush-trash` are supported).
@@ -379,15 +379,15 @@ smart-autosorter daemon run-all
 All OS startup and timer registrations run strictly at **user scope** (no administrator or root privileges required) and work for both packaged binaries and source checkouts:
 ```bash
 # Automatically launch all WATCH_DIRECTORIES watchers at user login
-smart-autosorter daemon autostart enable
-smart-autosorter daemon autostart status
-smart-autosorter daemon autostart disable
+sortify daemon autostart enable
+sortify daemon autostart status
+sortify daemon autostart disable
 
 # Schedule periodic multi-folder sweeps (every-30m, hourly, daily, weekly)
-smart-autosorter daemon schedule set daily --time 02:00
-smart-autosorter daemon schedule set weekly --day sun --time 03:30
-smart-autosorter daemon schedule status
-smart-autosorter daemon schedule clear
+sortify daemon schedule set daily --time 02:00
+sortify daemon schedule set weekly --day sun --time 03:30
+sortify daemon schedule status
+sortify daemon schedule clear
 ```
 - **macOS**: writes user-level `launchd` LaunchAgents under `~/Library/LaunchAgents/`.
 - **Linux**: writes `systemd --user` units/timers under `~/.config/systemd/user/` (with XDG `~/.config/autostart/` fallback for login autostart, or `--backend xdg`).

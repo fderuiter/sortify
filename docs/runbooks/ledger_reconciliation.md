@@ -1,6 +1,6 @@
 # Operational Runbook: Transaction Ledger Reconciliation and Recovery
 
-This operational runbook provides authoritative standard operating procedures (SOP) for system administrators and operators managing Sortify (`smart-autosorter`) in headless batch processing and daemon environments.
+This operational runbook provides authoritative standard operating procedures (SOP) for system administrators and operators managing Sortify (`sortify`) in headless batch processing and daemon environments.
 
 When headless sorting jobs or background daemon tasks are interrupted—due to system restarts, process termination, hardware faults, or out-of-memory events—uncommitted file transitions may remain in the transaction ledger. This runbook details how to inspect ledger state, execute automated headless reconciliation, resolve conflicts across all terminal transaction statuses, and safely clean up stale lock files.
 
@@ -43,7 +43,7 @@ Sortify implements an append-only canonical move ledger (`moves` table, ADR 0006
 
 ## Transaction Lifecycle and State Transitions
 
-Defined in `app/core/moves.py`, `MoveLedger` persists four canonical states (`intent`, `done`, `verified`, `failed`) and surfaces operator-facing status codes in `smart-autosorter ledger`:
+Defined in `app/core/moves.py`, `MoveLedger` persists four canonical states (`intent`, `done`, `verified`, `failed`) and surfaces operator-facing status codes in `sortify ledger`:
 
 ```
                   +-------------------------+
@@ -86,11 +86,11 @@ Transitions are strictly validated by `_ALLOWED_FROM` in `app/core/moves.py`:
 
 ## CLI Reference and Practical Invocations
 
-The `smart-autosorter ledger` command group is defined in `app/cli/ledger_cli.py`. Operators use these subcommands for non-interactive maintenance and batch session recovery.
+The `sortify ledger` command group is defined in `app/cli/ledger_cli.py`. Operators use these subcommands for non-interactive maintenance and batch session recovery.
 
 ### Common Flags
 
-These flags apply to `smart-autosorter ledger` and all its subcommands:
+These flags apply to `sortify ledger` and all its subcommands:
 
 - `--ledger-db PATH`: Optional path to a standalone SQLite database file containing a `moves` table. Defaults to the unified application store (`~/.autosorter/sortify.db` or `$AUTOSORTER_APP_DIR/sortify.db`).
 - `-q`, `--quiet`: Suppress human-readable informational banners and status summaries.
@@ -116,7 +116,7 @@ Inspect pending, interrupted, or failed transaction entries currently recorded i
 
 1. **Check all incomplete, pending, or failed entries across all sessions:**
    ```bash
-   smart-autosorter ledger status
+   sortify ledger status
    ```
    *Example Output:*
    ```text
@@ -127,17 +127,17 @@ Inspect pending, interrupted, or failed transaction entries currently recorded i
 
 2. **Filter by specific session ID:**
    ```bash
-   smart-autosorter ledger status --session-id "sess_9a8b1c"
+   sortify ledger status --session-id "sess_9a8b1c"
    ```
 
 3. **Filter exclusively for failed or conflicted records:**
    ```bash
-   smart-autosorter ledger status --failed
+   sortify ledger status --failed
    ```
 
 4. **Structured JSON output for pipeline automation:**
    ```bash
-   smart-autosorter ledger status --json
+   sortify ledger status --json
    ```
    *Example JSON Output:*
    ```json
@@ -180,7 +180,7 @@ Reconciliation scans all non-terminal transactions (`PENDING` and `MOVED_PHYSICA
 
 1. **Standard headless reconciliation:**
    ```bash
-   smart-autosorter ledger reconcile
+   sortify ledger reconcile
    ```
    *Example Output:*
    ```text
@@ -189,7 +189,7 @@ Reconciliation scans all non-terminal transactions (`PENDING` and `MOVED_PHYSICA
 
 2. **Headless cron execution with JSON telemetry:**
    ```bash
-   smart-autosorter ledger reconcile --json --quiet
+   sortify ledger reconcile --json --quiet
    ```
    *Example JSON Output:*
    ```json
@@ -220,12 +220,12 @@ Remove finalized, completed, aborted, or failed transaction entries from the sid
 
 1. **Purge all completed records across all sessions:**
    ```bash
-   smart-autosorter ledger purge --completed
+   sortify ledger purge --completed
    ```
 
 2. **Non-interactive batch script purge with `--force`:**
    ```bash
-   smart-autosorter ledger purge --session-id "sess_9a8b1c" --failed --force --json
+   sortify ledger purge --session-id "sess_9a8b1c" --failed --force --json
    ```
    *Example JSON Output:*
    ```json
@@ -241,7 +241,7 @@ Remove finalized, completed, aborted, or failed transaction entries from the sid
 
 3. **Purge all aborted transactions without touching conflicted or missing records:**
    ```bash
-   smart-autosorter ledger purge --aborted --force
+   sortify ledger purge --aborted --force
    ```
 
 ---
@@ -264,7 +264,7 @@ Export session history and transaction audit logs from the application database 
 
 1. **Export session audit trail to CSV:**
    ```bash
-   smart-autosorter ledger export --session-id "sess_9a8b1c" --csv -o /var/log/sortify/audit_sess_9a8b1c.csv
+   sortify ledger export --session-id "sess_9a8b1c" --csv -o /var/log/sortify/audit_sess_9a8b1c.csv
    ```
    *Example Output:*
    ```text
@@ -273,7 +273,7 @@ Export session history and transaction audit logs from the application database 
 
 2. **Export all sessions to JSON formatted audit report:**
    ```bash
-   smart-autosorter ledger export --format json -o /var/log/sortify/full_audit.json --json
+   sortify ledger export --format json -o /var/log/sortify/full_audit.json --json
    ```
 
 ---
@@ -334,11 +334,11 @@ An aborted state occurs under two distinct scenarios:
   2. The database retains the source file path. The source file is completely intact.
   3. Re-queue or re-run sorting on the source directory:
      ```bash
-     smart-autosorter sort /data/staging
+     sortify sort /data/staging
      ```
   4. Purge the aborted ledger entry:
      ```bash
-     smart-autosorter ledger purge --aborted --force
+     sortify ledger purge --aborted --force
      ```
 
 #### Scenario B: Duplicate destination safely removed
@@ -360,7 +360,7 @@ A conflict failure indicates that Sortify prevented silent data overwrite or dat
 - **Resolution Path**:
   1. Identify the conflicting paths from ledger status:
      ```bash
-     smart-autosorter ledger status --failed --json
+     sortify ledger status --failed --json
      ```
   2. Inspect and compare both files manually using checksums or diff tools:
      ```bash
@@ -377,11 +377,11 @@ A conflict failure indicates that Sortify prevented silent data overwrite or dat
        ```
   4. Re-run reconciliation to update the ledger:
      ```bash
-     smart-autosorter ledger reconcile
+     sortify ledger reconcile
      ```
   5. Once resolved, purge failed entries from the ledger:
      ```bash
-     smart-autosorter ledger purge --failed --force
+     sortify ledger purge --failed --force
      ```
 
 #### Scenario B: Duplicate destination could not be removed
@@ -395,7 +395,7 @@ A conflict failure indicates that Sortify prevented silent data overwrite or dat
      ```
   2. Release any locking processes or adjust permissions (`chmod +w /data/sorted/Reports/report.pdf`).
   3. Remove the duplicate destination file manually.
-  4. Run `smart-autosorter ledger reconcile` again.
+  4. Run `sortify ledger reconcile` again.
 
 ---
 
@@ -415,23 +415,23 @@ A conflict failure indicates that Sortify prevented silent data overwrite or dat
   2. If the volume was detached, remount the volume and re-run reconciliation:
      ```bash
      mount -a
-     smart-autosorter ledger reconcile
+     sortify ledger reconcile
      ```
   3. If the file was intentionally deleted out-of-band:
      - Export an audit record of the event:
        ```bash
-       smart-autosorter ledger export --csv -o /var/log/sortify/missing_files_audit.csv
+       sortify ledger export --csv -o /var/log/sortify/missing_files_audit.csv
        ```
      - Purge the missing record from the ledger:
        ```bash
-       smart-autosorter ledger purge --failed --force
+       sortify ledger purge --failed --force
        ```
 
 ---
 
 ## Stale Daemon Lock and IPC Socket Recovery
 
-Background directory watching daemons (`smart-autosorter daemon start`) manage an IPC server and write lock files to prevent duplicate daemon processes on the same directory tree.
+Background directory watching daemons (`sortify daemon start`) manage an IPC server and write lock files to prevent duplicate daemon processes on the same directory tree.
 
 ### Lock Mechanics & File Locations
 
@@ -495,7 +495,7 @@ tasklist /FI "PID eq 48219"
   - **DO NOT delete the lock files.**
   - If you need to stop the daemon, send a graceful shutdown signal:
     ```bash
-    smart-autosorter daemon stop --target /data/staging
+    sortify daemon stop --target /data/staging
     # Or send SIGTERM:
     kill -15 48219
     ```
@@ -515,7 +515,7 @@ rm -f /data/staging/.autosorter.sock
 rm -f /data/staging/.autosorter.pid
 ```
 
-*(Note: Starting the daemon via `smart-autosorter daemon start /data/staging` also checks process liveness automatically using `is_process_alive()` in `app/core/ipc.py:L20-L53` and will automatically clean stale lock files if the previous process is dead).*
+*(Note: Starting the daemon via `sortify daemon start /data/staging` also checks process liveness automatically using `is_process_alive()` in `app/core/ipc.py:L20-L53` and will automatically clean stale lock files if the previous process is dead).*
 
 ---
 

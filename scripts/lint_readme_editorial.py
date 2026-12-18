@@ -143,6 +143,26 @@ def collect_heading_slugs(markdown: str) -> set[str]:
     return slugs
 
 
+def lint_retired_brands(path: Path) -> list[str]:
+    """Check a Markdown or SVG file for retired product brand names."""
+    errors: list[str] = []
+    try:
+        rel = path.relative_to(REPO_ROOT).as_posix()
+    except ValueError:
+        rel = path.as_posix()
+    text = path.read_text(encoding="utf-8")
+    is_svg = path.suffix.lower() == ".svg"
+
+    for line_no, line in enumerate(text.splitlines(), start=1):
+        brand_line = html.unescape(line).replace("\u00a0", " ") if is_svg else line
+        for match in RETIRED_BRAND_RE.finditer(brand_line):
+            errors.append(
+                f"{rel}:{line_no}: retired product name '{match.group(0)}' (use 'Sortify')"
+            )
+
+    return errors
+
+
 def lint_text_file(path: Path, is_readme: bool = False) -> list[str]:
     """Check a Markdown or SVG file for typography, buzzword, brand drift, and structure issues."""
     errors: list[str] = []
@@ -156,15 +176,7 @@ def lint_text_file(path: Path, is_readme: bool = False) -> list[str]:
         for token, label in DASH_PATTERNS:
             if token in line:
                 errors.append(f"{rel}:{line_no}: forbidden {label}")
-        brand_line = (
-            html.unescape(line).replace("\u00a0", " ")
-            if path.suffix.lower() == ".svg"
-            else line
-        )
-        for match in RETIRED_BRAND_RE.finditer(brand_line):
-            errors.append(
-                f"{rel}:{line_no}: retired product name '{match.group(0)}' (use 'Sortify')"
-            )
+    errors.extend(lint_retired_brands(path))
 
     prose = strip_fenced_code(text) if path.suffix == ".md" else text
     word_re = re.compile(
@@ -210,39 +222,70 @@ def lint_text_file(path: Path, is_readme: bool = False) -> list[str]:
     return errors
 
 
+def _collect_brand_only_targets(strict_targets: list[Path]) -> list[Path]:
+    """Collect remaining docs/**/*.md and docs/assets/**/*.svg files for brand-drift scanning."""
+    seen = {p.resolve() for p in strict_targets}
+    extra: list[Path] = []
+    docs_dir = REPO_ROOT / "docs"
+    if docs_dir.is_dir():
+        for candidate in sorted(docs_dir.rglob("*.md")):
+            resolved = candidate.resolve()
+            if resolved not in seen:
+                seen.add(resolved)
+                extra.append(resolved)
+    assets_dir = docs_dir / "assets"
+    if assets_dir.is_dir():
+        for candidate in sorted(assets_dir.rglob("*.svg")):
+            resolved = candidate.resolve()
+            if resolved not in seen:
+                seen.add(resolved)
+                extra.append(resolved)
+    return extra
+
+
 def main() -> int:
-    """Run editorial and structural checks on README, health files, and top-level SVGs."""
+    """Run editorial checks on entry-point docs/SVGs and brand checks across all docs/ and assets/."""
     parser = argparse.ArgumentParser(
-        description="Lint README, governance docs, and top-level SVGs for anti-slop rules."
+        description=(
+            "Lint entry-point docs and top-level SVGs for anti-slop rules, and scan "
+            "all docs/**/*.md and docs/assets/**/*.svg for retired brand names."
+        )
     )
     parser.add_argument(
         "paths",
         nargs="*",
         help=(
-            "Optional explicit files to lint (defaults to README/CONTRIBUTING/SECURITY/"
-            "ACCESSIBILITY/CODE_OF_CONDUCT/docs/index.md + docs/assets/*.svg)."
+            "Optional explicit files to lint (defaults to strict checks on "
+            "README/CONTRIBUTING/SECURITY/ACCESSIBILITY/CODE_OF_CONDUCT/docs/index.md "
+            "+ docs/assets/*.svg, plus retired-brand checks on all docs/**/*.md and "
+            "docs/assets/**/*.svg)."
         ),
     )
     args = parser.parse_args()
 
-    targets: list[Path] = []
+    strict_targets: list[Path] = []
+    brand_only_targets: list[Path] = []
     if args.paths:
-        targets = [(REPO_ROOT / p).resolve() for p in args.paths]
+        strict_targets = [(REPO_ROOT / p).resolve() for p in args.paths]
     else:
         for rel in DEFAULT_MARKDOWN_TARGETS:
             candidate = REPO_ROOT / rel
             if candidate.is_file():
-                targets.append(candidate)
+                strict_targets.append(candidate.resolve())
         assets_dir = REPO_ROOT / "docs" / "assets"
         if assets_dir.is_dir():
-            targets.extend(sorted(assets_dir.glob("*.svg")))
+            strict_targets.extend(p.resolve() for p in sorted(assets_dir.glob("*.svg")))
+        brand_only_targets = _collect_brand_only_targets(strict_targets)
 
     all_errors: list[str] = []
-    for target in targets:
+    for target in strict_targets:
         all_errors.extend(
             lint_text_file(target, is_readme=(target.name == "README.md"))
         )
+    for target in brand_only_targets:
+        all_errors.extend(lint_retired_brands(target))
 
+    total_checked = len(strict_targets) + len(brand_only_targets)
     if all_errors:
         for err in all_errors:
             print(err, file=sys.stderr)
@@ -251,7 +294,7 @@ def main() -> int:
         )
         return 1
 
-    print(f"Editorial lint passed ({len(targets)} file(s) checked, 0 issues).")
+    print(f"Editorial lint passed ({total_checked} file(s) checked, 0 issues).")
     return 0
 
 

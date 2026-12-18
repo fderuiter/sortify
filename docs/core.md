@@ -1,6 +1,6 @@
 # Core API Reference
 
-This document outlines the core internal workflow and architecture of the Smart Autosorter system, detailing how extraction, analysis, and verification are coordinated.
+This document outlines the core internal workflow and architecture of the Sortify system, detailing how extraction, analysis, and verification are coordinated.
 
 ## Workflow Guide: Extractor and Analyzer
 

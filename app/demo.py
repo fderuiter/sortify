@@ -243,7 +243,7 @@ def run_demo(
                     print(f"Hint: {recovery_hint}", file=sys.stderr)
                 if reversible_count > 0 and outcome.session_id:
                     print(
-                        "To undo this sort, run: smart-autosorter undo --latest",
+                        "To undo this sort, run: sortify undo --latest",
                         file=sys.stderr,
                     )
         sys.exit(batch_outcome.exit_code)

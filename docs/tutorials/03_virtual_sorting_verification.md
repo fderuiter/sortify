@@ -1,7 +1,7 @@
 # Virtual Sorting Verification & Safe Simulation Testing
 
 ## 1. Context & Overview
-Before performing physical move/rename operations on a user's filesystem, **Smart AutoSorter AI Pro** executes a proactive, in-memory dry run verification using the `VerificationEngine`.
+Before performing physical move/rename operations on a user's filesystem, **Sortify** executes a proactive, in-memory dry run verification using the `VerificationEngine`.
 
 This safety check guarantees:
 1. **No dynamic path collisions**: Preventing multiple source files from overwriting each other if they are assigned to the same target path.
@@ -16,7 +16,7 @@ import json
 import os
 import tempfile
 
-# Core Smart AutoSorter imports
+# Core Sortify imports
 from app.core.verifier import VerificationEngine
 ```
 

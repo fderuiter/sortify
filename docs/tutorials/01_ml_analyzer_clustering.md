@@ -1,7 +1,7 @@
 # Stateful ML Analyzer Clustering
 
 ## 1. Context & Overview
-This notebook demonstrates how the **Smart AutoSorter AI Pro**'s core machine learning engine works under the hood. 
+This notebook demonstrates how **Sortify**'s core machine learning engine works under the hood. 
 The system utilizes an `IncrementalAnalyzer` that processes documents and automatically clusters them into semantic themes. This process allows developers and integration engineers to understand document themes without manual categorization.
 
 ## 2. Parameter Explanations & Expectations
@@ -31,7 +31,7 @@ from app.core.analyzer import IncrementalAnalyzer
 from app.core.db import Database
 from app.core.db_conn import clear_connection_cache
 
-# Core imports from Smart AutoSorter AI Pro
+# Core imports from Sortify
 from app.core.db_worker import DBWorker
 ```
 

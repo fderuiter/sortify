@@ -480,7 +480,7 @@ def handle_ledger_command(args: argparse.Namespace, settings: AppSettings) -> bo
                     emit_cli_error(
                         str(busy_err),
                         error_code="FOLDER_BUSY",
-                        hint="Wait for the active sort or daemon run to finish, then re-run 'smart-autosorter ledger retry'.",
+                        hint="Wait for the active sort or daemon run to finish, then re-run 'sortify ledger retry'.",
                         json_mode=is_json,
                         exit_code=1,
                     )

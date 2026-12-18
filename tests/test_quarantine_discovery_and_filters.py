@@ -92,19 +92,19 @@ def test_cli_scan_emits_quarantine_hold_count_for_empty_and_non_empty_scans(
     assert exc_empty.value.code == 0
     err_empty = capsys.readouterr().err
     assert "2 held files" in err_empty
-    assert "smart-autosorter quarantine list" in err_empty
+    assert "sortify quarantine list" in err_empty
 
     # 2. Non-empty scan (regular file + quarantined files)
     (ws / "regular_doc.txt").write_text("Quarterly project notes", encoding="utf-8")
     with (
-        patch("sys.argv", ["smart-autosorter", "scan", str(ws)]),
+        patch("sys.argv", ["sortify", "scan", str(ws)]),
         pytest.raises(SystemExit) as exc_non_empty,
     ):
         main()
     assert exc_non_empty.value.code == 0
     err_non_empty = capsys.readouterr().err
     assert "2 held files" in err_non_empty
-    assert "smart-autosorter quarantine list" in err_non_empty
+    assert "sortify quarantine list" in err_non_empty
 
 
 def test_tui_status_bar_badge_and_empty_tree_ctrl_u_action(tmp_path: Path) -> None:
@@ -425,4 +425,4 @@ def test_user_guide_documents_ctrl_u_vault_and_all_quarantine_cli_subcommands() 
     assert "Ctrl+U" in content
     assert "Quarantine Vault" in content
     for subcmd in ("list", "inspect", "process", "release", "dismiss"):
-        assert f"smart-autosorter quarantine {subcmd}" in content
+        assert f"sortify quarantine {subcmd}" in content
