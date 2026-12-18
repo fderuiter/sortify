@@ -13,6 +13,23 @@ if TYPE_CHECKING:
     from app.config import AppSettings
 
 _DEFAULT_SETTINGS_HELP = "Path to an explicit Sortify settings.json file"
+DECLINE_AI_CONSENT_HELP = (
+    "Decline AI consent and bypass onboarding wizard "
+    "(disables AI, scrubs stored document vectors, and purges writable local model caches)"
+)
+
+_READONLY_MODEL_COMMANDS: frozenset[str | None] = frozenset({None, "status", "verify"})
+_READONLY_DAEMON_ACTIONS: frozenset[str | None] = frozenset(
+    {None, "status", "list", "health", "metrics", "events"}
+)
+_READONLY_LEDGER_COMMANDS: frozenset[str | None] = frozenset({None, "status", "export"})
+_READONLY_QUARANTINE_COMMANDS: frozenset[str | None] = frozenset(
+    {None, "list", "inspect"}
+)
+_READONLY_REVIEW_COMMANDS: frozenset[str | None] = frozenset({None, "list"})
+_READONLY_RULES_COMMANDS: frozenset[str | None] = frozenset(
+    {None, "list", "export", "test"}
+)
 
 SORT_OVERRIDE_SUBCOMMANDS: frozenset[str] = frozenset(
     {"sort", "scan", "drop", "daemon"}
@@ -307,6 +324,73 @@ def _persist_settings_sync(settings: AppSettings) -> None:
         settings._save()
 
 
+def _is_readonly_cli_invocation(args: argparse.Namespace) -> bool:
+    """Return ``True`` when ``args`` targets a read-only CLI subcommand or action."""
+    subcmd = getattr(args, "subcommand", None)
+    if subcmd is None:
+        return False
+    if subcmd == "scan":
+        return True
+    if subcmd == "config":
+        return not bool(getattr(args, "set", None))
+    if subcmd == "model":
+        return getattr(args, "model_command", None) in _READONLY_MODEL_COMMANDS
+    if subcmd == "daemon":
+        action = getattr(args, "action", None)
+        if action in _READONLY_DAEMON_ACTIONS:
+            return True
+        if action == "watch":
+            return getattr(args, "watch_action", None) in (None, "list")
+        if action == "autostart":
+            return getattr(args, "autostart_action", None) in (None, "status")
+        if action == "schedule":
+            return getattr(args, "schedule_action", None) in (None, "status")
+        return False
+    if subcmd == "diagnostics":
+        return True
+    if subcmd == "ledger":
+        return getattr(args, "ledger_command", None) in _READONLY_LEDGER_COMMANDS
+    if subcmd == "quarantine":
+        return (
+            getattr(args, "quarantine_command", None) in _READONLY_QUARANTINE_COMMANDS
+        )
+    if subcmd == "review":
+        return getattr(args, "review_command", None) in _READONLY_REVIEW_COMMANDS
+    if subcmd == "rules":
+        rules_cmd = getattr(args, "rules_command", None)
+        if rules_cmd in _READONLY_RULES_COMMANDS:
+            return True
+        if rules_cmd == "templates":
+            return getattr(args, "templates_command", None) in (None, "list")
+        return False
+    if subcmd == "undo":
+        return bool(getattr(args, "list", False))
+    return False
+
+
+def _inspect_local_ai_artifacts() -> tuple[int, float, bool]:
+    """Return ``(vector_count, model_cache_mb, has_artifacts)`` for local AI state."""
+    from app.core.consent import get_model_cache_footprint_mb, get_vector_count
+
+    vector_count = get_vector_count()
+    footprint_mb = get_model_cache_footprint_mb()
+    has_artifacts = vector_count > 0 or footprint_mb > 0.0
+    return vector_count, footprint_mb, has_artifacts
+
+
+def _apply_silent_transient_override(
+    settings: AppSettings, name: str, value: Any
+) -> None:
+    """Apply an in-memory transient setting override without persisting or scrubbing vectors."""
+    settings_model = getattr(settings, "_settings_model", None)
+    if settings_model is None:
+        return
+    transient_values = getattr(settings, "_transient_values", None)
+    if isinstance(transient_values, dict) and name not in transient_values:
+        transient_values[name] = settings_model.model_dump(mode="json").get(name)
+    setattr(settings_model, name, value)
+
+
 def apply_global_cli_flags(settings: AppSettings, args: argparse.Namespace) -> None:
     """Apply global AI consent, wizard-bypass, and non-interactive CLI/env flags."""
     accept_consent = _extract_bool_arg(args, "accept_ai_consent")
@@ -322,13 +406,65 @@ def apply_global_cli_flags(settings: AppSettings, args: argparse.Namespace) -> N
         settings.AI_CONSENT_GRANTED = True
         _persist_settings_sync(settings)
     elif decline_consent:
-        from app.core.consent import revoke_ai_consent_core
+        if not bool(getattr(settings, "_decline_ai_consent_handled", False)):
+            is_dry_run = _extract_bool_arg(args, "dry_run")
+            is_readonly = _is_readonly_cli_invocation(args)
+            if is_dry_run or is_readonly:
+                _apply_silent_transient_override(settings, "AI_CONSENT_GRANTED", False)
+                _apply_silent_transient_override(settings, "AI_ASSISTED_NAMING", False)
+                if not _extract_bool_arg(args, "quiet"):
+                    mode_label = (
+                        "dry-run preview" if is_dry_run else "read-only command"
+                    )
+                    print(
+                        f"Note: --decline-ai-consent skipped persistent revocation during "
+                        f"{mode_label}; settings.json, SQLite vectors, and local model "
+                        f"weights were not modified.",
+                        file=sys.stderr,
+                    )
+            else:
+                vector_count, footprint_mb, has_artifacts = (
+                    _inspect_local_ai_artifacts()
+                )
+                if has_artifacts:
+                    from app.cli.confirmation import require_confirmation
 
-        revoke_ai_consent_core(
-            settings,
-            persist_settings=lambda: _persist_settings_sync(settings),
-            async_purge=False,
-        )
+                    require_confirmation(
+                        "Revoke AI consent, scrub stored document vectors, and purge "
+                        "local model cache? [y/N]: ",
+                        args=args,
+                        settings=settings,
+                        non_interactive_message=(
+                            "Declining AI consent will disable AI, scrub stored document "
+                            "vectors, and purge writable local model cache files. "
+                            "Confirmation is required in non-interactive mode."
+                        ),
+                        hint=(
+                            "Re-run with --yes (-y) to confirm consent revocation and "
+                            "artifact removal, or --dry-run to preview without changes."
+                        ),
+                        cancel_message=(
+                            "AI consent revocation cancelled; existing settings and "
+                            "local AI artifacts were preserved."
+                        ),
+                        preview_lines=[
+                            f"Stored SQLite document vectors to scrub: {vector_count}",
+                            f"Local AI model cache to purge: {footprint_mb:.2f} MB",
+                        ],
+                        quiet=_extract_bool_arg(args, "quiet"),
+                        extra={
+                            "vector_count": vector_count,
+                            "model_cache_mb": round(footprint_mb, 2),
+                        },
+                    )
+                from app.core.consent import revoke_ai_consent_core
+
+                revoke_ai_consent_core(
+                    settings,
+                    persist_settings=lambda: _persist_settings_sync(settings),
+                    async_purge=False,
+                )
+            object.__setattr__(settings, "_decline_ai_consent_handled", True)
     elif env_consent is not None:
         env_consent_clean = env_consent.strip().lower()
         if env_consent_clean in ("1", "true", "yes", "on"):
@@ -537,7 +673,7 @@ def build_global_subparser_parent(
         "--decline-ai-consent",
         action="store_true",
         default=argparse.SUPPRESS,
-        help="Pre-configure AI consent as declined and bypass onboarding wizard",
+        help=DECLINE_AI_CONSENT_HELP,
     )
     from app.cli.model_cli import add_model_provisioning_args
 

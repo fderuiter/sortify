@@ -2160,6 +2160,8 @@ def build_parser(prog: str | None = "sortify") -> argparse.ArgumentParser:
         default=False,
         help="Same as --tui",
     )
+    from app.cli.settings_args import DECLINE_AI_CONSENT_HELP
+
     ai_consent_group = parser.add_mutually_exclusive_group()
     ai_consent_group.add_argument(
         "--accept-ai-consent",
@@ -2171,7 +2173,14 @@ def build_parser(prog: str | None = "sortify") -> argparse.ArgumentParser:
         "--decline-ai-consent",
         action="store_true",
         default=False,
-        help="Pre-configure AI consent as declined and bypass onboarding wizard",
+        help=DECLINE_AI_CONSENT_HELP,
+    )
+    parser.add_argument(
+        "-y",
+        "--yes",
+        action="store_true",
+        default=False,
+        help="Confirm destructive operations (such as revoking AI consent with local artifacts) without prompting",
     )
     from app.cli.model_cli import add_model_provisioning_args
 

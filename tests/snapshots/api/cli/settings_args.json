@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "2f50a3e8d1dc9566f01e8bf42e110d7ed9bf4ac0e354c86ab7e9b1167a09af4f"
+    "checksum": "fb03eb28d854423ec0db7a1de46e0fe8c8f3f66e61ec62c1dd36d46ee0b5e73b"
   },
   "classes": [
     {
@@ -121,7 +121,7 @@
       "keywords": {
         "action": "store_true",
         "default": "argparse.SUPPRESS",
-        "help": "Pre-configure AI consent as declined and bypass onboarding wizard"
+        "help": "DECLINE_AI_CONSENT_HELP"
       },
       "method": "add_argument"
     },

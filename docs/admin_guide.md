@@ -599,7 +599,7 @@ Main command-line interface for Sortify.
 ```text
 usage: sortify [-h] [-q] [--no-color] [--demo] [--smoke-test] [--json]
                [--daemon] [--tui] [--interactive]
-               [--accept-ai-consent | --decline-ai-consent]
+               [--accept-ai-consent | --decline-ai-consent] [-y]
                [--defer-model-download] [--prefetch-without-runtime]
                [--skip-wizard] [--non-interactive]
                [--settings-file SETTINGS_FILE | --profile PROFILE]
@@ -648,8 +648,11 @@ options:
   --interactive         Same as --tui
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
+  -y, --yes             Confirm destructive operations (such as revoking AI
+                        consent with local artifacts) without prompting
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -748,8 +751,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -841,8 +845,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -914,8 +919,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -957,8 +963,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -1027,8 +1034,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -1123,8 +1131,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -1175,8 +1184,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -1254,8 +1264,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -1297,8 +1308,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -1340,8 +1352,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -1383,8 +1396,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -1426,8 +1440,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -1468,8 +1483,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -1511,8 +1527,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -1551,8 +1568,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -1595,8 +1613,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -1632,8 +1651,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -1673,8 +1693,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -1717,8 +1738,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -1767,8 +1789,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -1849,8 +1872,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -1888,8 +1912,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -1928,8 +1953,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -1966,8 +1992,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -2010,8 +2037,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -2053,8 +2081,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -2095,8 +2124,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -2133,8 +2163,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -2177,8 +2208,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -2215,8 +2247,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -2256,8 +2289,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -2305,8 +2339,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -2345,8 +2380,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -2388,8 +2424,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -2429,8 +2466,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -2478,8 +2516,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -2530,8 +2569,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -2587,8 +2627,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -2624,8 +2665,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -2664,8 +2706,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -2707,8 +2750,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -2747,8 +2791,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -2790,8 +2835,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -2845,8 +2891,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -2883,8 +2930,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -2932,8 +2980,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -2978,8 +3027,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -3028,8 +3078,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -3084,8 +3135,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -3140,8 +3192,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -3179,8 +3232,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -3225,8 +3279,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -3270,8 +3325,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -3313,8 +3369,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -3372,8 +3429,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -3419,8 +3477,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -3478,8 +3537,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -3530,8 +3590,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -3570,8 +3631,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -3618,8 +3680,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -3673,8 +3736,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -3715,8 +3779,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -3774,8 +3839,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -3847,8 +3913,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -3904,8 +3971,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
@@ -3958,8 +4026,9 @@ options:
   --json                Output response in structured JSON format
   --accept-ai-consent   Pre-configure AI consent as granted and bypass
                         onboarding wizard
-  --decline-ai-consent  Pre-configure AI consent as declined and bypass
-                        onboarding wizard
+  --decline-ai-consent  Decline AI consent and bypass onboarding wizard
+                        (disables AI, scrubs stored document vectors, and
+                        purges writable local model caches)
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback

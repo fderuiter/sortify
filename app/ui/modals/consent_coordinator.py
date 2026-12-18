@@ -102,6 +102,17 @@ def execute_scrub_and_purge(
             screen.announce(msg, priority="assertive")
         return False
 
+    if result.error or not result.cache_purged:
+        err_detail = result.error or "Unknown error scheduling model cache purge."
+        msg = f"AI artifacts scrubbed, but model cache purge failed: {err_detail}"
+        with contextlib.suppress(ImportError, AttributeError, RuntimeError):
+            from app.ui.notifications import notify
+
+            notify(msg, type="error")
+        if hasattr(screen, "announce"):
+            screen.announce(msg, priority="assertive")
+        return False
+
     with contextlib.suppress(ImportError, AttributeError, RuntimeError):
         from app.ui.notifications import notify
 

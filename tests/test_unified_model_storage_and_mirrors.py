@@ -258,6 +258,7 @@ def test_cli_download_custom_mirror_succeeds_when_huggingface_unreachable(
 
     settings_file = tmp_path / "corp_settings.json"
     settings = AppSettings(filepath=str(settings_file))
+    settings.AI_CONSENT_GRANTED = True
     settings.TRUSTED_MODEL_HOSTS = ["models.corp.internal"]
     settings.SECURITY_ADVISORY_FALLBACK_POLICY = "strict"
     settings._save()

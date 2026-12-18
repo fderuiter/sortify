@@ -296,9 +296,10 @@ def test_wizard_modal_reflects_real_local_model_status(tmp_path):
             )
             _VERIFICATION_CACHE.clear()
 
-            # 3a. Verified local bundle WITHOUT onnxruntime -> [AI: Fallback] guidance
+            # 3a. Verified local bundle WITHOUT onnxruntime (with consent on) -> [AI: Fallback] guidance
             from unittest.mock import patch
 
+            settings.AI_CONSENT_GRANTED = True
             with patch(
                 "app.core.downloader.is_onnxruntime_available", return_value=False
             ):
@@ -315,7 +316,7 @@ def test_wizard_modal_reflects_real_local_model_status(tmp_path):
                 app.pop_screen()
                 await pilot.pause(0.05)
 
-            # 3b. Verified local bundle WITH onnxruntime -> Verified status
+            # 3b. Verified local bundle WITH onnxruntime (with consent on) -> [AI: Active]
             with patch(
                 "app.core.downloader.is_onnxruntime_available", return_value=True
             ):
@@ -328,6 +329,18 @@ def test_wizard_modal_reflects_real_local_model_status(tmp_path):
                     modal_ok.query_one("#lbl-wizard-model-status", Label).render()
                 )
                 assert "Verified local AI model weights ready on disk." in rendered_ok
+
+                # 3c. Unchecking consent with verified local weights warns about scrub/purge on Finish
+                modal_ok.query_one("#switch-consent", Switch).value = False
+                await pilot.pause(0.05)
+                await app.workers.wait_for_complete()
+                await pilot.pause(0.05)
+                rendered_disabled = str(
+                    modal_ok.query_one("#lbl-wizard-model-status", Label).render()
+                )
+                assert "[AI: Disabled]" in rendered_disabled
+                assert "scrub" in rendered_disabled.lower()
+                assert "purge" in rendered_disabled.lower()
 
     asyncio.run(_test())
 

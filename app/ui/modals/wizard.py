@@ -568,15 +568,18 @@ class WizardModal(ResponsiveModalScreen[None]):
                 "workspace sorts with keyword clustering until verification completes."
             )
         if bundle["verified"]:
+            if not consent_enabled:
+                return (
+                    "Model Status: [AI: Disabled] Local AI is disabled — finishing will "
+                    "scrub stored document vectors and purge local model weights."
+                )
             if not onnx_available:
                 return (
                     "Model Status: [AI: Fallback] Verified weights on disk, but optional "
                     "'onnxruntime' is absent — install 'smart-autosorter[ml]' for semantic vectors "
                     "(using local keyword/TF-IDF fallback)."
                 )
-            if consent_enabled:
-                return "Model Status: [AI: Active] Verified local AI model weights ready on disk."
-            return "Model Status: Verified local AI model weights ready on disk."
+            return "Model Status: [AI: Active] Verified local AI model weights ready on disk."
         if bundle["disk_bundle_status"] in ("incomplete", "corrupted"):
             reason = bundle["detail"]
             if consent_enabled and not defer_download:
@@ -1224,21 +1227,67 @@ class WizardModal(ResponsiveModalScreen[None]):
 
         try:
             consent = bool(self.query_one("#switch-consent", Switch).value)
-        except Exception:
+        except (NoMatches, LookupError, AttributeError):
             consent = False
         if consent:
             self.settings.AI_CONSENT_GRANTED = True
-        else:
-            from app.core.consent import revoke_ai_consent_core
+            self._complete_finish(chosen_dir, proxy_val, consent=True)
+            return
 
-            app_db = None
-            with contextlib.suppress(Exception):
-                app_db = getattr(self.app, "db", None)
-            revoke_ai_consent_core(
-                self.settings,
-                db=app_db,
-                async_purge=True,
+        from app.core.consent import (
+            disable_ai_consent_settings,
+            get_model_cache_footprint_mb,
+            get_vector_count,
+        )
+
+        app_db = None
+        with contextlib.suppress(AttributeError, RuntimeError):
+            app_db = getattr(self.app, "db", None)
+
+        prior_consent = getattr(self.settings, "AI_CONSENT_GRANTED", None) is True
+        has_vectors = get_vector_count(app_db) > 0
+        has_local_weights = get_model_cache_footprint_mb() > 0.0
+
+        if prior_consent or has_vectors or has_local_weights:
+            from app.ui.modals.consent_coordinator import (
+                prompt_consent_revocation,
+                revoke_ai_consent,
             )
+
+            def _on_confirm() -> None:
+                revoke_ai_consent(self, self.settings, db=app_db)
+                self._complete_finish(chosen_dir, proxy_val, consent=False)
+
+            def _on_cancel() -> None:
+                if prior_consent:
+                    with contextlib.suppress(NoMatches, LookupError, AttributeError):
+                        self.query_one("#switch-consent", Switch).value = True
+                    self._refresh_model_status_label()
+                self.announce(
+                    "AI consent revocation cancelled; existing consent and local AI "
+                    "artifacts were preserved.",
+                    priority="polite",
+                )
+
+            prompt_consent_revocation(
+                self,
+                on_confirm=_on_confirm,
+                on_cancel=_on_cancel,
+                db=app_db,
+            )
+            return
+
+        disable_ai_consent_settings(self.settings)
+        self._complete_finish(chosen_dir, proxy_val, consent=False)
+
+    def _complete_finish(
+        self,
+        chosen_dir: str,
+        proxy_val: str,
+        *,
+        consent: bool,
+    ) -> None:
+        """Persist wizard settings, apply starter packs, start provisioning, and dismiss."""
         self.settings.PROXY = proxy_val
 
         existing_ratings = [

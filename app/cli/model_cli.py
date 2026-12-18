@@ -387,6 +387,22 @@ def handle_model_command(args: argparse.Namespace, settings: AppSettings) -> boo
         sys.exit(0)
 
     if action == "download":
+        from app.core.consent import is_ai_consent_granted
+
+        if not is_ai_consent_granted(settings):
+            emit_cli_error(
+                "Error: Model download requires AI consent. AI consent is currently "
+                "disabled or unset.",
+                json_mode=is_json,
+                exit_code=1,
+                error_code="AI_CONSENT_REQUIRED",
+                hint=(
+                    "Re-run with --accept-ai-consent or enable AI consent in settings "
+                    "(for example: 'sortify --accept-ai-consent' or "
+                    "'sortify config --set AI_CONSENT_GRANTED true')."
+                ),
+            )
+
         explicit_proxy = getattr(args, "proxy", None)
         if explicit_proxy is not None:
             settings.PROXY = explicit_proxy.strip()
