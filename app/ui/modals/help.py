@@ -1,13 +1,14 @@
 """Keyboard shortcut cheat sheet and offline troubleshooting help dialogs."""
 
 import asyncio
+import contextlib
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
 
 from textual import on
-from textual.app import ComposeResult
+from textual.app import AppError, ComposeResult, ScreenError
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.widgets import Button, Input, Label, Select, Static
@@ -740,6 +741,15 @@ class TroubleshootingHelpModal(ResponsiveModalScreen[None]):
             self.announce(f"Opened troubleshooting help: {self.section_title}.")
         self._start_health_check(announce_result=self._focus_health)
 
+    def _is_dom_active(self) -> bool:
+        """Return True while the modal is attached to the app and not being pruned."""
+        return bool(self.is_attached and not getattr(self, "_pruning", False))
+
+    def on_unmount(self) -> None:
+        """Cancel any pending live system health worker when the modal unmounts."""
+        with contextlib.suppress(AppError, ScreenError, RuntimeError, LookupError):
+            self.workers.cancel_group(self, "help-doctor-health")
+
     def _start_health_check(self, *, announce_result: bool = False) -> None:
         """Run ``collect_doctor_report`` off the UI thread via a Textual worker."""
         self.run_worker(
@@ -801,7 +811,7 @@ class TroubleshootingHelpModal(ResponsiveModalScreen[None]):
 
     def _apply_doctor_report(self, report: dict[str, Any]) -> None:
         """Render doctor report statuses and remediation buttons into the Live System Health panel."""
-        if not self.is_mounted:
+        if not self._is_dom_active():
             return
         self.last_doctor_report = report
         summary, details, action_tips = self._format_health_summary_and_details(report)
@@ -837,7 +847,7 @@ class TroubleshootingHelpModal(ResponsiveModalScreen[None]):
             report = await asyncio.to_thread(
                 collect_doctor_report, settings=settings_obj
             )
-            if not self.is_mounted:
+            if not self._is_dom_active():
                 return
             self._apply_doctor_report(report)
             if announce_result:
@@ -847,7 +857,7 @@ class TroubleshootingHelpModal(ResponsiveModalScreen[None]):
                     priority="polite",
                 )
         except (ImportError, OSError, RuntimeError, ValueError, TypeError) as exc:
-            if self.is_mounted:
+            if self._is_dom_active():
                 self.query_one("#help-health-summary", Label).update(
                     literal_content("Live System Health: Unavailable")
                 )
@@ -865,7 +875,7 @@ class TroubleshootingHelpModal(ResponsiveModalScreen[None]):
     @on(Button.Pressed, "#btn-refresh-health")
     def action_refresh_health(self) -> None:
         """Re-run offline live system health checks."""
-        if self.is_mounted:
+        if self._is_dom_active():
             self.query_one("#help-health-summary", Label).update(
                 literal_content("Live System Health: Checking...")
             )
@@ -1026,7 +1036,7 @@ class TroubleshootingHelpModal(ResponsiveModalScreen[None]):
             ]
         self._filtered_topics = matching
 
-        if self.is_mounted:
+        if self._is_dom_active():
             select_matches = self.query("#help-topic-select")
             if select_matches:
                 topic_select = select_matches.first(Select)

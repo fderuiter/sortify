@@ -1470,3 +1470,51 @@ def test_command_registry_exposes_run_diagnostics_doctor(tmp_path: Path) -> None
             assert app.screen.query_one("#btn-refresh-health", Button).has_focus
 
     asyncio.run(_test())
+
+
+def test_help_modal_health_worker_ignores_updates_after_dismiss(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Dismissed TroubleshootingHelpModal must not raise NoMatches when health probe finishes."""
+    import app.core.diagnostics as diagnostics_mod
+    from app.ui.tui import AutoSorterTUI
+
+    settings = AppSettings()
+    settings._settings_model.AI_CONSENT_GRANTED = True
+
+    async def _test() -> None:
+        app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
+        async with app.run_test(size=(100, 45)) as pilot:
+            await settle_tui(app, pilot)
+            modal = TroubleshootingHelpModal()
+            app.push_screen(modal)
+            await settle_tui(app, pilot)
+            assert app.screen is modal
+
+            modal.action_close()
+            await settle_tui(app, pilot)
+            assert modal.is_attached is False
+
+            # Textual leaves ModalScreen.is_mounted True post-dismiss even though child
+            # widgets (like #help-health-summary) have been pruned; updates must be no-ops.
+            modal._apply_doctor_report({"status": "ok", "checks": {}})
+            assert modal.last_doctor_report is None or isinstance(
+                modal.last_doctor_report, dict
+            )
+
+            monkeypatch.setattr(
+                diagnostics_mod,
+                "collect_doctor_report",
+                lambda settings=None: {"status": "ok", "checks": {}},
+            )
+            await modal._load_doctor_health(announce_result=True)
+
+            def _boom(settings: object = None) -> dict[str, Any]:
+                raise RuntimeError("probe failed after dismiss")
+
+            monkeypatch.setattr(diagnostics_mod, "collect_doctor_report", _boom)
+            await modal._load_doctor_health(announce_result=True)
+
+            modal._apply_search_query("settings", announce=False)
+
+    asyncio.run(_test())
