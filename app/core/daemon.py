@@ -225,7 +225,7 @@ class DaemonFolderHandler(FileSystemEventHandler):
             timestamp=time.time(),
             dest_path=dest_path,
         )
-        self.daemon.enqueue_event(change_event)
+        self.daemon._schedule_observer_enqueue(change_event)
 
 
 class DaemonState(StrEnum):
@@ -323,6 +323,8 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         self._quiescence_retries: dict[str, int] = {}
         self._deferred_requeue_handles: dict[str, asyncio.TimerHandle] = {}
         self._deferred_requeue_tasks: set[asyncio.Task[Any]] = set()
+        self._observer_enqueue_tasks: set[asyncio.Task[Any]] = set()
+        self._in_flight_enqueue_paths: set[str] = set()
         self._last_settings_stat: tuple[int, int] | None = None
         self._last_warned_startup_overrides: dict[str, Any] = {}
         self._worker_tasks: list[asyncio.Task] = []
@@ -1257,6 +1259,112 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
 
         return self._commit_event_to_queue(change_event, norm_p, time.time())
 
+    def _on_observer_enqueue_task_done(
+        self, task: asyncio.Task[Any], norm_p: str
+    ) -> None:
+        """Remove completed observer enqueue task and log unexpected failures."""
+        with self._lock:
+            self._observer_enqueue_tasks.discard(task)
+            self._in_flight_enqueue_paths.discard(norm_p)
+        if task.cancelled():
+            return
+        with contextlib.suppress(asyncio.InvalidStateError):
+            exc = task.exception()
+            if exc is not None:
+                logger.debug(
+                    "Observer enqueue task failed for %s: %s",
+                    norm_p,
+                    exc,
+                    exc_info=exc,
+                )
+
+    def _schedule_observer_enqueue(self, change_event: FileChangeEvent) -> bool:
+        """Hand off live Watchdog events to the event loop without blocking the observer thread."""
+        if not change_event or not change_event.file_path:
+            return False
+
+        loop = self._event_loop
+        if loop is None or loop.is_closed() or not loop.is_running():
+            return self.enqueue_event(change_event)
+
+        file_path = self._resolve_event_path(change_event.file_path)
+        if not file_path:
+            return False
+        change_event.file_path = file_path
+        norm_p = os.path.normcase(file_path)
+
+        with self._lock:
+            if not self.is_running:
+                return False
+            if norm_p in self._in_flight_enqueue_paths:
+                self._record_activity(
+                    "skipped",
+                    file_path,
+                    "Already classifying/enqueuing path",
+                )
+                logger.debug(
+                    "Skipping duplicate in-flight observer event for path: %s",
+                    file_path,
+                )
+                return False
+            if (
+                len(self._in_flight_enqueue_paths) >= self.max_queue_capacity
+                or len(self._observer_enqueue_tasks) >= self.max_queue_capacity
+            ):
+                self._record_activity(
+                    "dropped",
+                    file_path,
+                    f"Observer enqueue queue full (capacity {self.max_queue_capacity})",
+                )
+                logger.warning(
+                    "Observer enqueue queue full (capacity %s), dropping event for: %s",
+                    self.max_queue_capacity,
+                    file_path,
+                )
+                return False
+            self._in_flight_enqueue_paths.add(norm_p)
+
+        async def _run_observer_enqueue() -> None:
+            try:
+                if not self.is_running or self._cancel_event.is_set():
+                    return
+                await self._enqueue_event_async(
+                    change_event,
+                    skip_ignore_check=True,
+                )
+            finally:
+                with self._lock:
+                    self._in_flight_enqueue_paths.discard(norm_p)
+
+        def _spawn_enqueue_task() -> None:
+            if loop.is_closed() or not self.is_running or self._cancel_event.is_set():
+                with self._lock:
+                    self._in_flight_enqueue_paths.discard(norm_p)
+                return
+            try:
+                task = loop.create_task(_run_observer_enqueue())
+            except RuntimeError:
+                with self._lock:
+                    self._in_flight_enqueue_paths.discard(norm_p)
+                return
+            with self._lock:
+                if not self.is_running or self._cancel_event.is_set():
+                    self._in_flight_enqueue_paths.discard(norm_p)
+                    task.cancel()
+                    return
+                self._observer_enqueue_tasks.add(task)
+            task.add_done_callback(
+                lambda done_task: self._on_observer_enqueue_task_done(done_task, norm_p)
+            )
+
+        try:
+            loop.call_soon_threadsafe(_spawn_enqueue_task)
+        except RuntimeError:
+            with self._lock:
+                self._in_flight_enqueue_paths.discard(norm_p)
+            return False
+        return True
+
     def _get_path_lock(self, norm_path: str) -> asyncio.Lock:
         """Retrieve or create an asyncio.Lock for a specific normalized file path."""
         with self._lock:
@@ -1414,7 +1522,10 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                 with self._lock:
                     deferred_tasks = list(self._deferred_requeue_tasks)
                     self._deferred_requeue_tasks.clear()
-                for task in deferred_tasks:
+                    observer_tasks = list(self._observer_enqueue_tasks)
+                    self._observer_enqueue_tasks.clear()
+                    self._in_flight_enqueue_paths.clear()
+                for task in (*deferred_tasks, *observer_tasks):
                     task.cancel()
 
                 pending = [t for t in asyncio.all_tasks(loop) if not t.done()]
@@ -2757,6 +2868,8 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             self._quiescence_retries.clear()
             self._deferred_requeue_handles.clear()
             self._deferred_requeue_tasks.clear()
+            self._observer_enqueue_tasks.clear()
+            self._in_flight_enqueue_paths.clear()
             self._last_settings_stat = None
             self._sorting_process = None
             self._proc_cancel_event = None
@@ -2808,13 +2921,16 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             self._deferred_requeue_handles.clear()
             deferred_tasks = list(self._deferred_requeue_tasks)
             self._deferred_requeue_tasks.clear()
+            observer_tasks = list(self._observer_enqueue_tasks)
+            self._observer_enqueue_tasks.clear()
+            self._in_flight_enqueue_paths.clear()
             try:
                 running_loop: asyncio.AbstractEventLoop | None = (
                     asyncio.get_running_loop()
                 )
             except RuntimeError:
                 running_loop = None
-            for task in deferred_tasks:
+            for task in (*deferred_tasks, *observer_tasks):
                 task_loop = task.get_loop()
                 if task_loop.is_closed():
                     continue
