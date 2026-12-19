@@ -698,7 +698,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
     def mark_pending_dirty(self):
         """Thread-safe mark of pending dirty state."""
         with self._lock:
-            if self.is_running:
+            if self.is_running and self._move_ref_count > 0:
                 self._pending_dirty = True
 
     def _resolve_event_path(self, file_path: str) -> str:
