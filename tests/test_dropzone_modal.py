@@ -2832,3 +2832,225 @@ async def test_drop_plan_confirm_modal_invalidates_disk_folder_cache_when_base_d
         folder_select = modal.query_one("#select-plan-folder-override", Select)
         folder_select.value = "BetaFolder"
         assert folder_select.value == "BetaFolder"
+
+
+@pytest.mark.anyio
+async def test_dropzone_multi_batch_staging_appends_incrementally(tmp_path, mocker):
+    """Multi-batch directory staging appends rows linearly without per-batch table clears or preview rebuilds."""
+    from textual.widgets import DataTable, Label
+
+    from tests.conftest import settle_tui
+
+    settings = DummySettings(tmp_path)
+    batch_dir = tmp_path / "batch_60"
+    batch_dir.mkdir()
+    file_count = 60
+    for idx in range(file_count):
+        (batch_dir / f"doc_{idx:03d}.txt").write_text(f"document {idx}")
+
+    app = ModalTestApp(settings=settings, base_dir=str(tmp_path))
+    async with app.run_test() as pilot:
+        await settle_tui(app, pilot)
+        modal = app.screen
+        assert isinstance(modal, DropZoneModal)
+        table = modal.query_one("#dropzone-staging-table", DataTable)
+
+        add_row_spy = mocker.spy(table, "add_row")
+        clear_spy = mocker.spy(table, "clear")
+        preview_spy = mocker.spy(modal, "update_active_metadata_preview")
+
+        modal.stage_paths(str(batch_dir))
+        await settle_tui(app, pilot, passes=4)
+        assert not modal._staging_active
+
+        assert len(modal.staged_items) == file_count
+        assert len(modal._staged_by_path) == file_count
+        assert table.row_count == file_count
+        assert add_row_spy.call_count == file_count
+        assert clear_spy.call_count == 0
+        assert preview_spy.call_count == 1
+
+        preview_path = str(modal.query_one("#preview-path", Label).render())
+        preview_mtime = str(modal.query_one("#preview-mtime", Label).render())
+        preview_status = str(modal.query_one("#preview-status", Label).render())
+        assert modal.staged_items[0]["path"] in preview_path
+        assert "N/A" not in preview_mtime
+        assert "Ready" in preview_status
+
+
+@pytest.mark.anyio
+async def test_dropzone_duplicate_drop_updates_group_root_and_syncs_index(tmp_path):
+    """Duplicate drops update group_root without duplicate rows, and mutations keep _staged_by_path in sync."""
+    from textual.widgets import DataTable
+
+    from tests.conftest import settle_tui
+
+    settings = DummySettings(tmp_path)
+    root_dir = tmp_path / "drop_root"
+    sub_dir = root_dir / "nested"
+    sub_dir.mkdir(parents=True)
+    report_file = sub_dir / "report.txt"
+    report_file.write_text("quarterly report")
+    ignored_file = root_dir / "scratch.tmp"
+    ignored_file.write_text("temporary")
+
+    app = ModalTestApp(settings=settings, base_dir=str(tmp_path))
+    async with app.run_test() as pilot:
+        await settle_tui(app, pilot)
+        modal = app.screen
+        assert isinstance(modal, DropZoneModal)
+        table = modal.query_one("#dropzone-staging-table", DataTable)
+
+        # Stage individual file first (group_root is nested dir)
+        modal.stage_paths(str(report_file))
+        await settle_tui(app, pilot, passes=4)
+        assert len(modal.staged_items) == 1
+        assert modal.staged_items[0]["group_root"] == str(sub_dir)
+        assert table.row_count == 1
+
+        # Stage parent directory containing report_file + another supported file
+        extra_file = root_dir / "summary.txt"
+        extra_file.write_text("summary")
+        modal.stage_paths(str(root_dir))
+        await settle_tui(app, pilot, passes=4)
+        assert len(modal.staged_items) == 2
+        assert len(modal._staged_by_path) == 2
+        assert table.row_count == 2
+        report_entry = modal._staged_by_path[str(report_file)]
+        assert report_entry["group_root"] == str(root_dir)
+
+        # Stage ignored file directly so it enters the queue as Unsupported, then filter it out
+        modal.stage_paths(str(ignored_file))
+        await settle_tui(app, pilot, passes=4)
+        assert len(modal.staged_items) == 3
+        assert str(ignored_file) in modal._staged_by_path
+
+        modal.filter_unsupported_items()
+        await settle_tui(app, pilot)
+        assert len(modal.staged_items) == 2
+        assert set(modal._staged_by_path.keys()) == {str(report_file), str(extra_file)}
+
+        # remove_selected_item removes one item from staged_items and index
+        modal.remove_selected_item()
+        await settle_tui(app, pilot)
+        assert len(modal.staged_items) == 1
+        assert len(modal._staged_by_path) == 1
+        assert modal.staged_items[0]["path"] in modal._staged_by_path
+
+        # clear_queue clears remaining item from both staged_items and _staged_by_path
+        modal.clear_queue()
+        await settle_tui(app, pilot)
+        assert modal.staged_items == []
+        assert modal._staged_by_path == {}
+
+        # Defensive rebuild when modal.staged_items is assigned directly in tests
+        manual_entry = {
+            "path": str(report_file),
+            "filename": "report.txt",
+            "extension": ".txt",
+            "size": 16,
+            "size_str": "16 B",
+            "status": "Ready",
+            "group_root": str(sub_dir),
+        }
+        modal.staged_items = [manual_entry]
+        assert modal._staged_by_path == {}
+        added = modal._merge_staged_entries([(dict(manual_entry), str(root_dir))])
+        assert added == []
+        assert len(modal.staged_items) == 1
+        assert modal.staged_items[0]["group_root"] == str(root_dir)
+        assert set(modal._staged_by_path.keys()) == {str(report_file)}
+
+        # clear_queue clears both staged_items and _staged_by_path
+        modal.clear_queue()
+        await settle_tui(app, pilot)
+        assert modal.staged_items == []
+        assert modal._staged_by_path == {}
+
+
+@pytest.mark.anyio
+async def test_dropzone_incremental_staging_respects_active_filter_query(
+    tmp_path, mocker
+):
+    """Active queue filter restricts incrementally appended rows and keeps #btn-process counts accurate."""
+    from textual.widgets import DataTable, Input
+
+    from tests.conftest import settle_tui
+
+    settings = DummySettings(tmp_path)
+    batch_dir = tmp_path / "filtered_batch"
+    batch_dir.mkdir()
+    for idx in range(10):
+        (batch_dir / f"invoice_{idx:02d}.txt").write_text(f"invoice {idx}")
+    for idx in range(25):
+        (batch_dir / f"notes_{idx:02d}.txt").write_text(f"notes {idx}")
+
+    app = ModalTestApp(settings=settings, base_dir=str(tmp_path))
+    async with app.run_test() as pilot:
+        await settle_tui(app, pilot)
+        modal = app.screen
+        assert isinstance(modal, DropZoneModal)
+        table = modal.query_one("#dropzone-staging-table", DataTable)
+        filter_inp = modal.query_one("#input-queue-filter", Input)
+
+        filter_inp.value = "invoice"
+        await settle_tui(app, pilot)
+
+        add_row_spy = mocker.spy(table, "add_row")
+        clear_spy = mocker.spy(table, "clear")
+
+        modal.stage_paths(str(batch_dir))
+        await settle_tui(app, pilot, passes=4)
+        assert not modal._staging_active
+
+        assert len(modal.staged_items) == 35
+        assert table.row_count == 10
+        assert add_row_spy.call_count == 10
+        assert clear_spy.call_count == 0
+        btn_process = modal.query_one("#btn-process", Button)
+        assert str(btn_process.label) == "Sort Visible (10/35)"
+
+        # Clearing the filter reveals all staged items
+        filter_inp.value = ""
+        await settle_tui(app, pilot)
+        assert table.row_count == 35
+        assert str(btn_process.label) == "Sort Items"
+
+
+@pytest.mark.anyio
+async def test_dropzone_append_staged_rows_initializes_columns_when_empty(tmp_path):
+    """_append_staged_rows initializes the five standard columns once if table columns are not yet set."""
+    from textual.widgets import DataTable
+
+    from tests.conftest import settle_tui
+
+    settings = DummySettings(tmp_path)
+    sample_file = tmp_path / "early.txt"
+    sample_file.write_text("early")
+
+    app = ModalTestApp(settings=settings, base_dir=str(tmp_path))
+    async with app.run_test() as pilot:
+        await settle_tui(app, pilot)
+        modal = app.screen
+        assert isinstance(modal, DropZoneModal)
+        table = modal.query_one("#dropzone-staging-table", DataTable)
+
+        table.clear(columns=True)
+        assert len(table.columns) == 0
+
+        entry = {
+            "path": str(sample_file),
+            "filename": "early.txt",
+            "extension": ".txt",
+            "size": 5,
+            "size_str": "5 B",
+            "status": "Ready",
+            "group_root": str(tmp_path),
+        }
+        modal.staged_items.append(entry)
+        modal._staged_by_path[entry["path"]] = entry
+        modal._append_staged_rows([entry])
+        await settle_tui(app, pilot)
+
+        assert len(table.columns) == 5
+        assert table.row_count == 1
