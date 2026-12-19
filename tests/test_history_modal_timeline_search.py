@@ -13,12 +13,17 @@ from textual.widgets import Button, DataTable, Input, Select
 from app.config import AppSettings
 from app.core.db_conn import get_db_connection
 from app.core.history import open_session_history
-from app.core.moves import list_session_moves_readonly, search_moves_by_path
-from app.core.session_catalog import list_sessions
+from app.core.moves import (
+    count_moves_by_path,
+    list_session_moves_readonly,
+    search_moves_by_path,
+)
+from app.core.session_catalog import count_session_moves, list_sessions
 from app.core.store import open_store
 from app.ui.heading import Heading
 from app.ui.modals.session import HistoryModal, RollbackConfirmModal
 from app.ui.tui import AutoSorterTUI
+from tests.conftest import settle_tui
 
 
 def _seed_multi_session_store(
@@ -725,7 +730,18 @@ def test_search_moves_by_path_constant_queries_and_index_plan(
     conn = get_db_connection(db_path)
 
     traced_all: list[str] = []
-    conn.set_trace_callback(traced_all.append)
+
+    def _record_top_level(target: list[str]):
+        def _cb(sql: str) -> None:
+            # SQLite's trace callback emits internal FTS5 shadow-table probes prefixed with '-- '
+            # and initial moves_path_fts_config metadata reads.
+            if sql.startswith("-- ") or "moves_path_fts_config" in sql:
+                return
+            target.append(sql)
+
+        return _cb
+
+    conn.set_trace_callback(_record_top_level(traced_all))
     try:
         hits_all = search_moves_by_path(db_path, "alpha_target")
     finally:
@@ -733,11 +749,11 @@ def test_search_moves_by_path_constant_queries_and_index_plan(
 
     assert list(hits_all.keys()) == [s_with_move]
     assert len(traced_all) <= 10, (
-        f"Expected O(1) SQL statements, got {len(traced_all)}: {traced_all}"
+        f"Expected O(1) top-level SQL statements, got {len(traced_all)}: {traced_all}"
     )
 
     traced_scoped: list[str] = []
-    conn.set_trace_callback(traced_scoped.append)
+    conn.set_trace_callback(_record_top_level(traced_scoped))
     try:
         hits_scoped = search_moves_by_path(
             db_path, "alpha_target", session_ids=all_sids
@@ -747,7 +763,7 @@ def test_search_moves_by_path_constant_queries_and_index_plan(
 
     assert list(hits_scoped.keys()) == [s_with_move]
     assert len(traced_scoped) <= 10, (
-        f"Expected O(1) SQL statements, got {len(traced_scoped)}: {traced_scoped}"
+        f"Expected O(1) top-level SQL statements, got {len(traced_scoped)}: {traced_scoped}"
     )
 
     # Verify SQLite uses sqlite_autoindex_moves_1 when session_id filter is pushed down
@@ -794,3 +810,301 @@ def test_search_moves_by_path_missing_tables_and_malformed_legacy_schema(
     hits = search_moves_by_path(str(malformed_db), "fallback_invoice")
     assert list(hits.keys()) == ["s1"]
     assert hits["s1"][0]["step_id"] == 1
+    assert count_moves_by_path(str(malformed_db), "fallback_invoice") == {"s1": 1}
+
+
+def test_moves_path_fts_trigger_sync_insert_update_delete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """INSERT, UPDATE OF src/dst, and DELETE triggers keep moves_path_fts in sync across ASCII, Unicode, and backslash paths."""
+    app_dir = tmp_path / "app_data"
+    app_dir.mkdir(parents=True, exist_ok=True)
+    ws = tmp_path / "workspace"
+    ws.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
+
+    store = open_store(app_dir, legacy_session_root=tmp_path / "no_legacy")
+    db_path = str(store.path)
+    conn = get_db_connection(db_path)
+
+    with conn:
+        conn.execute(
+            "INSERT INTO sessions (session_id, timestamp, base_dir, status) "
+            "VALUES ('s_sync', 1700000100.0, '/ws', 'completed')"
+        )
+        # INSERT with Windows backslash and Unicode paths
+        conn.execute(
+            "INSERT INTO moves (session_id, seq, src, dst, state, created_at, updated_at) "
+            "VALUES ('s_sync', 1, 'C:\\ws\\CAFÉ\\initial_doc.pdf', 'C:\\ws\\ÜBER\\initial_doc.pdf', 'done', 1.0, 1.0)"
+        )
+
+    assert count_moves_by_path(db_path, "café/initial_doc") == {"s_sync": 1}
+    assert count_moves_by_path(db_path, "über/initial_doc") == {"s_sync": 1}
+    assert len(search_moves_by_path(db_path, "café/initial_doc")["s_sync"]) == 1
+
+    # UPDATE dst -> old dst term removed, new dst term indexed
+    with conn:
+        conn.execute(
+            "UPDATE moves SET dst = 'C:\\ws\\Archive\\renamed_über_report.pdf' "
+            "WHERE session_id = 's_sync' AND seq = 1"
+        )
+
+    assert count_moves_by_path(db_path, "über/initial_doc") == {}
+    assert count_moves_by_path(db_path, "archive/renamed_über") == {"s_sync": 1}
+    assert search_moves_by_path(db_path, "über/initial_doc") == {}
+    assert len(search_moves_by_path(db_path, "archive/renamed_über")["s_sync"]) == 1
+
+    # UPDATE src -> old src term removed, new src term indexed
+    with conn:
+        conn.execute(
+            "UPDATE moves SET src = '/ws/inbox/updated_src_file.txt' "
+            "WHERE session_id = 's_sync' AND seq = 1"
+        )
+
+    assert count_moves_by_path(db_path, "café/initial_doc") == {}
+    assert count_moves_by_path(db_path, "updated_src_file") == {"s_sync": 1}
+
+    # DELETE -> removed from FTS5 index
+    with conn:
+        conn.execute("DELETE FROM moves WHERE session_id = 's_sync' AND seq = 1")
+
+    assert count_moves_by_path(db_path, "updated_src_file") == {}
+    assert count_moves_by_path(db_path, "archive/renamed_über") == {}
+    assert search_moves_by_path(db_path, "updated_src_file") == {}
+
+
+def test_moves_path_fts_quote_escaping_and_operators(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FTS5 trigram queries escape double quotes, punctuation, and FTS5 operators without syntax errors."""
+    app_dir = tmp_path / "app_data"
+    app_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
+
+    store = open_store(app_dir, legacy_session_root=tmp_path / "no_legacy")
+    db_path = str(store.path)
+    conn = get_db_connection(db_path)
+
+    with conn:
+        conn.execute(
+            "INSERT INTO sessions (session_id, timestamp, base_dir, status) "
+            "VALUES ('s_ops', 1700000200.0, '/ws', 'completed')"
+        )
+        conn.execute(
+            "INSERT INTO moves (session_id, seq, src, dst, state, created_at, updated_at) "
+            "VALUES ('s_ops', 1, '/ws/quote\"file\"name.pdf', '/ws/Docs/OR AND NOT NEAR src:foo*bar^baz [2026] (draft).pdf', 'done', 1.0, 1.0)"
+        )
+
+    for tricky in (
+        'quote"file"',
+        "OR AND NOT",
+        "NEAR src:foo*",
+        "bar^baz",
+        "[2026]",
+        "(draft)",
+        '"""',
+        "AND OR NOT",
+    ):
+        counts = count_moves_by_path(db_path, tricky)
+        details = search_moves_by_path(db_path, tricky)
+        assert set(counts.keys()) == set(details.keys())
+        for sid, cnt in counts.items():
+            assert cnt == len(details[sid])
+
+    assert count_moves_by_path(db_path, 'quote"file"') == {"s_ops": 1}
+    assert count_moves_by_path(db_path, "OR AND NOT") == {"s_ops": 1}
+    assert count_moves_by_path(db_path, "NEAR src:foo*") == {"s_ops": 1}
+    assert count_moves_by_path(db_path, '"""') == {}
+
+
+def test_count_moves_by_path_fts5_plan_fallbacks_and_legacy_parity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """EXPLAIN QUERY PLAN uses moves_path_fts + GROUP BY, and 1-2 char / unmigrated / legacy fallbacks match search_moves_by_path."""
+    env = _seed_multi_session_store(tmp_path, monkeypatch)
+    db_path = env["db_path"]
+    conn = get_db_connection(db_path)
+
+    # Verify EXPLAIN QUERY PLAN for FTS5 trigram lookup + GROUP BY session_id
+    plan_rows = conn.execute(
+        "EXPLAIN QUERY PLAN "
+        "SELECT m.session_id, COUNT(*) "
+        "FROM moves_path_fts "
+        "JOIN moves AS m ON m.id = moves_path_fts.rowid "
+        "WHERE moves_path_fts MATCH ? "
+        "AND (INSTR(LOWER(REPLACE(m.src, '\\', '/')), ?) > 0 "
+        "OR INSTR(LOWER(REPLACE(m.dst, '\\', '/')), ?) > 0) "
+        "GROUP BY m.session_id",
+        ('"invoice_2026"', "invoice_2026", "invoice_2026"),
+    ).fetchall()
+    plan_text = " ".join(str(row[-1]) for row in plan_rows)
+    assert "moves_path_fts" in plan_text
+    assert "VIRTUAL TABLE" in plan_text
+
+    # 3+ char, 2-char, and 1-char queries match search_moves_by_path counts identically
+    for q in ("INVOICE_2026", "in", "a", "legal/old_contract", "z_no_match"):
+        expected = {
+            sid: len(rows) for sid, rows in search_moves_by_path(db_path, q).items()
+        }
+        assert count_moves_by_path(db_path, q) == expected
+        assert count_session_moves(q, history_db_path=db_path) == expected
+
+    # Unmigrated DB (without moves_path_fts) must never be mutated by read-only search/count
+    raw_db = tmp_path / "unmigrated.db"
+    rconn = sqlite3.connect(str(raw_db))
+    with rconn:
+        rconn.execute(
+            "CREATE TABLE sessions (session_id TEXT PRIMARY KEY, timestamp REAL, base_dir TEXT, status TEXT)"
+        )
+        rconn.execute(
+            "CREATE TABLE moves (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, seq INTEGER, src TEXT, dst TEXT, src_sha256 TEXT, size INTEGER, displaced TEXT, state TEXT, error TEXT, created_at REAL, updated_at REAL)"
+        )
+        rconn.execute(
+            "INSERT INTO sessions VALUES ('s_raw', 1700000001.0, '/ws', 'completed')"
+        )
+        rconn.execute(
+            "INSERT INTO moves (session_id, seq, src, dst, state) "
+            "VALUES ('s_raw', 1, 'C:\\ws\\café\\file.pdf', 'C:\\ws\\Docs\\file.pdf', 'done')"
+        )
+    rconn.close()
+
+    assert count_moves_by_path(str(raw_db), "café/file") == {"s_raw": 1}
+    assert count_moves_by_path(str(raw_db), "file") == {"s_raw": 1}
+    verify_conn = sqlite3.connect(str(raw_db))
+    assert (
+        verify_conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='moves_path_fts'"
+        ).fetchone()
+        is None
+    )
+    verify_conn.close()
+
+    # Legacy step_ledger + transaction_ledger parity without building detail dicts
+    legacy_db = tmp_path / "legacy_counts.db"
+    lconn = sqlite3.connect(str(legacy_db))
+    with lconn:
+        lconn.execute(
+            "CREATE TABLE sessions (session_id TEXT PRIMARY KEY, timestamp REAL, base_dir TEXT, status TEXT)"
+        )
+        lconn.execute(
+            "CREATE TABLE step_ledger (step_id INTEGER PRIMARY KEY, session_id TEXT, source_path TEXT, target_path TEXT, file_hash TEXT, timestamp REAL)"
+        )
+        lconn.execute(
+            "CREATE TABLE transaction_ledger (id INTEGER PRIMARY KEY, session_id TEXT, base_dir TEXT, source_path TEXT, dest_path TEXT, file_hash TEXT, status TEXT, created_at REAL, updated_at REAL)"
+        )
+        lconn.execute("INSERT INTO sessions VALUES ('s_step', 1.0, '/ws', 'completed')")
+        lconn.execute("INSERT INTO sessions VALUES ('s_tx', 2.0, '/ws', 'completed')")
+        lconn.execute(
+            "INSERT INTO sessions VALUES ('s_snap', 3.0, '/ws', 'undo_snapshot')"
+        )
+        lconn.execute(
+            "INSERT INTO step_ledger VALUES (1, 's_step', '/ws/inv_1.pdf', '/ws/Docs/inv_1.pdf', 'h1', 1.0)"
+        )
+        lconn.execute(
+            "INSERT INTO step_ledger VALUES (2, 's_step', '/ws/inv_2.pdf', '/ws/Docs/inv_2.pdf', 'h2', 1.0)"
+        )
+        lconn.execute(
+            "INSERT INTO transaction_ledger VALUES (1, 's_tx', '/ws', 'inv_tx.pdf', 'Docs/inv_tx.pdf', 'h3', 'COMPLETED', 2.0, 2.0)"
+        )
+        lconn.execute(
+            "INSERT INTO step_ledger VALUES (3, 's_snap', '/ws/inv_snap.pdf', '/ws/Docs/inv_snap.pdf', 'h4', 3.0)"
+        )
+    lconn.close()
+
+    assert count_moves_by_path(str(legacy_db), "inv_") == {"s_step": 2, "s_tx": 1}
+
+
+def test_count_moves_by_path_bounded_memory_on_broad_queries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Broad 1-char ASCII and Unicode count searches stay well under 2 MiB peak memory."""
+    import tracemalloc
+
+    app_dir = tmp_path / "app_data"
+    app_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
+
+    store = open_store(app_dir, legacy_session_root=tmp_path / "no_legacy")
+    conn = get_db_connection(str(store.path))
+    n_sessions = 20
+    n_moves = 5_000
+    with conn:
+        conn.executemany(
+            "INSERT INTO sessions (session_id, timestamp, base_dir, status) VALUES (?, ?, ?, ?)",
+            [
+                (f"sess_{i:02d}", 1700000000.0 + i, "/ws", "completed")
+                for i in range(n_sessions)
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO moves (session_id, seq, src, dst, state, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    f"sess_{idx % n_sessions:02d}",
+                    (idx // n_sessions) + 1,
+                    f"/ws/inbox/café_alpha_{idx:05d}.pdf",
+                    f"/ws/Archive/café_alpha_{idx:05d}.pdf",
+                    "done",
+                    1700000000.0,
+                    1700000000.0,
+                )
+                for idx in range(n_moves)
+            ],
+        )
+
+    sids = [f"sess_{i:02d}" for i in range(n_sessions)]
+    for query in ("a", "café", "café_alpha_00042"):
+        tracemalloc.start()
+        try:
+            counts = count_moves_by_path(str(store.path), query, session_ids=sids)
+            _, peak_bytes = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert peak_bytes < 2 * 1024 * 1024, (
+            f"Peak memory for {query!r} exceeded 2 MiB: {peak_bytes / (1024 * 1024):.3f} MiB"
+        )
+        if query in ("a", "café"):
+            assert sum(counts.values()) == n_moves
+        else:
+            assert sum(counts.values()) == 1
+
+
+@pytest.mark.anyio
+async def test_history_modal_count_search_and_local_slash_normalized_highlighting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """HistoryModal stores dict[str, int] counts, announces exact totals, and highlights backslash paths locally."""
+    env = _seed_multi_session_store(tmp_path, monkeypatch)
+    # Seed a Windows backslash move in the rolled_back session to test local slash-normalized highlighting
+    conn = get_db_connection(env["db_path"])
+    with conn:
+        conn.execute(
+            "INSERT INTO moves (session_id, seq, src, dst, state, created_at, updated_at) "
+            "VALUES (?, 2, 'C:\\ws\\WinDir\\nested_report.pdf', 'C:\\ws\\Legal\\nested_report.pdf', 'done', 1700001001.0, 1700001001.0)",
+            (env["s_rolled"],),
+        )
+
+    sessions = list_sessions(env["store"])
+    app = AutoSorterTUI(settings=env["settings"], base_dir=str(env["workspace"]))
+
+    async with app.run_test(size=(120, 36)) as pilot:
+        modal = HistoryModal(sessions=sessions, base_dir=str(env["workspace"]))
+        announcements: list[str] = []
+        monkeypatch.setattr(modal, "announce", announcements.append)
+        app.push_screen(modal)
+        await settle_tui(app, pilot)
+
+        search_inp = modal.query_one("#history-search-input", Input)
+        search_inp.value = "windir/nested_report"
+        await settle_tui(app, pilot, delay=0.25)
+
+        assert modal._search_match_counts_by_session == {env["s_rolled"]: 1}
+        assert modal.selected_session_id == env["s_rolled"]
+        assert any(
+            "Search 'windir/nested_report' matched 1 move(s) across 1 session(s)."
+            in msg
+            for msg in announcements
+        )
+        header = modal.query_one("#history-moves-header", Heading)
+        assert "1 of 2 matching 'windir/nested_report'" in str(header.render())

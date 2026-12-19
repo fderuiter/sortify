@@ -902,6 +902,39 @@ def search_session_moves(
     )
 
 
+def count_session_moves(
+    query: str,
+    *,
+    store: Any = None,
+    history_db_path: str | None = None,
+    session_ids: Collection[str] | None = None,
+) -> dict[str, int]:
+    """Count matching moves per session by case-insensitive substring on ``src`` and ``dst``."""
+    needle = (query or "").strip()
+    if not needle:
+        return {}
+    from app.core.moves import count_moves_by_path
+    from app.core.store import open_store
+
+    target_db_path = history_db_path
+    if not target_db_path:
+        if store is not None and getattr(store, "path", None):
+            target_db_path = str(store.path)
+        else:
+            try:
+                target_db_path = str(open_store().path)
+            except (OSError, RuntimeError, ValueError):
+                return {}
+    if not target_db_path or not os.path.exists(target_db_path):
+        return {}
+    return count_moves_by_path(
+        target_db_path,
+        needle,
+        session_ids=session_ids,
+        exclude_snapshot_sessions=True,
+    )
+
+
 def preview_session_rollback(
     session_id: str | None,
     *,

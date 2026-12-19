@@ -427,3 +427,97 @@ def test_normalize_quarantine_base_dir_preserves_posix_rooted_paths_without_wind
         db_mod._normalize_quarantine_base_dir("\\\\Server\\Share\\Folder\\")
         == "//server/share/folder"
     )
+
+
+def test_moves_path_fts_migration_backfill_idempotency_and_missing_fts5_guard(
+    tmp_path,
+):
+    """Migration 13 creates moves_path_fts + triggers, backfills existing moves, is idempotent, and guards missing FTS5."""
+    from app.core.moves import _migrate_moves_path_fts
+    from app.core.store import STORE_MIGRATIONS
+
+    # 1. Upgrade STORE_MIGRATIONS v12 -> v13 with pre-existing moves rows
+    with closing(sqlite3.connect(tmp_path / "store_v12.db")) as conn:
+        assert migrate(conn, STORE_MIGRATIONS[:12], label="store-v12") == 12
+        with conn:
+            conn.execute(
+                "INSERT INTO sessions (session_id, timestamp, base_dir, status) "
+                "VALUES ('s1', 1700000001.0, '/ws', 'completed')"
+            )
+            conn.execute(
+                "INSERT INTO moves (session_id, seq, src, dst, state, created_at, updated_at) "
+                "VALUES ('s1', 1, 'C:\\ws\\CAFÉ\\legacy_backfill.pdf', 'C:\\ws\\Docs\\legacy_backfill.pdf', 'done', 1.0, 1.0)"
+            )
+        assert (
+            conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='moves_path_fts'"
+            ).fetchone()
+            is None
+        )
+
+        assert (
+            migrate(conn, STORE_MIGRATIONS, label="store-head")
+            == STORE_MIGRATIONS[-1].version
+        )
+        assert (
+            conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='moves_path_fts'"
+            ).fetchone()
+            is not None
+        )
+        # Backfilled row is immediately searchable via slash-normalized trigram MATCH
+        rows = conn.execute(
+            "SELECT rowid FROM moves_path_fts WHERE moves_path_fts MATCH ?",
+            ('"café/legacy_backfill"',),
+        ).fetchall()
+        assert len(rows) == 1
+
+        # Triggers exist
+        triggers = {
+            r[0]
+            for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='moves'"
+            ).fetchall()
+        }
+        assert {
+            "trg_moves_path_fts_ai",
+            "trg_moves_path_fts_au",
+            "trg_moves_path_fts_ad",
+        }.issubset(triggers)
+
+        # Re-running _migrate_moves_path_fts directly is idempotent
+        _migrate_moves_path_fts(conn)
+        count_row = conn.execute("SELECT COUNT(*) FROM moves_path_fts").fetchone()
+        assert count_row == (1,)
+
+    # 2. Missing moves table is a safe no-op
+    with closing(sqlite3.connect(tmp_path / "empty.db")) as empty_conn:
+        _migrate_moves_path_fts(empty_conn)
+        assert (
+            empty_conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='moves_path_fts'"
+            ).fetchone()
+            is None
+        )
+
+    # 3. Missing FTS5 module support is caught cleanly without raising
+    from app.core.db_conn import sqlite3 as db_sqlite3
+
+    class _NoFts5Conn:
+        def __init__(self, inner: sqlite3.Connection) -> None:
+            self._inner = inner
+
+        def execute(self, sql: str, params=()):
+            if "USING fts5" in sql:
+                raise db_sqlite3.OperationalError("no such module: fts5")
+            return self._inner.execute(sql, params)
+
+    with closing(sqlite3.connect(tmp_path / "no_fts5.db")) as inner_conn:
+        assert migrate(inner_conn, STORE_MIGRATIONS[:12], label="store-v12-nofts") == 12
+        _migrate_moves_path_fts(_NoFts5Conn(inner_conn))
+        assert (
+            inner_conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='moves_path_fts'"
+            ).fetchone()
+            is None
+        )

@@ -652,6 +652,93 @@ def _migrate_moves_retry_dead_letter(conn) -> None:
     )
 
 
+def _migrate_moves_path_fts(conn) -> None:
+    """Add trigger-synced FTS5 trigram index ``moves_path_fts`` on slash-normalized move paths."""
+    has_moves = bool(
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='moves'"
+        ).fetchone()
+    )
+    if not has_moves:
+        return
+    if "id" not in _table_columns(conn, "moves"):
+        return
+
+    already_existed = bool(
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='moves_path_fts'"
+        ).fetchone()
+    )
+    try:
+        conn.execute(
+            "CREATE VIRTUAL TABLE IF NOT EXISTS moves_path_fts "
+            "USING fts5(src, dst, tokenize='trigram')"
+        )
+    except DB_ERRORS as exc:
+        logger.warning(
+            "Skipping moves_path_fts migration because FTS5 trigram is unavailable: %s",
+            exc,
+        )
+        return
+
+    if not already_existed:
+        conn.execute(
+            "INSERT INTO moves_path_fts(rowid, src, dst) "
+            "SELECT id, REPLACE(COALESCE(src, ''), '\\', '/'), "
+            "REPLACE(COALESCE(dst, ''), '\\', '/') "
+            "FROM moves"
+        )
+    else:
+        conn.execute(
+            "INSERT INTO moves_path_fts(rowid, src, dst) "
+            "SELECT id, REPLACE(COALESCE(src, ''), '\\', '/'), "
+            "REPLACE(COALESCE(dst, ''), '\\', '/') "
+            "FROM moves "
+            "WHERE NOT EXISTS ("
+            "SELECT 1 FROM moves_path_fts f WHERE f.rowid = moves.id"
+            ")"
+        )
+
+    conn.execute(
+        """
+        CREATE TRIGGER IF NOT EXISTS trg_moves_path_fts_ai
+        AFTER INSERT ON moves
+        BEGIN
+            INSERT INTO moves_path_fts(rowid, src, dst)
+            VALUES (
+                NEW.id,
+                REPLACE(COALESCE(NEW.src, ''), '\\', '/'),
+                REPLACE(COALESCE(NEW.dst, ''), '\\', '/')
+            );
+        END
+        """
+    )
+    conn.execute(
+        """
+        CREATE TRIGGER IF NOT EXISTS trg_moves_path_fts_au
+        AFTER UPDATE OF src, dst ON moves
+        BEGIN
+            DELETE FROM moves_path_fts WHERE rowid = OLD.id;
+            INSERT INTO moves_path_fts(rowid, src, dst)
+            VALUES (
+                NEW.id,
+                REPLACE(COALESCE(NEW.src, ''), '\\', '/'),
+                REPLACE(COALESCE(NEW.dst, ''), '\\', '/')
+            );
+        END
+        """
+    )
+    conn.execute(
+        """
+        CREATE TRIGGER IF NOT EXISTS trg_moves_path_fts_ad
+        AFTER DELETE ON moves
+        BEGIN
+            DELETE FROM moves_path_fts WHERE rowid = OLD.id;
+        END
+        """
+    )
+
+
 _SQLITE_IN_CHUNK_SIZE = 500
 
 
@@ -1189,40 +1276,73 @@ def list_session_moves_readonly(db_path: str, session_id: str) -> list[dict[str,
     return [_move_to_detail_dict(m) for m in legacy_moves]
 
 
-def search_moves_by_path(
+_FTS5_MIN_QUERY_LEN = 3
+
+_PREFIXED_COLUMNS = (
+    "m.session_id, m.seq, m.src, m.dst, m.src_sha256, m.size, m.displaced, "
+    "m.state, m.error, m.created_at, m.updated_at"
+)
+
+
+def _has_moves_path_fts(conn: Any) -> bool:
+    """Return True if the ``moves_path_fts`` virtual table exists on ``conn``."""
+    try:
+        return (
+            conn.execute(
+                "SELECT 1 FROM sqlite_master "
+                "WHERE type='table' AND name='moves_path_fts' LIMIT 1"
+            ).fetchone()
+            is not None
+        )
+    except DB_ERRORS:
+        return False
+
+
+def _build_fts5_trigram_query(needle_norm: str) -> str:
+    """Escape a normalized substring as an FTS5 trigram phrase literal."""
+    escaped = needle_norm.replace('"', '""')
+    return f'"{escaped}"'
+
+
+def _can_use_fts5_trigram(conn: Any, needle_norm: str) -> bool:
+    """Return True when ``needle_norm`` can be accelerated via ``moves_path_fts``."""
+    return (
+        len(needle_norm) >= _FTS5_MIN_QUERY_LEN
+        and "\x00" not in needle_norm
+        and _has_moves_path_fts(conn)
+    )
+
+
+def _prepare_path_search_context(
     db_path: str,
     query: str,
     *,
-    session_ids: Iterable[str] | None = None,
-    exclude_snapshot_sessions: bool = True,
-) -> dict[str, list[dict[str, Any]]]:
-    """Search moves across sessions by case-insensitive substring on ``src`` and ``dst``.
-
-    Queries the canonical ``moves`` table first and falls back to legacy
-    ``step_ledger`` / ``transaction_ledger`` tables for sessions without canonical
-    rows. Never mutates the database.
-    """
+    session_ids: Iterable[str] | None,
+    exclude_snapshot_sessions: bool,
+) -> tuple[Any, str, set[str] | None, set[str], list[str] | None] | None:
+    """Validate inputs, open a read-only connection, and resolve snapshot/session filters."""
     needle = (query or "").strip()
     if not needle or not db_path or not os.path.exists(db_path):
-        return {}
+        return None
 
     needle_norm = needle.replace("\\", "/").lower()
     allowed_sids = (
         {str(sid) for sid in session_ids if sid} if session_ids is not None else None
     )
     if allowed_sids is not None and not allowed_sids:
-        return {}
+        return None
 
     try:
         conn = get_db_connection(db_path)
     except (*DB_ERRORS, OSError, RuntimeError, ValueError):
-        return {}
+        return None
 
     snapshot_sids: set[str] = set()
     if exclude_snapshot_sessions:
         try:
             snap_rows = conn.execute(
-                "SELECT session_id FROM sessions WHERE LOWER(COALESCE(status, '')) = 'undo_snapshot'"
+                "SELECT session_id FROM sessions "
+                "WHERE LOWER(COALESCE(status, '')) = 'undo_snapshot'"
             ).fetchall()
             snapshot_sids = {str(r[0]) for r in snap_rows if r[0] is not None}
         except DB_ERRORS:
@@ -1232,102 +1352,512 @@ def search_moves_by_path(
     if allowed_sids is not None:
         target_sids = sorted(allowed_sids - snapshot_sids)
         if not target_sids:
-            return {}
+            return None
 
-    matches: dict[str, list[dict[str, Any]]] = {}
+    return conn, needle_norm, allowed_sids, snapshot_sids, target_sids
+
+
+def _collect_canonical_moves_sids(conn: Any, target_sids: list[str] | None) -> set[str]:
+    """Return session IDs present in canonical ``moves`` (scoped to ``target_sids`` if given)."""
     moves_sids: set[str] = set()
-    is_ascii = needle_norm.isascii()
-
     try:
         if target_sids is not None:
             for chunk in _iter_chunks(target_sids):
                 placeholders = ",".join("?" for _ in chunk)
-                moves_sid_rows = conn.execute(
+                for (raw_sid,) in conn.execute(
                     f"SELECT DISTINCT session_id FROM moves WHERE session_id IN ({placeholders})",
                     chunk,
-                ).fetchall()
-                for (raw_sid,) in moves_sid_rows:
+                ):
                     if raw_sid is not None:
                         moves_sids.add(str(raw_sid))
         else:
-            moves_sid_rows = conn.execute(
+            for (raw_sid,) in conn.execute(
                 "SELECT DISTINCT session_id FROM moves WHERE session_id IS NOT NULL"
-            ).fetchall()
-            moves_sids = {str(r[0]) for r in moves_sid_rows if r[0] is not None}
-
-        if moves_sids:
-            row_batches: list[list[tuple[Any, ...]]] = []
-            if target_sids is not None:
-                sorted_moves_sids = sorted(moves_sids)
-                for chunk in _iter_chunks(sorted_moves_sids):
-                    placeholders = ",".join("?" for _ in chunk)
-                    if is_ascii:
-                        row_batches.append(
-                            conn.execute(
-                                f"SELECT {_COLUMNS} FROM moves "
-                                f"WHERE session_id IN ({placeholders}) "
-                                "AND (INSTR(LOWER(REPLACE(src, '\\', '/')), ?) > 0 "
-                                "OR INSTR(LOWER(REPLACE(dst, '\\', '/')), ?) > 0) "
-                                "ORDER BY session_id ASC, seq ASC",
-                                (*chunk, needle_norm, needle_norm),
-                            ).fetchall()
-                        )
-                    else:
-                        row_batches.append(
-                            conn.execute(
-                                f"SELECT {_COLUMNS} FROM moves "
-                                f"WHERE session_id IN ({placeholders}) "
-                                "ORDER BY session_id ASC, seq ASC",
-                                chunk,
-                            ).fetchall()
-                        )
-            elif is_ascii:
-                row_batches.append(
-                    conn.execute(
-                        f"SELECT {_COLUMNS} FROM moves "
-                        "WHERE INSTR(LOWER(REPLACE(src, '\\', '/')), ?) > 0 "
-                        "OR INSTR(LOWER(REPLACE(dst, '\\', '/')), ?) > 0 "
-                        "ORDER BY session_id ASC, seq ASC",
-                        (needle_norm, needle_norm),
-                    ).fetchall()
-                )
-            else:
-                row_batches.append(
-                    conn.execute(
-                        f"SELECT {_COLUMNS} FROM moves ORDER BY session_id ASC, seq ASC"
-                    ).fetchall()
-                )
-
-            for cur_rows in row_batches:
-                for row in cur_rows:
-                    sid = str(row[0])
-                    if sid in snapshot_sids:
-                        continue
-                    if allowed_sids is not None and sid not in allowed_sids:
-                        continue
-                    if not is_ascii and not _path_matches_needle(
-                        row[2], row[3], needle_norm
-                    ):
-                        continue
-                    matches.setdefault(sid, []).append(_move_to_detail_dict(Move(*row)))
+            ):
+                if raw_sid is not None:
+                    moves_sids.add(str(raw_sid))
     except DB_ERRORS:
-        moves_sids = set()
+        return set()
+    return moves_sids
 
-    # Read-only legacy fallback for sessions without canonical moves rows.
-    candidate_legacy_sids: list[str] | None = (
-        [sid for sid in target_sids if sid not in moves_sids]
-        if target_sids is not None
+
+def _count_legacy_moves_batch(
+    conn: Any,
+    needle_norm: str,
+    *,
+    candidate_sids: Sequence[str] | None,
+    excluded_sids: set[str],
+    counts: dict[str, int],
+) -> None:
+    """Count matching legacy ``step_ledger`` and ``transaction_ledger`` rows without building dicts."""
+    if candidate_sids is not None and not candidate_sids:
+        return
+
+    step_found_sids: set[str] = set()
+    if _table_has_rows(conn, "step_ledger"):
+        with suppress(*DB_ERRORS):
+            step_cols = _table_columns(conn, "step_ledger")
+            if step_cols and "session_id" in step_cols and "target_path" in step_cols:
+                if candidate_sids is not None:
+                    step_sids = list(candidate_sids)
+                else:
+                    raw_sids = conn.execute(
+                        "SELECT DISTINCT session_id FROM step_ledger WHERE session_id IS NOT NULL"
+                    ).fetchall()
+                    step_sids = sorted(
+                        {
+                            str(r[0])
+                            for r in raw_sids
+                            if r[0] is not None
+                            and str(r[0])
+                            and str(r[0]) not in excluded_sids
+                        }
+                    )
+                if step_sids:
+                    src_expr = (
+                        "COALESCE(source_path, original_path)"
+                        if "original_path" in step_cols
+                        else "source_path"
+                    )
+                    for chunk in _iter_chunks(step_sids):
+                        placeholders = ",".join("?" for _ in chunk)
+                        cursor = conn.execute(
+                            f"SELECT session_id, {src_expr}, target_path "
+                            f"FROM step_ledger WHERE session_id IN ({placeholders}) "
+                            f"AND {src_expr} IS NOT NULL AND target_path IS NOT NULL",
+                            chunk,
+                        )
+                        for raw_sid, src, dst in cursor:
+                            sid = str(raw_sid)
+                            step_found_sids.add(sid)
+                            if _path_matches_needle(str(src), str(dst), needle_norm):
+                                counts[sid] = counts.get(sid, 0) + 1
+
+    remaining_sids = (
+        [sid for sid in candidate_sids if sid not in step_found_sids]
+        if candidate_sids is not None
         else None
     )
-    _search_legacy_moves_batch(
-        conn,
-        needle_norm,
-        candidate_sids=candidate_legacy_sids,
-        excluded_sids=moves_sids | snapshot_sids,
-        matches=matches,
+    if remaining_sids is not None and not remaining_sids:
+        return
+
+    if not _table_has_rows(conn, "transaction_ledger"):
+        return
+
+    with suppress(*DB_ERRORS):
+        tx_cols = _table_columns(conn, "transaction_ledger")
+        if not tx_cols or "session_id" not in tx_cols or "source_path" not in tx_cols:
+            return
+        has_sidecar = "dest_path" in tx_cols
+        has_main_tx = "destination_path" in tx_cols
+        if not (has_sidecar or has_main_tx):
+            return
+
+        if remaining_sids is not None:
+            tx_sids = remaining_sids
+        else:
+            tx_excluded = excluded_sids | step_found_sids
+            raw_tx_sids = conn.execute(
+                "SELECT DISTINCT session_id FROM transaction_ledger WHERE session_id IS NOT NULL"
+            ).fetchall()
+            tx_sids = sorted(
+                {
+                    str(r[0])
+                    for r in raw_tx_sids
+                    if r[0] is not None and str(r[0]) and str(r[0]) not in tx_excluded
+                }
+            )
+        if not tx_sids:
+            return
+
+        dst_col = "dest_path" if has_sidecar else "destination_path"
+        bdir_expr = "base_dir" if "base_dir" in tx_cols else "''"
+        for chunk in _iter_chunks(tx_sids):
+            placeholders = ",".join("?" for _ in chunk)
+            cursor = conn.execute(
+                f"SELECT session_id, {bdir_expr}, source_path, {dst_col} "
+                f"FROM transaction_ledger "
+                f"WHERE session_id IN ({placeholders}) "
+                f"AND source_path IS NOT NULL AND {dst_col} IS NOT NULL",
+                chunk,
+            )
+            for raw_sid, bdir, src, dst in cursor:
+                sid = str(raw_sid)
+                src_str = _resolve_legacy_path(bdir, str(src))
+                dst_str = _resolve_legacy_path(bdir, str(dst))
+                if _path_matches_needle(src_str, dst_str, needle_norm):
+                    counts[sid] = counts.get(sid, 0) + 1
+
+
+def _stream_search_rows(
+    cursor: Any,
+    *,
+    needle_norm: str,
+    is_ascii: bool,
+    allowed_sids: set[str] | None,
+    snapshot_sids: set[str],
+    matches: dict[str, list[dict[str, Any]]],
+) -> None:
+    """Append matching canonical ``moves`` rows from ``cursor`` into ``matches``."""
+    for row in cursor:
+        sid = str(row[0])
+        if sid in snapshot_sids:
+            continue
+        if allowed_sids is not None and sid not in allowed_sids:
+            continue
+        if not is_ascii and not _path_matches_needle(row[2], row[3], needle_norm):
+            continue
+        matches.setdefault(sid, []).append(_move_to_detail_dict(Move(*row)))
+
+
+def search_moves_by_path(
+    db_path: str,
+    query: str,
+    *,
+    session_ids: Iterable[str] | None = None,
+    exclude_snapshot_sessions: bool = True,
+) -> dict[str, list[dict[str, Any]]]:
+    """Search moves across sessions by case-insensitive substring on ``src`` and ``dst``.
+
+    Queries the canonical ``moves`` table first (using the ``moves_path_fts``
+    trigram index for queries of 3+ characters when present) and falls back to
+    legacy ``step_ledger`` / ``transaction_ledger`` tables for sessions without
+    canonical rows. Never mutates the database.
+    """
+    ctx = _prepare_path_search_context(
+        db_path,
+        query,
+        session_ids=session_ids,
+        exclude_snapshot_sessions=exclude_snapshot_sessions,
     )
+    if ctx is None:
+        return {}
+    conn, needle_norm, allowed_sids, snapshot_sids, target_sids = ctx
+
+    matches: dict[str, list[dict[str, Any]]] = {}
+    is_ascii = needle_norm.isascii()
+    fts_executed = False
+
+    if _can_use_fts5_trigram(conn, needle_norm):
+        fts_query = _build_fts5_trigram_query(needle_norm)
+        try:
+            use_in_filter = (
+                target_sids is not None and len(target_sids) <= _SQLITE_IN_CHUNK_SIZE
+            )
+            where_parts = ["moves_path_fts MATCH ?"]
+            params: list[Any] = [fts_query]
+            if use_in_filter and target_sids is not None:
+                placeholders = ",".join("?" for _ in target_sids)
+                where_parts.append(f"m.session_id IN ({placeholders})")
+                params.extend(target_sids)
+            if is_ascii:
+                where_parts.append(
+                    "(INSTR(LOWER(REPLACE(m.src, '\\', '/')), ?) > 0 "
+                    "OR INSTR(LOWER(REPLACE(m.dst, '\\', '/')), ?) > 0)"
+                )
+                params.extend((needle_norm, needle_norm))
+            cursor = conn.execute(
+                f"SELECT {_PREFIXED_COLUMNS} "
+                "FROM moves_path_fts "
+                "JOIN moves AS m ON m.id = moves_path_fts.rowid "
+                f"WHERE {' AND '.join(where_parts)} "
+                "ORDER BY m.session_id ASC, m.seq ASC",
+                params,
+            )
+            _stream_search_rows(
+                cursor,
+                needle_norm=needle_norm,
+                is_ascii=is_ascii,
+                allowed_sids=allowed_sids,
+                snapshot_sids=snapshot_sids,
+                matches=matches,
+            )
+            fts_executed = True
+        except DB_ERRORS:
+            matches.clear()
+            fts_executed = False
+
+    if not fts_executed:
+        try:
+            if target_sids is not None:
+                for chunk in _iter_chunks(target_sids):
+                    placeholders = ",".join("?" for _ in chunk)
+                    if is_ascii:
+                        cursor = conn.execute(
+                            f"SELECT {_COLUMNS} FROM moves "
+                            f"WHERE session_id IN ({placeholders}) "
+                            "AND (INSTR(LOWER(REPLACE(src, '\\', '/')), ?) > 0 "
+                            "OR INSTR(LOWER(REPLACE(dst, '\\', '/')), ?) > 0) "
+                            "ORDER BY session_id ASC, seq ASC",
+                            (*chunk, needle_norm, needle_norm),
+                        )
+                    else:
+                        cursor = conn.execute(
+                            f"SELECT {_COLUMNS} FROM moves "
+                            f"WHERE session_id IN ({placeholders}) "
+                            "ORDER BY session_id ASC, seq ASC",
+                            chunk,
+                        )
+                    _stream_search_rows(
+                        cursor,
+                        needle_norm=needle_norm,
+                        is_ascii=is_ascii,
+                        allowed_sids=allowed_sids,
+                        snapshot_sids=snapshot_sids,
+                        matches=matches,
+                    )
+            elif is_ascii:
+                cursor = conn.execute(
+                    f"SELECT {_COLUMNS} FROM moves "
+                    "WHERE INSTR(LOWER(REPLACE(src, '\\', '/')), ?) > 0 "
+                    "OR INSTR(LOWER(REPLACE(dst, '\\', '/')), ?) > 0 "
+                    "ORDER BY session_id ASC, seq ASC",
+                    (needle_norm, needle_norm),
+                )
+                _stream_search_rows(
+                    cursor,
+                    needle_norm=needle_norm,
+                    is_ascii=is_ascii,
+                    allowed_sids=allowed_sids,
+                    snapshot_sids=snapshot_sids,
+                    matches=matches,
+                )
+            else:
+                cursor = conn.execute(
+                    f"SELECT {_COLUMNS} FROM moves ORDER BY session_id ASC, seq ASC"
+                )
+                _stream_search_rows(
+                    cursor,
+                    needle_norm=needle_norm,
+                    is_ascii=is_ascii,
+                    allowed_sids=allowed_sids,
+                    snapshot_sids=snapshot_sids,
+                    matches=matches,
+                )
+        except DB_ERRORS:
+            pass
+
+    # Read-only legacy fallback for sessions without canonical moves rows.
+    if _table_has_rows(conn, "step_ledger") or _table_has_rows(
+        conn, "transaction_ledger"
+    ):
+        moves_sids = _collect_canonical_moves_sids(conn, target_sids)
+        candidate_legacy_sids: list[str] | None = (
+            [sid for sid in target_sids if sid not in moves_sids]
+            if target_sids is not None
+            else None
+        )
+        _search_legacy_moves_batch(
+            conn,
+            needle_norm,
+            candidate_sids=candidate_legacy_sids,
+            excluded_sids=moves_sids | snapshot_sids,
+            matches=matches,
+        )
 
     return matches
+
+
+def _accumulate_grouped_counts(
+    cursor: Any,
+    *,
+    allowed_sids: set[str] | None,
+    snapshot_sids: set[str],
+    counts: dict[str, int],
+) -> None:
+    """Merge ``(session_id, count)`` rows from a SQL ``GROUP BY`` cursor into ``counts``."""
+    for raw_sid, raw_count in cursor:
+        if raw_sid is None:
+            continue
+        sid = str(raw_sid)
+        if sid in snapshot_sids:
+            continue
+        if allowed_sids is not None and sid not in allowed_sids:
+            continue
+        cnt = int(raw_count or 0)
+        if cnt > 0:
+            counts[sid] = counts.get(sid, 0) + cnt
+
+
+def _accumulate_streamed_counts(
+    cursor: Any,
+    *,
+    needle_norm: str,
+    allowed_sids: set[str] | None,
+    snapshot_sids: set[str],
+    counts: dict[str, int],
+) -> None:
+    """Stream ``(session_id, src, dst)`` rows and count normalized path matches."""
+    for raw_sid, src, dst in cursor:
+        if raw_sid is None:
+            continue
+        sid = str(raw_sid)
+        if sid in snapshot_sids:
+            continue
+        if allowed_sids is not None and sid not in allowed_sids:
+            continue
+        if _path_matches_needle(src, dst, needle_norm):
+            counts[sid] = counts.get(sid, 0) + 1
+
+
+def count_moves_by_path(
+    db_path: str,
+    query: str,
+    *,
+    session_ids: Iterable[str] | None = None,
+    exclude_snapshot_sessions: bool = True,
+) -> dict[str, int]:
+    """Count matching moves per session by case-insensitive substring on ``src`` and ``dst``.
+
+    Aggregates counts in SQL with ``GROUP BY session_id`` (using ``moves_path_fts``
+    for queries of 3+ characters when present), streams non-ASCII candidates
+    without ``.fetchall()``, and counts legacy ``step_ledger`` /
+    ``transaction_ledger`` rows without materializing move detail dicts. Never
+    mutates the database.
+    """
+    ctx = _prepare_path_search_context(
+        db_path,
+        query,
+        session_ids=session_ids,
+        exclude_snapshot_sessions=exclude_snapshot_sessions,
+    )
+    if ctx is None:
+        return {}
+    conn, needle_norm, allowed_sids, snapshot_sids, target_sids = ctx
+
+    counts: dict[str, int] = {}
+    is_ascii = needle_norm.isascii()
+    fts_executed = False
+
+    if _can_use_fts5_trigram(conn, needle_norm):
+        fts_query = _build_fts5_trigram_query(needle_norm)
+        try:
+            use_in_filter = (
+                target_sids is not None and len(target_sids) <= _SQLITE_IN_CHUNK_SIZE
+            )
+            where_parts = ["moves_path_fts MATCH ?"]
+            params: list[Any] = [fts_query]
+            if use_in_filter and target_sids is not None:
+                placeholders = ",".join("?" for _ in target_sids)
+                where_parts.append(f"m.session_id IN ({placeholders})")
+                params.extend(target_sids)
+            if is_ascii:
+                where_parts.append(
+                    "(INSTR(LOWER(REPLACE(m.src, '\\', '/')), ?) > 0 "
+                    "OR INSTR(LOWER(REPLACE(m.dst, '\\', '/')), ?) > 0)"
+                )
+                params.extend((needle_norm, needle_norm))
+                cursor = conn.execute(
+                    "SELECT m.session_id, COUNT(*) "
+                    "FROM moves_path_fts "
+                    "JOIN moves AS m ON m.id = moves_path_fts.rowid "
+                    f"WHERE {' AND '.join(where_parts)} "
+                    "GROUP BY m.session_id",
+                    params,
+                )
+                _accumulate_grouped_counts(
+                    cursor,
+                    allowed_sids=allowed_sids,
+                    snapshot_sids=snapshot_sids,
+                    counts=counts,
+                )
+            else:
+                cursor = conn.execute(
+                    "SELECT m.session_id, m.src, m.dst "
+                    "FROM moves_path_fts "
+                    "JOIN moves AS m ON m.id = moves_path_fts.rowid "
+                    f"WHERE {' AND '.join(where_parts)}",
+                    params,
+                )
+                _accumulate_streamed_counts(
+                    cursor,
+                    needle_norm=needle_norm,
+                    allowed_sids=allowed_sids,
+                    snapshot_sids=snapshot_sids,
+                    counts=counts,
+                )
+            fts_executed = True
+        except DB_ERRORS:
+            counts.clear()
+            fts_executed = False
+
+    if not fts_executed:
+        try:
+            if target_sids is not None:
+                for chunk in _iter_chunks(target_sids):
+                    placeholders = ",".join("?" for _ in chunk)
+                    if is_ascii:
+                        cursor = conn.execute(
+                            "SELECT session_id, COUNT(*) FROM moves "
+                            f"WHERE session_id IN ({placeholders}) "
+                            "AND (INSTR(LOWER(REPLACE(src, '\\', '/')), ?) > 0 "
+                            "OR INSTR(LOWER(REPLACE(dst, '\\', '/')), ?) > 0) "
+                            "GROUP BY session_id",
+                            (*chunk, needle_norm, needle_norm),
+                        )
+                        _accumulate_grouped_counts(
+                            cursor,
+                            allowed_sids=allowed_sids,
+                            snapshot_sids=snapshot_sids,
+                            counts=counts,
+                        )
+                    else:
+                        cursor = conn.execute(
+                            "SELECT session_id, src, dst FROM moves "
+                            f"WHERE session_id IN ({placeholders})",
+                            chunk,
+                        )
+                        _accumulate_streamed_counts(
+                            cursor,
+                            needle_norm=needle_norm,
+                            allowed_sids=allowed_sids,
+                            snapshot_sids=snapshot_sids,
+                            counts=counts,
+                        )
+            elif is_ascii:
+                cursor = conn.execute(
+                    "SELECT session_id, COUNT(*) FROM moves "
+                    "WHERE INSTR(LOWER(REPLACE(src, '\\', '/')), ?) > 0 "
+                    "OR INSTR(LOWER(REPLACE(dst, '\\', '/')), ?) > 0 "
+                    "GROUP BY session_id",
+                    (needle_norm, needle_norm),
+                )
+                _accumulate_grouped_counts(
+                    cursor,
+                    allowed_sids=allowed_sids,
+                    snapshot_sids=snapshot_sids,
+                    counts=counts,
+                )
+            else:
+                cursor = conn.execute("SELECT session_id, src, dst FROM moves")
+                _accumulate_streamed_counts(
+                    cursor,
+                    needle_norm=needle_norm,
+                    allowed_sids=allowed_sids,
+                    snapshot_sids=snapshot_sids,
+                    counts=counts,
+                )
+        except DB_ERRORS:
+            pass
+
+    if _table_has_rows(conn, "step_ledger") or _table_has_rows(
+        conn, "transaction_ledger"
+    ):
+        moves_sids = _collect_canonical_moves_sids(conn, target_sids)
+        candidate_legacy_sids: list[str] | None = (
+            [sid for sid in target_sids if sid not in moves_sids]
+            if target_sids is not None
+            else None
+        )
+        _count_legacy_moves_batch(
+            conn,
+            needle_norm,
+            candidate_sids=candidate_legacy_sids,
+            excluded_sids=moves_sids | snapshot_sids,
+            counts=counts,
+        )
+
+    return counts
 
 
 def _build_post_move_db_updates(
