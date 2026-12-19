@@ -3684,12 +3684,15 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
         return filtered if filtered else documents
 
     def _get_cached_all_documents(self, db: Any, base_dir: str) -> list[Any]:
-        """Return ``db.get_all_documents(base_dir)``, cached per plan when ``_historical_tfidf_cache`` is active."""
+        """Return verified documents from ``db.get_all_documents(base_dir, verified_only=True)``, cached per plan when ``_historical_tfidf_cache`` is active."""
         cache = getattr(self, "_historical_tfidf_cache", None)
-        cache_key = ("all_documents", id(db), base_dir)
+        cache_key = ("all_documents", id(db), base_dir, True)
         if cache is not None and cache_key in cache:
             return cache[cache_key]
-        all_docs = list(db.get_all_documents(base_dir))
+        try:
+            all_docs = list(db.get_all_documents(base_dir, verified_only=True))
+        except TypeError:
+            all_docs = list(db.get_all_documents(base_dir))
         if cache is not None:
             cache[cache_key] = all_docs
         return all_docs

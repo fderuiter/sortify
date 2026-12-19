@@ -366,32 +366,72 @@ def pre_fetch_historical_corpus(
         "active_model_version": stored_version,
     }
 
-    if (
-        not db
-        or not base_dir
-        or not callable(getattr(db, "get_verified_historical_vectors", None))
-    ):
+    if not db or not base_dir:
         return validate_corpus_prefetch_batch(
             {"model_metadata": model_metadata, "examples": []}
         )
 
-    try:
-        rows = list(
-            db.get_verified_historical_vectors(
-                base_dir,
-                include_unvectorized=True,
-                track_corrupted=True,
+    raw_vectors = pre_fetched_vectors if pre_fetched_vectors is not None else ()
+    active_vectors = [
+        v for v in raw_vectors if v is not None and hasattr(v, "__len__") and len(v) > 0
+    ]
+    use_semantic = bool(active_vectors)
+
+    candidates: list[dict[str, Any]] = []
+    if use_semantic:
+        if not callable(getattr(db, "get_verified_historical_vectors", None)):
+            return validate_corpus_prefetch_batch(
+                {"model_metadata": model_metadata, "examples": []}
             )
-        )
-    except Exception as e:
-        logging.error(
-            f"Failed to query historical documents from DB: {e}", exc_info=True
-        )
-        return validate_corpus_prefetch_batch(
-            {"model_metadata": model_metadata, "examples": []}
-        )
+        try:
+            rows = list(
+                db.get_verified_historical_vectors(
+                    base_dir,
+                    include_unvectorized=True,
+                    track_corrupted=True,
+                )
+            )
+        except Exception as e:
+            logging.error(
+                f"Failed to query historical documents from DB: {e}", exc_info=True
+            )
+            return validate_corpus_prefetch_batch(
+                {"model_metadata": model_metadata, "examples": []}
+            )
+        candidates = [
+            {
+                "filepath": filepath,
+                "user_verified_target_path": user_verified_target_path,
+                "vector": vector,
+            }
+            for filepath, user_verified_target_path, vector in rows
+        ]
+    else:
+        if not callable(getattr(db, "get_all_document_metadata", None)):
+            return validate_corpus_prefetch_batch(
+                {"model_metadata": model_metadata, "examples": []}
+            )
+        try:
+            meta_rows = list(db.get_all_document_metadata(base_dir, verified_only=True))
+        except Exception as e:
+            logging.error(
+                f"Failed to query verified historical metadata from DB: {e}",
+                exc_info=True,
+            )
+            return validate_corpus_prefetch_batch(
+                {"model_metadata": model_metadata, "examples": []}
+            )
+        candidates = [
+            {
+                "filepath": row[0],
+                "user_verified_target_path": row[2],
+                "vector": None,
+            }
+            for row in meta_rows
+            if len(row) >= 3 and row[0] and row[2]
+        ]
 
-    if not rows:
+    if not candidates:
         return validate_corpus_prefetch_batch(
             {"model_metadata": model_metadata, "examples": []}
         )
@@ -420,15 +460,6 @@ def pre_fetch_historical_corpus(
             return texts_map[filepath]
         return texts_map.get(filepath.replace("\\", "/"), "")
 
-    candidates: list[dict[str, Any]] = [
-        {
-            "filepath": filepath,
-            "user_verified_target_path": user_verified_target_path,
-            "vector": vector,
-        }
-        for filepath, user_verified_target_path, vector in rows
-    ]
-
     # Restrict to maximum of 50 relevant historical examples
     selected_examples: list[dict[str, Any]] = []
     if len(candidates) <= max_examples:
@@ -437,7 +468,7 @@ def pre_fetch_historical_corpus(
             {
                 "filepath": c["filepath"],
                 "user_verified_target_path": c["user_verified_target_path"],
-                "vector": c["vector"],
+                "vector": c["vector"] if use_semantic else None,
                 "text": _lookup_text(texts_map, c["filepath"]),
             }
             for c in candidates
@@ -445,10 +476,9 @@ def pre_fetch_historical_corpus(
     else:
         # Rank candidates by relevance while deferring text decryption to selected examples
         ranked = False
-        active_vectors = [v for v in (pre_fetched_vectors or []) if v is not None]
 
         # Attempt semantic ranking if active vectors and candidate vectors exist
-        if active_vectors and any(c["vector"] is not None for c in candidates):
+        if use_semantic and any(c["vector"] is not None for c in candidates):
             try:
                 centroid = np.mean(active_vectors, axis=0)
                 from sklearn.metrics.pairwise import cosine_similarity
@@ -499,7 +529,135 @@ def pre_fetch_historical_corpus(
                 )
 
         if not ranked:
-            # Fallback: TF-IDF ranking
+            # Offline / fallback sparse TF-IDF ranking via the incremental SQLite index
+            try:
+                import math
+
+                cached_matrix_rows = (
+                    db.get_tfidf_matrix_cache(base_dir)
+                    if callable(getattr(db, "get_tfidf_matrix_cache", None))
+                    else []
+                )
+                if callable(getattr(db, "_get_tfidf_stats_selective", None)):
+                    N, top_terms, doc_terms, _doc_metadata = (
+                        db._get_tfidf_stats_selective(
+                            base_dir,
+                            include_doc_terms=not bool(cached_matrix_rows),
+                            include_metadata=False,
+                        )
+                    )
+                elif callable(getattr(db, "get_tfidf_stats", None)):
+                    N, top_terms, doc_terms, _doc_metadata = db.get_tfidf_stats(
+                        base_dir
+                    )
+                else:
+                    N, top_terms, doc_terms = 0, [], []
+
+                top_terms = (top_terms or [])[:1000]
+                vocab = {term: idx for idx, (term, _df) in enumerate(top_terms)}
+
+                if N > 0 and vocab:
+                    from scipy.sparse import csr_matrix
+                    from sklearn.feature_extraction.text import (
+                        CountVectorizer,
+                        TfidfTransformer,
+                    )
+                    from sklearn.preprocessing import normalize
+
+                    from app.core.text_utils import sanitize_text
+
+                    idf_weights = {
+                        term: math.log((1 + N) / (1 + df)) + 1.0
+                        for term, df in top_terms
+                    }
+                    idf_values = np.array(
+                        [idf_weights[term] for term, _df in top_terms]
+                    )
+
+                    filepath_to_row_idx: dict[str, int] = {}
+                    for idx, c in enumerate(candidates):
+                        norm_fp = c["filepath"].replace("\\", "/")
+                        if norm_fp not in filepath_to_row_idx:
+                            filepath_to_row_idx[norm_fp] = idx
+
+                    row_indices: list[int] = []
+                    col_indices: list[int] = []
+                    data_vals: list[float] = []
+
+                    if cached_matrix_rows:
+                        for filepath, term, weight in cached_matrix_rows:
+                            norm_fp = filepath.replace("\\", "/")
+                            row_idx = filepath_to_row_idx.get(norm_fp)
+                            if row_idx is not None:
+                                col_idx = vocab.get(term)
+                                if col_idx is not None:
+                                    row_indices.append(row_idx)
+                                    col_indices.append(col_idx)
+                                    data_vals.append(weight)
+                    else:
+                        for filepath, term, tf in doc_terms:
+                            norm_fp = filepath.replace("\\", "/")
+                            row_idx = filepath_to_row_idx.get(norm_fp)
+                            if row_idx is not None:
+                                col_idx = vocab.get(term)
+                                if col_idx is not None:
+                                    tf_weight = 1.0 + math.log(max(1, tf))
+                                    row_indices.append(row_idx)
+                                    col_indices.append(col_idx)
+                                    data_vals.append(tf_weight * idf_weights[term])
+                        if callable(getattr(db, "update_tfidf_matrix_cache", None)):
+                            db.update_tfidf_matrix_cache(base_dir)
+
+                    historical_vectors = csr_matrix(
+                        (data_vals, (row_indices, col_indices)),
+                        shape=(len(candidates), len(vocab)),
+                    )
+                    historical_vectors = normalize(
+                        historical_vectors, norm="l2", axis=1
+                    )
+
+                    active_text = sanitize_text(" ".join(documents or []))
+                    count_vectorizer = CountVectorizer(
+                        stop_words="english",
+                        vocabulary=vocab,
+                    )
+                    transformer = TfidfTransformer(sublinear_tf=True)
+                    transformer.idf_ = idf_values
+                    counts = count_vectorizer.transform([active_text])
+                    active_vector = transformer.transform(counts)
+
+                    sims = np.asarray(
+                        active_vector.dot(historical_vectors.T).toarray()
+                    ).ravel()
+                    chosen_indices = list(sims.argsort()[::-1][:max_examples])
+
+                    texts_map = _fetch_texts_map(
+                        [candidates[idx]["filepath"] for idx in chosen_indices]
+                    )
+                    selected_examples = [
+                        {
+                            "filepath": candidates[idx]["filepath"],
+                            "user_verified_target_path": candidates[idx][
+                                "user_verified_target_path"
+                            ],
+                            "vector": (
+                                candidates[idx]["vector"] if use_semantic else None
+                            ),
+                            "text": _lookup_text(
+                                texts_map, candidates[idx]["filepath"]
+                            ),
+                        }
+                        for idx in chosen_indices
+                    ]
+                    ranked = True
+            except Exception as e:
+                logging.error(
+                    f"SQLite incremental TF-IDF ranking of historical examples failed: {e}",
+                    exc_info=True,
+                )
+
+        if not ranked:
+            # Fallback: verified-only text TF-IDF ranking when SQLite TF-IDF index has zero indexed terms
             texts_map = {}
             try:
                 from sklearn.feature_extraction.text import TfidfVectorizer
@@ -528,7 +686,7 @@ def pre_fetch_historical_corpus(
                         {
                             "filepath": c["filepath"],
                             "user_verified_target_path": c["user_verified_target_path"],
-                            "vector": c["vector"],
+                            "vector": c["vector"] if use_semantic else None,
                             "text": decrypted_texts[idx],
                         }
                     )
@@ -546,7 +704,7 @@ def pre_fetch_historical_corpus(
                     {
                         "filepath": c["filepath"],
                         "user_verified_target_path": c["user_verified_target_path"],
-                        "vector": c["vector"],
+                        "vector": c["vector"] if use_semantic else None,
                         "text": _lookup_text(texts_map, c["filepath"]),
                     }
                     for c in fallback_candidates
