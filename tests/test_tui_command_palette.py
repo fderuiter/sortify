@@ -603,7 +603,7 @@ async def test_registry_zero_drift_between_bindings_palette_and_cheat_sheet(tmp_
 
     binding_objs = [b for b in AutoSorterTUI.BINDINGS if isinstance(b, Binding)]
     live_actions = {action_base_name(b.action) for b in binding_objs}
-    assert len(live_actions) == 40
+    assert len(live_actions) == 41
 
     palette_catalog = build_default_palette_catalog()
     palette_actions = {

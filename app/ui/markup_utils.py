@@ -58,6 +58,11 @@ _POLICY_ACTION_LABELS: dict[str, str] = {
     "skip": "Skip",
 }
 
+_CLUSTERING_BACKEND_LABELS: dict[str, str] = {
+    "onnx_embeddings": "ONNX Embeddings",
+    "tfidf_fallback": "TF-IDF Fallback",
+}
+
 
 def _format_mapped_label(raw_value: Any, mapping: dict[str, str]) -> str:
     """Map an internal token to its plain-language label using ``mapping``."""
@@ -75,6 +80,11 @@ def format_routing_source_label(raw_source: Any) -> str:
 def format_policy_action_label(raw_action: Any) -> str:
     """Map raw internal policy action tokens to plain-language labels."""
     return _format_mapped_label(raw_action, _POLICY_ACTION_LABELS)
+
+
+def format_clustering_backend_label(raw_backend: Any) -> str:
+    """Map raw clustering backend tokens to plain-language labels."""
+    return _format_mapped_label(raw_backend, _CLUSTERING_BACKEND_LABELS)
 
 
 def format_labeled_markup_line(
@@ -200,6 +210,22 @@ def format_file_inspector_lines(
         )
         lines.append(format_labeled_markup_line(match_label, match_val))
 
+    clustering_backend = info.get("clustering_backend")
+    if clustering_backend and str(clustering_backend).strip():
+        lines.append(
+            format_labeled_markup_line(
+                "Clustering Mode", format_clustering_backend_label(clustering_backend)
+            )
+        )
+
+    fallback_reason = info.get("fallback_reason")
+    if fallback_reason and str(fallback_reason).strip():
+        lines.append(
+            format_labeled_markup_line(
+                "Fallback Reason", fallback_reason, label_style="bold warning"
+            )
+        )
+
     cat = info.get("category") or info.get("jev_category")
     if cat:
         lines.append(format_labeled_markup_line("Category", cat))
@@ -266,3 +292,118 @@ def format_folder_inspector_lines(*, key: object, folder: object) -> list[str]:
         format_labeled_markup_line("Folder Category", key, label_style="bold accent"),
         format_labeled_markup_line("Relative Path", folder),
     ]
+
+
+def format_routing_explanation_lines(exp: Any) -> list[str]:
+    """Format a ``FileRoutingExplanation`` as escaped Textual markup lines for ``#meta-details``."""
+    lines: list[str] = ["", "[bold accent]Routing Trace[/bold accent]"]
+
+    matched = bool(getattr(exp, "matched", False))
+    winning_rule = getattr(exp, "winning_rule", None)
+    halted = bool(getattr(exp, "halted", False))
+    halted_by = getattr(exp, "halted_by", None)
+    clauses = list(getattr(exp, "clauses", None) or [])
+    shadowed = list(getattr(exp, "shadowed_matches", None) or [])
+    non_rule = getattr(exp, "non_rule_summary", None)
+
+    if matched and winning_rule is not None:
+        dest = winning_rule.target_path or "(no folder move)"
+        act_part = f" | action: {winning_rule.action}" if winning_rule.action else ""
+        lines.append(
+            format_labeled_markup_line(
+                "Winning Tier",
+                f"[{winning_rule.tier}] '{winning_rule.rule_label}' -> {dest}{act_part}",
+                label_style="bold success",
+            )
+        )
+        if clauses:
+            for cl in clauses[:6]:
+                badge = "✓" if cl.matched else "✗"
+                neg = "NOT " if cl.negate else ""
+                cl_text = (
+                    f"{badge} {neg}{cl.field} {cl.operator} '{cl.expected}' "
+                    f"(obs: {cl.observed})"
+                )
+                lines.append(format_labeled_markup_line("Clause", cl_text))
+            if len(clauses) > 6:
+                lines.append(f"[dim]... +{len(clauses) - 6} more clause(s)[/dim]")
+        if halted and halted_by:
+            lines.append(
+                format_labeled_markup_line(
+                    "Halt State",
+                    f"Halted by '{halted_by}'",
+                    label_style="bold warning",
+                )
+            )
+    elif halted:
+        lines.append(
+            format_labeled_markup_line(
+                "Halt State",
+                f"Halted by '{halted_by}' (no winning rule)",
+                label_style="bold warning",
+            )
+        )
+    else:
+        lines.append(
+            format_labeled_markup_line("Static Rules", "No active static rule matched.")
+        )
+
+    if not matched and non_rule is not None:
+        routed_by = getattr(non_rule, "routed_by", None)
+        if routed_by:
+            lines.append(
+                format_labeled_markup_line(
+                    "Non-Rule Routing", format_routing_source_label(routed_by)
+                )
+            )
+        cluster_keywords = getattr(non_rule, "cluster_keywords", None)
+        if cluster_keywords:
+            lines.append(
+                format_labeled_markup_line("Cluster Keywords", cluster_keywords)
+            )
+        else:
+            match_val = getattr(non_rule, "match", None)
+            if match_val:
+                lines.append(format_labeled_markup_line("Placement Detail", match_val))
+        backend = getattr(non_rule, "clustering_backend", None)
+        if backend:
+            lines.append(
+                format_labeled_markup_line(
+                    "Clustering Mode", format_clustering_backend_label(backend)
+                )
+            )
+        fallback_reason = getattr(non_rule, "fallback_reason", None)
+        if fallback_reason:
+            lines.append(
+                format_labeled_markup_line(
+                    "Fallback Reason", fallback_reason, label_style="bold warning"
+                )
+            )
+        ambiguity_reason = getattr(non_rule, "ambiguity_reason", None)
+        if ambiguity_reason:
+            lines.append(
+                format_labeled_markup_line(
+                    "Review Reason", ambiguity_reason, label_style="bold warning"
+                )
+            )
+        suggested_folder = getattr(non_rule, "suggested_folder", None)
+        if suggested_folder:
+            lines.append(
+                format_labeled_markup_line("Suggested Folder", suggested_folder)
+            )
+
+    if shadowed:
+        for cand in shadowed[:4]:
+            s_dest = cand.target_path or cand.action or "(none)"
+            blocked_suffix = " [blocked by halt]" if cand.blocked_by_halt else ""
+            lines.append(
+                format_labeled_markup_line(
+                    "Shadowed Rule",
+                    f"[{cand.tier}] '{cand.rule_label}' -> {s_dest}{blocked_suffix}",
+                )
+            )
+        if len(shadowed) > 4:
+            lines.append(f"[dim]... +{len(shadowed) - 4} more shadowed rule(s)[/dim]")
+
+    lines.append("[dim]Press Ctrl+R to open Active Rule Manager for this file.[/dim]")
+    return lines

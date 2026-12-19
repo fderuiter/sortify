@@ -4959,7 +4959,13 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
     }
     """
 
-    def __init__(self, settings):
+    def __init__(
+        self,
+        settings,
+        *,
+        initial_test_file: str | None = None,
+        initial_plan_node_info: Any = None,
+    ):
         super().__init__()
         self.settings = settings
         self._root_settings: Any = getattr(settings, "root_settings", settings)
@@ -4974,6 +4980,16 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         self._mutated: bool = False
         self._test_workspace_items: list[tuple[str, str, str]] = []
         self._selected_test_item: str | None = None
+        self._initial_test_file: str | None = (
+            str(initial_test_file).strip() if initial_test_file else None
+        )
+        self._pending_initial_test_file: str | None = self._initial_test_file
+        self._initial_test_item_id: str | None = None
+        self._initial_plan_node_info: dict[str, Any] | None = (
+            dict(initial_plan_node_info)
+            if isinstance(initial_plan_node_info, dict)
+            else None
+        )
         self._last_test_explanation: Any | None = None
         self._winning_rule_identity: tuple[str, Any] | None = None
         self._test_generation: int = 0
@@ -5562,18 +5578,71 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
             generation is not None and generation != self._discovery_generation
         ):
             return
-        self._test_workspace_items = list(discovered)
+        items = list(discovered)
+        matched_item_id: str | None = None
+        pending_file = self._pending_initial_test_file
+        if pending_file:
+            import os
+
+            from app.core.scanner import parse_item_identifier
+
+            eff_base, _ = self._resolve_preview_workspace()
+            p_root, p_rel = parse_item_identifier(
+                pending_file, default_base_dir=str(eff_base or "")
+            )
+            norm_pending = pending_file.replace("\\", "/")
+            norm_p_rel = p_rel.replace("\\", "/")
+            p_abs = (
+                os.path.normcase(os.path.abspath(os.path.join(p_root, p_rel)))
+                if p_root
+                else os.path.normcase(os.path.abspath(p_rel))
+            )
+            for item_id, s_root, rel_p in items:
+                norm_id = item_id.replace("\\", "/")
+                norm_rel = rel_p.replace("\\", "/")
+                cand_abs = (
+                    os.path.normcase(os.path.abspath(os.path.join(s_root, rel_p)))
+                    if s_root
+                    else os.path.normcase(os.path.abspath(rel_p))
+                )
+                if (
+                    norm_id == norm_pending
+                    or norm_rel == norm_p_rel
+                    or norm_rel == norm_pending
+                    or cand_abs == p_abs
+                ):
+                    matched_item_id = item_id
+                    break
+            if matched_item_id is None:
+                matched_item_id = pending_file
+                items.insert(0, (matched_item_id, p_root, p_rel))
+            self._initial_test_item_id = matched_item_id
+            self._pending_initial_test_file = None
+
+        self._test_workspace_items = items
         with contextlib.suppress(NoMatches):
             sel = self.query_one("#select-test-file", Select)
-            options = [(rel_p, item_id) for item_id, _s, rel_p in discovered]
+            options = [(rel_p, item_id) for item_id, _s, rel_p in items]
             with sel.prevent(Select.Changed):
                 sel.set_options(options)
+                if matched_item_id is not None:
+                    sel.value = matched_item_id
             sel.disabled = not bool(options)
+
+        if matched_item_id is not None:
+            self._selected_test_item = matched_item_id
+            self._start_selected_file_test(jump_to_winner=True)
 
     @staticmethod
     def _format_explanation_trace_text(exp: Any) -> str:
         """Format a ``FileRoutingExplanation`` for display in `#rule-detail-trace`."""
+        from app.ui.markup_utils import (
+            format_clustering_backend_label,
+            format_routing_source_label,
+        )
+
         lines: list[str] = []
+        non_rule = getattr(exp, "non_rule_summary", None)
         if exp.matched and exp.winning_rule is not None:
             winner = exp.winning_rule
             dest = winner.target_path or "(no folder move)"
@@ -5595,6 +5664,37 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                 lines.append(f"Clauses: {'; '.join(clause_parts)}{extra_cl}")
         elif exp.halted:
             lines.append(f"File Test Result: Halted by '{exp.halted_by}' (no winner)")
+        elif non_rule is not None:
+            routed_by = getattr(non_rule, "routed_by", None)
+            route_lbl = (
+                format_routing_source_label(routed_by)
+                if routed_by
+                else "Non-Rule Placement"
+            )
+            lines.append(
+                f"File Test Result: No active rule matched (routed by {route_lbl})."
+            )
+            cluster_kw = getattr(non_rule, "cluster_keywords", None)
+            if cluster_kw:
+                lines.append(f"Cluster Keywords: {cluster_kw}")
+            else:
+                match_val = getattr(non_rule, "match", None)
+                if match_val:
+                    lines.append(f"Placement Detail: {match_val}")
+            backend = getattr(non_rule, "clustering_backend", None)
+            if backend:
+                lines.append(
+                    f"Clustering Mode: {format_clustering_backend_label(backend)}"
+                )
+            fallback_reason = getattr(non_rule, "fallback_reason", None)
+            if fallback_reason:
+                lines.append(f"Fallback Reason: {fallback_reason}")
+            ambiguity_reason = getattr(non_rule, "ambiguity_reason", None)
+            if ambiguity_reason:
+                lines.append(f"Review Reason: {ambiguity_reason}")
+            suggested_folder = getattr(non_rule, "suggested_folder", None)
+            if suggested_folder:
+                lines.append(f"Suggested Folder: {suggested_folder}")
         else:
             lines.append("File Test Result: No active rule matched.")
 
@@ -5633,6 +5733,11 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         eff_db = getattr(active_app, "db", None)
         eff_base, _eff_sources = self._resolve_preview_workspace()
         generation = self._cancel_pending_file_test()
+        plan_node_info = (
+            self._initial_plan_node_info
+            if item_id == self._initial_test_item_id
+            else None
+        )
         self._run_file_test_worker(
             item_id,
             s_root,
@@ -5642,6 +5747,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
             eff_base,
             generation,
             jump_to_winner=jump_to_winner,
+            plan_node_info=plan_node_info,
         )
 
     def _on_rules_mutated(self, *, preserve_focus: bool = True) -> None:
@@ -5684,6 +5790,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         generation: int,
         *,
         jump_to_winner: bool = True,
+        plan_node_info: dict[str, Any] | None = None,
     ) -> None:
         """Run ``explain_file_routing`` off the UI thread for the selected test file."""
         import os
@@ -5704,6 +5811,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
             abs_file_path=abs_p,
             db=eff_db,
             base_dir=s_root or eff_base,
+            plan_node_info=plan_node_info,
         )
         if worker.is_cancelled or generation != self._test_generation:
             return

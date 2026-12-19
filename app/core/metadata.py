@@ -702,6 +702,35 @@ class RuleMatchCandidate:
 
 
 @dataclass
+class NonRulePlacementSummary:
+    """Structured provenance summary for files placed without a static rule match."""
+
+    routed_by: str | None = None
+    cluster_keywords: str | None = None
+    clustering_backend: str | None = None
+    fallback_reason: str | None = None
+    match: str | None = None
+    ambiguity_reason: str | None = None
+    suggested_folder: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize this non-rule placement summary to a JSON-compatible dictionary."""
+        data: dict[str, Any] = {
+            "routed_by": self.routed_by,
+            "cluster_keywords": self.cluster_keywords,
+            "clustering_backend": self.clustering_backend,
+            "fallback_reason": self.fallback_reason,
+        }
+        if self.match is not None:
+            data["match"] = self.match
+        if self.ambiguity_reason is not None:
+            data["ambiguity_reason"] = self.ambiguity_reason
+        if self.suggested_folder is not None:
+            data["suggested_folder"] = self.suggested_folder
+        return data
+
+
+@dataclass
 class FileRoutingExplanation:
     """Complete offline explanation of how a file routes through Sortify's five rule tiers."""
 
@@ -716,6 +745,7 @@ class FileRoutingExplanation:
     halted_by: str | None = None
     shadowed_matches: list[RuleMatchCandidate] = field(default_factory=list)
     clauses: list[PolicyClauseTrace] = field(default_factory=list)
+    non_rule_summary: NonRulePlacementSummary | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize this routing explanation to a JSON-compatible dictionary."""
@@ -733,6 +763,11 @@ class FileRoutingExplanation:
             "halted_by": self.halted_by,
             "shadowed_matches": [m.to_dict() for m in self.shadowed_matches],
             "clauses": [c.to_dict() for c in self.clauses],
+            "non_rule_summary": (
+                self.non_rule_summary.to_dict()
+                if self.non_rule_summary is not None
+                else None
+            ),
         }
 
 
@@ -782,6 +817,66 @@ def _format_policy_rule_label(pol: dict[str, Any]) -> str:
     return f"{p_type}:{action}" if action else p_type
 
 
+def _build_non_rule_placement_summary(
+    plan_node_info: Any,
+) -> NonRulePlacementSummary | None:
+    """Extract a structured non-rule placement summary from a plan leaf payload."""
+    if plan_node_info is None:
+        return None
+    if hasattr(plan_node_info, "model_dump"):
+        info: dict[str, Any] = plan_node_info.model_dump(
+            by_alias=True, exclude_none=True
+        )
+    elif isinstance(plan_node_info, dict):
+        info = plan_node_info
+    elif hasattr(plan_node_info, "items"):
+        info = dict(plan_node_info.items())
+    else:
+        return None
+
+    routed_by_raw = info.get("routed_by")
+    routed_by = str(routed_by_raw).strip() if routed_by_raw else None
+    raw_match = info.get("match") or info.get("keyword")
+    match_str = str(raw_match).strip() if raw_match else None
+    if match_str and match_str.lower() == "none":
+        match_str = None
+
+    cluster_keywords = (
+        match_str if (routed_by or "").lower() == "clustering" and match_str else None
+    )
+    backend_raw = info.get("clustering_backend")
+    clustering_backend = str(backend_raw).strip() if backend_raw else None
+    fallback_raw = info.get("fallback_reason")
+    fallback_reason = str(fallback_raw).strip() if fallback_raw else None
+    ambiguity_raw = info.get("ambiguity_reason")
+    ambiguity_reason = str(ambiguity_raw).strip() if ambiguity_raw else None
+    suggested_raw = info.get("suggested_folder")
+    suggested_folder = str(suggested_raw).strip() if suggested_raw else None
+
+    if not any(
+        (
+            routed_by,
+            cluster_keywords,
+            clustering_backend,
+            fallback_reason,
+            match_str,
+            ambiguity_reason,
+            suggested_folder,
+        )
+    ):
+        return None
+
+    return NonRulePlacementSummary(
+        routed_by=routed_by,
+        cluster_keywords=cluster_keywords,
+        clustering_backend=clustering_backend,
+        fallback_reason=fallback_reason,
+        match=match_str,
+        ambiguity_reason=ambiguity_reason,
+        suggested_folder=suggested_folder,
+    )
+
+
 def explain_file_routing(
     file_path: str,
     settings: object,
@@ -798,6 +893,7 @@ def explain_file_routing(
     defer_content_inspection: bool = False,
     now: datetime | None = None,
     is_duplicate: bool = False,
+    plan_node_info: Any = None,
 ) -> FileRoutingExplanation:
     """Explain how a file routes through Sortify's five-tier precedence stack offline.
 
@@ -1103,6 +1199,12 @@ def explain_file_routing(
                         )
                     )
 
+        non_rule_summary = (
+            _build_non_rule_placement_summary(plan_node_info)
+            if winner is None
+            else None
+        )
+
         return FileRoutingExplanation(
             file_path=fp_str,
             scope=scope_label,
@@ -1115,6 +1217,7 @@ def explain_file_routing(
             halted_by=halted_by,
             shadowed_matches=shadowed,
             clauses=list(winner.clauses) if winner is not None else [],
+            non_rule_summary=non_rule_summary,
         )
 
 

@@ -1000,6 +1000,8 @@ class AutoSorterTUI(
         self._last_ai_poll_token: tuple[Any, ...] | None = None
         self._pending_ai_poll_token: tuple[Any, ...] | None = None
         self._ai_poll_generation: int = 0
+        self._explain_generation: int = 0
+        self._explain_target_key: str | None = None
         self._manual_plan_edits: dict[str, dict[str, Any]] = {}
         self._manual_empty_folders: set[str] = set()
         from app.ui.staging_history import (
@@ -3545,8 +3547,30 @@ class AutoSorterTUI(
 
         from app.ui.modals.rules import ActiveRuleManagerModal
 
+        focused_ctx = self._resolve_focused_file_explain_context()
+        initial_test_file: str | None = None
+        initial_plan_node_info: dict[str, Any] | None = None
+        if focused_ctx is not None:
+            initial_test_file = (
+                str(focused_ctx.get("rel_path") or focused_ctx.get("key") or "").strip()
+                or None
+            )
+            if focused_ctx.get("source_root") and initial_test_file:
+                eff_base = str(self.base_dir or "")
+                s_root = str(focused_ctx["source_root"])
+                if eff_base and os.path.normpath(s_root) != os.path.normpath(eff_base):
+                    initial_test_file = f"{s_root}::{initial_test_file}"
+            raw_info = focused_ctx.get("info")
+            if isinstance(raw_info, dict) and raw_info:
+                initial_plan_node_info = dict(raw_info)
+
         self.push_screen(
-            ActiveRuleManagerModal(self.get_active_settings()), on_rules_closed
+            ActiveRuleManagerModal(
+                self.get_active_settings(),
+                initial_test_file=initial_test_file,
+                initial_plan_node_info=initial_plan_node_info,
+            ),
+            on_rules_closed,
         )
 
     def action_open_template_gallery(self) -> None:

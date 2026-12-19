@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "a1bc18567f821c78a77ef4f8feccbadda2c7bc32fc172c28e9de3e32f71fffdd"
+    "checksum": "15f786fa735bbde20b0028db3303e3c8ba01c1f76997b9cba0e450f3e6f70968"
   },
   "classes": [
     {
@@ -76,6 +76,19 @@
           "async": false,
           "decorators": [],
           "name": "action_expand_all",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "action_explain_focused_file",
           "parameters": [
             {
               "annotation": null,
@@ -988,6 +1001,19 @@
         {
           "async": false,
           "decorators": [],
+          "name": "_cancel_pending_file_explanation",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "int"
+        },
+        {
+          "async": false,
+          "decorators": [],
           "name": "_capture_tree_state",
           "parameters": [
             {
@@ -1753,6 +1779,19 @@
           "async": false,
           "decorators": [],
           "name": "action_expand_all",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "action_explain_focused_file",
           "parameters": [
             {
               "annotation": null,
