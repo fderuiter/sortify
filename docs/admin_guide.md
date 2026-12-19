@@ -2367,6 +2367,7 @@ usage: sortify ledger status [-h]
                              [--prefetch-without-runtime] [--skip-wizard]
                              [--non-interactive] [--ledger-db LEDGER_DB]
                              [--session-id SESSION_ID] [--failed] [--aborted]
+                             [--dead-letter]
 
 options:
   -h, --help            show this help message and exit
@@ -2400,6 +2401,8 @@ options:
                         Filter pending entries by session ID
   --failed              Filter for failed and aborted transaction records
   --aborted             Filter specifically for aborted transaction records
+  --dead-letter         Filter specifically for dead-lettered failed
+                        transaction records
 ```
 
 ###### `ledger reconcile`
@@ -2452,7 +2455,8 @@ usage: sortify ledger retry [-h]
                             [--prefetch-without-runtime] [--skip-wizard]
                             [--non-interactive] [--ledger-db LEDGER_DB]
                             [--session-id SESSION_ID] [--latest]
-                            [--entry-id ENTRY_ID] [--dry-run]
+                            [--entry-id ENTRY_ID] [--dry-run] [--dead-letter]
+                            [--reset-dead-letter]
 
 options:
   -h, --help            show this help message and exit
@@ -2490,6 +2494,10 @@ options:
                         e.g. <session_id>:<seq>)
   --dry-run             Preview eligible failed entries without moving files
                         or writing to the ledger
+  --dead-letter         List dead-lettered failed entries with classified
+                        causes and remediation steps without retrying
+  --reset-dead-letter   Reset matching dead-lettered entries (clearing retry
+                        count and dead-letter mark) for a fresh retry
 ```
 
 ###### `ledger purge`

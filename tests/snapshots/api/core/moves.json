@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "a958802b22a08d1ca0da9d7206c6a006b718d0a2dada7eb68129c31e8e37f947"
+    "checksum": "39fd4a37d637be5567906479274bc80371c63bde7b1a1d89ef02479f0ba2c07b"
   },
   "classes": [
     {
@@ -526,6 +526,67 @@
             }
           ],
           "returns": "list[int]"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "record_retry_failure",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str",
+              "default": null,
+              "name": "session_id"
+            },
+            {
+              "annotation": "int",
+              "default": null,
+              "name": "seq"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "error"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "failure_code"
+            },
+            {
+              "annotation": "int",
+              "default": "DEFAULT_MAX_RETRY_ATTEMPTS",
+              "name": "max_retries"
+            }
+          ],
+          "returns": "dict[str, Any]"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "reset_dead_letter_entries",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "session_id"
+            },
+            {
+              "annotation": "Sequence[str] | None",
+              "default": "None",
+              "name": "entry_ids"
+            }
+          ],
+          "returns": "int"
         }
       ]
     },
@@ -586,6 +647,16 @@
           "annotation": "bool",
           "default": "False",
           "name": "latest"
+        },
+        {
+          "annotation": "bool",
+          "default": "False",
+          "name": "include_dead_letter"
+        },
+        {
+          "annotation": "bool",
+          "default": "False",
+          "name": "dead_letter_only"
         }
       ],
       "returns": "list[dict[str, Any]]"
@@ -637,6 +708,16 @@
           "annotation": "bool",
           "default": "False",
           "name": "latest"
+        },
+        {
+          "annotation": "bool",
+          "default": "False",
+          "name": "include_dead_letter"
+        },
+        {
+          "annotation": "bool",
+          "default": "False",
+          "name": "dead_letter_only"
         }
       ],
       "returns": "list[dict[str, Any]]"

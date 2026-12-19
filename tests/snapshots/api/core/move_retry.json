@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "ad85070b001ad580ac032bcdcce5c10a22382e2cde81fa5a37da0cb014bb1d5b"
+    "checksum": "d68d3557e97ec502f67e7b5bc3e7e5a32c9b2b2d1ebd9e642e6f4bf76f64c86a"
   },
   "classes": [],
   "functions": [
@@ -43,6 +43,11 @@
           "annotation": "str | None",
           "default": "None",
           "name": "session_id"
+        },
+        {
+          "annotation": "int | None",
+          "default": "None",
+          "name": "max_retries"
         }
       ],
       "returns": "dict[str, Any]"

@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "bb5dd112877a56fa6e294829bd68019d84dc4584c0dde2ec86ab51fbee944fc2"
+    "checksum": "a9f9957070a62f04119dc0701325368221afac528c84db730dc469cd818dbb7c"
   },
   "classes": [
     {
@@ -299,6 +299,26 @@
             }
           ],
           "returns": "str"
+        },
+        {
+          "async": false,
+          "decorators": [
+            "@classmethod"
+          ],
+          "name": "from_exception",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "cls"
+            },
+            {
+              "annotation": "BaseException",
+              "default": null,
+              "name": "err"
+            }
+          ],
+          "returns": "'RollbackOutcome'"
         },
         {
           "async": false,

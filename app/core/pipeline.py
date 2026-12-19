@@ -670,10 +670,40 @@ class RollbackOutcome:
     missing_count: int
     trashed_remaining: int
     error_message: str | None = None
+    failure_code: str | None = None
+    failure_category: str | None = None
+    remediation: str | None = None
+    remediation_steps: tuple[str, ...] = ()
+    retryable: bool = True
+
+    @classmethod
+    def from_exception(cls, err: BaseException) -> "RollbackOutcome":
+        """Build a classified failure :class:`RollbackOutcome` from an exception."""
+        from app.core.recovery_errors import classify_rollback_error
+
+        classification = classify_rollback_error(err)
+        return cls(
+            succeeded=False,
+            rollback_completed=False,
+            restored_count=0,
+            failed_count=1,
+            session_status="",
+            disk_mutated=False,
+            missing_count=0,
+            trashed_remaining=0,
+            error_message=str(err),
+            failure_code=classification.code,
+            failure_category=classification.category,
+            remediation=classification.remediation,
+            remediation_steps=classification.remediation_steps,
+            retryable=classification.retryable,
+        )
 
     @classmethod
     def from_sort_result(cls, result: Any) -> "RollbackOutcome":
         """Build a structured :class:`RollbackOutcome` from a ``SortResult``."""
+        from app.core.recovery_errors import classify_rollback_error
+
         raw_summary = getattr(result, "summary", None)
         summary = raw_summary if isinstance(raw_summary, dict) else {}
         moved = list(getattr(result, "moved", ()) or ())
@@ -726,6 +756,22 @@ class RollbackOutcome:
         trashed_remaining = int(
             summary.get("trashed_unrestorable") or len(trashed) or 0
         )
+
+        failure_code: str | None = None
+        failure_category: str | None = None
+        remediation: str | None = None
+        remediation_steps: tuple[str, ...] = ()
+        retryable = True
+        if not succeeded:
+            classification = classify_rollback_error(
+                error_message, missing_count=missing_count
+            )
+            failure_code = classification.code
+            failure_category = classification.category
+            remediation = classification.remediation
+            remediation_steps = classification.remediation_steps
+            retryable = classification.retryable
+
         return cls(
             succeeded=succeeded,
             rollback_completed=rollback_completed,
@@ -736,6 +782,11 @@ class RollbackOutcome:
             missing_count=missing_count,
             trashed_remaining=trashed_remaining,
             error_message=error_message,
+            failure_code=failure_code,
+            failure_category=failure_category,
+            remediation=remediation,
+            remediation_steps=remediation_steps,
+            retryable=retryable,
         )
 
     def format_failure_message(self) -> str:

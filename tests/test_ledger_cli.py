@@ -710,7 +710,7 @@ def test_ledger_retry_latest_partial_success_and_total_failure(
             quiet=False,
         )
 
-        # First run on --latest: 1 verified, 1 failed -> exit 3 (partial_success), old_sid untouched
+        # First run on --latest: 1 verified, 1 failed (missing.txt dead-lettered as MISSING_SOURCE) -> exit 3 (partial_success), old_sid untouched
         with pytest.raises(SystemExit) as exc1:
             handle_ledger_command(args, settings)
         assert exc1.value.code == 3
@@ -719,9 +719,31 @@ def test_ledger_retry_latest_partial_success_and_total_failure(
         assert payload1["retried_count"] == 2
         assert payload1["verified_count"] == 1
         assert payload1["failed_count"] == 1
+        assert payload1["failed"][0]["failure_code"] == "MISSING_SOURCE"
+        assert payload1["failed"][0]["is_dead_letter"] is True
         assert payload1["sessions"] == [new_sid]
         assert ok_dst.exists()
         assert old_src.exists() and not old_dst.exists()
+
+        # Reset dead-lettered missing.txt in new_sid so second run on --latest retries it -> exit 1 (failed)
+        args_reset = argparse.Namespace(
+            subcommand="ledger",
+            ledger_command="retry",
+            ledger_db=None,
+            session_id=new_sid,
+            latest=False,
+            entry_id=None,
+            dry_run=False,
+            dead_letter=False,
+            reset_dead_letter=True,
+            json=True,
+            quiet=False,
+        )
+        with pytest.raises(SystemExit) as exc_reset:
+            handle_ledger_command(args_reset, settings)
+        assert exc_reset.value.code == 0
+        reset_payload = json.loads(capsys.readouterr().out)
+        assert reset_payload["reset_count"] == 1
 
         # Second run on --latest: only missing.txt remains unresolved in new_sid -> exit 1 (failed)
         with pytest.raises(SystemExit) as exc2:

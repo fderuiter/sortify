@@ -42,6 +42,7 @@ from app.core.migrations import (
 from app.core.moves import (
     _migrate_moves_dst_index,
     _migrate_moves_pending_state_index,
+    _migrate_moves_retry_dead_letter,
     _migrate_session_summary_meta,
     import_sidecar_ledger,
     import_step_ledger,
@@ -200,6 +201,11 @@ STORE_MIGRATIONS = (
         11,
         "review_queue_table",
         _migrate_create_review_queue_table,
+    ),
+    Migration(
+        12,
+        "moves_retry_dead_letter",
+        _migrate_moves_retry_dead_letter,
     ),
 )
 
