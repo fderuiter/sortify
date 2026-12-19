@@ -405,6 +405,13 @@
       "title": "Visual Timeout",
       "type": "integer"
     },
+    "AUDIO_TIMEOUT": {
+      "default": 120,
+      "description": "Per-file timeout in seconds (> 0) for audio transcoding (FFmpeg) and Whisper transcription before terminating child subprocesses.",
+      "exclusiveMinimum": 0,
+      "title": "Audio Timeout",
+      "type": "integer"
+    },
     "IMAGE_MAX_DIMENSION": {
       "default": 1000,
       "description": "Maximum width or height in pixels (> 0) to which images are downscaled while preserving aspect ratio prior to OCR or vision inference.",

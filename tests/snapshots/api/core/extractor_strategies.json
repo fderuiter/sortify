@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "fc152365ee4f75a94ce7110cd1da90ce56304186bf75dd6c3a25f026ace13d48"
+    "checksum": "65279c72f3855745ea3e0e523d90e0c407aa4735fcca02354571a86d149c6576"
   },
   "classes": [
     {
@@ -36,6 +36,11 @@
               "annotation": null,
               "default": "None",
               "name": "cancel_check"
+            },
+            {
+              "annotation": "float | None",
+              "default": "None",
+              "name": "deadline"
             }
           ],
           "returns": "str"
@@ -288,6 +293,16 @@
               "annotation": null,
               "default": "None",
               "name": "progress_callback"
+            },
+            {
+              "annotation": null,
+              "default": "None",
+              "name": "cancel_check"
+            },
+            {
+              "annotation": "float | None",
+              "default": "None",
+              "name": "deadline"
             }
           ],
           "returns": "str"
@@ -443,6 +458,11 @@
               "annotation": null,
               "default": "None",
               "name": "cancel_check"
+            },
+            {
+              "annotation": "float | None",
+              "default": "None",
+              "name": "deadline"
             }
           ],
           "returns": "str"
@@ -714,6 +734,16 @@
           "annotation": null,
           "default": "None",
           "name": "progress_callback"
+        },
+        {
+          "annotation": null,
+          "default": "None",
+          "name": "cancel_check"
+        },
+        {
+          "annotation": "float | None",
+          "default": "None",
+          "name": "deadline"
         }
       ],
       "returns": "str"

@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "a9a26d1c8a6c4d306d7f2005d08f20841f9988a832383c637897eb20740d902f"
+    "checksum": "c1998bc07a7a82c7dcb5d1987ce7fed19c8e84aa0c299ca0aed5c8bdc18036d0"
   },
   "classes": [
     {
@@ -233,6 +233,11 @@
           "annotation": "str | None",
           "default": "None",
           "name": "base_dir"
+        },
+        {
+          "annotation": "float | None",
+          "default": "None",
+          "name": "deadline"
         }
       ],
       "returns": "ExtractionResult"
@@ -289,6 +294,16 @@
           "annotation": "bool | None",
           "default": "None",
           "name": "ocr_ready"
+        },
+        {
+          "annotation": "Callable[[], bool] | None",
+          "default": "None",
+          "name": "cancel_check"
+        },
+        {
+          "annotation": "float | None",
+          "default": "None",
+          "name": "deadline"
         }
       ],
       "returns": "tuple[str, str, str]"
