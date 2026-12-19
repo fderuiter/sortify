@@ -162,3 +162,27 @@ def test_cli_validates_fixture_repo_and_tag(tmp_path: Path, capsys):
     assert main(["--repo-root", str(tmp_path), "--tag", "v0.2.0"]) == 1
     stderr = capsys.readouterr().err
     assert "smart-autosorter" in stderr
+
+
+def test_v0_1_0_release_notes_include_standalone_binary_instructions():
+    """v0.1.0 release notes must document standalone binary download, extraction, and SHA-256 verification."""
+    errors = validate_release_tag("v0.1.0")
+    assert errors == [], [e.format() for e in errors]
+
+    content = Path("docs/releases/v0.1.0.md").read_text(encoding="utf-8")
+    for expected_token in (
+        "smart-autosorter-Windows.zip",
+        "smart-autosorter-Windows.zip.sha256",
+        "Get-FileHash",
+        "Expand-Archive",
+        "smart-autosorter-macOS.tar.gz",
+        "smart-autosorter-macOS.tar.gz.sha256",
+        "shasum -a 256 -c",
+        "smart-autosorter-Linux.tar.gz",
+        "smart-autosorter-Linux.tar.gz.sha256",
+        "sha256sum -c",
+        "tar -xzf",
+    ):
+        assert expected_token in content, (
+            f"Missing expected standalone binary instruction token {expected_token!r} in docs/releases/v0.1.0.md"
+        )
