@@ -10,6 +10,7 @@ from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
+from textual.css.query import NoMatches
 from textual.widgets import Button, Input, Label, Select, Static
 
 from app.core.path_utils import get_base_path
@@ -805,24 +806,36 @@ class TroubleshootingHelpModal(ResponsiveModalScreen[None]):
             return
         self.last_doctor_report = report
         summary, details, action_tips = self._format_health_summary_and_details(report)
-        self.query_one("#help-health-summary", Label).update(literal_content(summary))
-        self.query_one("#help-health-details", Static).update(literal_content(details))
+        try:
+            self.query_one("#help-health-summary", Label).update(
+                literal_content(summary)
+            )
+            self.query_one("#help-health-details", Static).update(
+                literal_content(details)
+            )
 
-        remediation_row = self.query_one("#help-remediation-row", Horizontal)
-        any_visible = False
-        for action_id, btn_id, _label, default_tip in self._REMEDIATION_ACTION_SPECS:
-            btn = self.query_one(f"#{btn_id}", Button)
-            if action_id in action_tips:
-                btn.remove_class("hidden")
-                btn.tooltip = action_tips[action_id] or default_tip
-                any_visible = True
+            remediation_row = self.query_one("#help-remediation-row", Horizontal)
+            any_visible = False
+            for (
+                action_id,
+                btn_id,
+                _label,
+                default_tip,
+            ) in self._REMEDIATION_ACTION_SPECS:
+                btn = self.query_one(f"#{btn_id}", Button)
+                if action_id in action_tips:
+                    btn.remove_class("hidden")
+                    btn.tooltip = action_tips[action_id] or default_tip
+                    any_visible = True
+                else:
+                    btn.add_class("hidden")
+                    btn.tooltip = default_tip
+            if any_visible:
+                remediation_row.remove_class("hidden")
             else:
-                btn.add_class("hidden")
-                btn.tooltip = default_tip
-        if any_visible:
-            remediation_row.remove_class("hidden")
-        else:
-            remediation_row.add_class("hidden")
+                remediation_row.add_class("hidden")
+        except NoMatches:
+            return
 
     async def _load_doctor_health(self, *, announce_result: bool = False) -> None:
         """Execute offline doctor checks in a background thread and update panel widgets."""
@@ -848,12 +861,15 @@ class TroubleshootingHelpModal(ResponsiveModalScreen[None]):
                 )
         except (ImportError, OSError, RuntimeError, ValueError, TypeError) as exc:
             if self.is_mounted:
-                self.query_one("#help-health-summary", Label).update(
-                    literal_content("Live System Health: Unavailable")
-                )
-                self.query_one("#help-health-details", Static).update(
-                    literal_content(f"Health probe error: {exc}")
-                )
+                try:
+                    self.query_one("#help-health-summary", Label).update(
+                        literal_content("Live System Health: Unavailable")
+                    )
+                    self.query_one("#help-health-details", Static).update(
+                        literal_content(f"Health probe error: {exc}")
+                    )
+                except NoMatches:
+                    return
                 if announce_result:
                     self.announce(
                         f"Live System Health check failed: {exc}",
@@ -866,9 +882,12 @@ class TroubleshootingHelpModal(ResponsiveModalScreen[None]):
     def action_refresh_health(self) -> None:
         """Re-run offline live system health checks."""
         if self.is_mounted:
-            self.query_one("#help-health-summary", Label).update(
-                literal_content("Live System Health: Checking...")
-            )
+            try:
+                self.query_one("#help-health-summary", Label).update(
+                    literal_content("Live System Health: Checking...")
+                )
+            except NoMatches:
+                return
         self._start_health_check(announce_result=True)
 
     def _trigger_remediation_action(self, action_id: str) -> None:

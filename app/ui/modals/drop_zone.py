@@ -1371,6 +1371,7 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
     """Floating overlay modal dialog for quick drag-and-drop or paste file triage."""
 
     HELP_URL = f"{TROUBLESHOOTING_URL}#dropzone-errors"
+    _STAGING_TABLE_COLUMNS = ("Status", "Filename", "Extension", "Size", "Full Path")
 
     BINDINGS = [
         Binding("escape", "cancel", "Cancel dialog", show=True),
@@ -1580,6 +1581,7 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
         self.initial_paths: list[str] = list(initial_paths) if initial_paths else []
         self.processed_result: dict[str, Any] | None = None
         self.staged_items: list[dict[str, Any]] = []
+        self._staged_by_path: dict[str, dict[str, Any]] = {}
         self._coordinator: Any | None = None
         self._pending_batch_plan: Any | None = None
         self._pending_drop: list[dict[str, Any]] = []
@@ -1753,6 +1755,25 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
         except Exception:
             return ""
 
+    def _rebuild_staged_index(self) -> None:
+        """Rebuild the persistent path-to-entry index from ``self.staged_items``."""
+        self._staged_by_path = {
+            item["path"]: item for item in self.staged_items if "path" in item
+        }
+
+    @staticmethod
+    def _matches_filter_query(item: dict[str, Any], query: str) -> bool:
+        """Return True when ``item`` matches the normalized search query."""
+        if not query:
+            return True
+        return (
+            query in item["filename"].lower()
+            or query in item["path"].lower()
+            or query in item["extension"].lower()
+            or query in item["status"].lower()
+            or query in str(item.get("error") or "").lower()
+        )
+
     def get_filtered_items(self) -> list[dict[str, Any]]:
         """Return list of staged items filtered by search query."""
         query = self.get_filter_query()
@@ -1761,11 +1782,7 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
         return [
             item
             for item in self.staged_items
-            if query in item["filename"].lower()
-            or query in item["path"].lower()
-            or query in item["extension"].lower()
-            or query in item["status"].lower()
-            or query in str(item.get("error") or "").lower()
+            if self._matches_filter_query(item, query)
         ]
 
     @staticmethod
@@ -1777,6 +1794,11 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
         """Keep #btn-process label and optional status text synchronized with active queue filter."""
         query = self.get_filter_query()
         total = len(self.staged_items)
+        if not query and not update_status:
+            with suppress(NoMatches):
+                btn_process = self.query_one("#btn-process", Button)
+                btn_process.label = "Sort Items"
+            return
         filtered = self.get_filtered_items()
         visible = len(filtered)
         with suppress(NoMatches):
@@ -1801,6 +1823,44 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     f"Filter cleared: showing all {total} staged item(s) ({ready_cnt} ready)."
                 )
 
+    @staticmethod
+    def _build_table_row(
+        item: dict[str, Any],
+    ) -> tuple[str | Text, str, str, str, str]:
+        """Build the display row cells for a staged queue item."""
+        status_val = str(item.get("status") or "")
+        err_detail = sanitize_notification_text(item.get("error") or "")
+        if status_val == "Failed":
+            status_cell: str | Text = Text(
+                f"Failed: {err_detail}" if err_detail else "Failed",
+                style="bold red",
+            )
+        else:
+            status_cell = status_val
+        return (
+            status_cell,
+            item["filename"],
+            item["extension"],
+            item["size_str"],
+            item["path"],
+        )
+
+    def _append_staged_rows(self, items: list[dict[str, Any]]) -> None:
+        """Append newly staged items matching the active filter without clearing the table."""
+        if not items:
+            return
+        try:
+            table = self.query_one("#dropzone-staging-table", DataTable)
+        except NoMatches:
+            return
+        if not table.columns:
+            table.add_columns(*self._STAGING_TABLE_COLUMNS)
+        query = self.get_filter_query()
+        for item in items:
+            if self._matches_filter_query(item, query):
+                table.add_row(*self._build_table_row(item))
+        self._update_filter_controls(update_status=False)
+
     def _refresh_table(self) -> None:
         """Re-render staging table with items matching active search filter."""
         try:
@@ -1808,25 +1868,10 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
         except Exception:
             return
         table.clear(columns=True)
-        table.add_columns("Status", "Filename", "Extension", "Size", "Full Path")
+        table.add_columns(*self._STAGING_TABLE_COLUMNS)
         filtered = self.get_filtered_items()
         for item in filtered:
-            status_val = str(item.get("status") or "")
-            err_detail = sanitize_notification_text(item.get("error") or "")
-            if status_val == "Failed":
-                status_cell: str | Text = Text(
-                    f"Failed: {err_detail}" if err_detail else "Failed",
-                    style="bold red",
-                )
-            else:
-                status_cell = status_val
-            table.add_row(
-                status_cell,
-                item["filename"],
-                item["extension"],
-                item["size_str"],
-                item["path"],
-            )
+            table.add_row(*self._build_table_row(item))
         self._update_filter_controls(update_status=False)
         self.update_active_metadata_preview()
 
@@ -1896,6 +1941,8 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
         | DataTable.CellHighlighted,
     ) -> None:
         """Update metadata preview panel on table row or cell focus/selection."""
+        if self._staging_active:
+            return
         self.update_active_metadata_preview()
 
     @staticmethod
@@ -2146,29 +2193,35 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
 
     def _merge_staged_entries(
         self, entries: list[tuple[dict[str, Any], str | None]]
-    ) -> None:
+    ) -> list[dict[str, Any]]:
         """Merge built staging entries into ``self.staged_items`` on the UI thread."""
         from app.core.mover import is_subpath_or_equal
 
-        existing_by_path = {item["path"]: item for item in self.staged_items}
+        if len(self._staged_by_path) != len(self.staged_items):
+            self._rebuild_staged_index()
+
+        added: list[dict[str, Any]] = []
         for entry, root_dir in entries:
             abs_p = entry["path"]
-            existing = existing_by_path.get(abs_p)
+            existing = self._staged_by_path.get(abs_p)
             if existing is None:
                 self.staged_items.append(entry)
-                existing_by_path[abs_p] = entry
+                self._staged_by_path[abs_p] = entry
+                added.append(entry)
             elif root_dir and is_subpath_or_equal(abs_p, root_dir):
                 existing["group_root"] = root_dir
+        return added
 
     def _apply_staged_batch(
         self,
         entries: list[tuple[dict[str, Any], str | None]],
         status_msg: str | None = None,
     ) -> None:
-        """Apply a worker-produced batch of staged entries and refresh the table on the UI thread."""
+        """Apply a worker-produced batch of staged entries and append rows on the UI thread."""
         if entries:
-            self._merge_staged_entries(entries)
-            self._refresh_table()
+            added = self._merge_staged_entries(entries)
+            if added:
+                self._append_staged_rows(added)
         if status_msg:
             self.update_status_msg(status_msg)
 
@@ -2180,8 +2233,9 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
         effective_max_depth: int | None,
     ) -> None:
         """Commit final staged batch and update status with queue totals and depth-limit warning."""
+        added: list[dict[str, Any]] = []
         if entries:
-            self._merge_staged_entries(entries)
+            added = self._merge_staged_entries(entries)
 
         has_more_pending = False
         with self._staging_lock:
@@ -2192,12 +2246,15 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
             and getattr(self, "_app_ref", None) is not None
             and self.is_attached
         ):
-            self._refresh_table()
+            if added:
+                self._append_staged_rows(added)
             self._stage_paths_worker()
             return
 
+        if added:
+            self._append_staged_rows(added)
         self._staging_active = False
-        self._refresh_table()
+        self.update_active_metadata_preview()
         ready_cnt = sum(1 for item in self.staged_items if item["status"] == "Ready")
         msg = (
             f"Staged {new_count} item(s). Queue total: "
@@ -2447,6 +2504,7 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
         self.staged_items = [
             item for item in self.staged_items if item["status"] != "Unsupported"
         ]
+        self._rebuild_staged_index()
         removed = before - len(self.staged_items)
         self._refresh_table()
         remaining = len(self.staged_items)
@@ -2474,6 +2532,7 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
             removed_item = filtered[row_idx]
             if removed_item in self.staged_items:
                 self.staged_items.remove(removed_item)
+                self._staged_by_path.pop(removed_item.get("path", ""), None)
             self._refresh_table()
             msg = f"Removed '{removed_item['filename']}' from queue. {len(self.staged_items)} item(s) remaining."
             self.update_status_msg(msg)
@@ -2547,6 +2606,7 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
     def clear_queue(self) -> None:
         """Clear all staged items from modal queue."""
         self.staged_items.clear()
+        self._staged_by_path.clear()
         self._refresh_table()
         self.update_status_msg("Cleared all staged items from the queue.")
 
@@ -3492,6 +3552,7 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     retained.append(item)
 
             self.staged_items = retained
+            self._rebuild_staged_index()
 
         self.processed_result = result_dict
         self._last_completed_result = result_dict
