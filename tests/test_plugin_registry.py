@@ -19,6 +19,7 @@ def test_plugin_registry_singleton():
 def test_quarantine_scan_hook_registration_and_trigger():
     """Verify quarantine scan hooks execute and handle errors in isolation."""
     registry = PluginRegistry.get_instance()
+    assert registry.has_quarantine_scan_hooks() is False
     executed = []
 
     def mock_hook_1(orig_path, text, base_dir):
@@ -31,6 +32,7 @@ def test_quarantine_scan_hook_registration_and_trigger():
         executed.append("hook2")
 
     registry.register_quarantine_scan_hook(mock_hook_1)
+    assert registry.has_quarantine_scan_hooks() is True
     registry.register_quarantine_scan_hook(failing_hook)
     registry.register_quarantine_scan_hook(mock_hook_2)
 
