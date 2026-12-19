@@ -300,7 +300,9 @@ COMMAND_REGISTRY: tuple[CommandSpec, ...] = (
         description="Run an offline routing explanation for the focused plan file inline",
         action_name="action_explain_focused_file",
         bindings=(
-            KeyBindingSpec("e", "explain_focused_file", "Explain Routing", show=False),
+            KeyBindingSpec(
+                "e", "explain_focused_file(True)", "Explain Routing", show=False
+            ),
         ),
         cheat_sheet_section="Navigation & Tree Controls",
         cheat_sheet_description="Explain routing trace for focused file",

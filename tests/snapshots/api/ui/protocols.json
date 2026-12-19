@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "15f786fa735bbde20b0028db3303e3c8ba01c1f76997b9cba0e450f3e6f70968"
+    "checksum": "5ac992a0b3e2497595efd26fc7d7e6bba2dd53a9d1bfad198f0d714f9b0f177a"
   },
   "classes": [
     {
@@ -94,6 +94,11 @@
               "annotation": null,
               "default": null,
               "name": "self"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "from_character"
             }
           ],
           "returns": "None"
@@ -1037,6 +1042,19 @@
         {
           "async": false,
           "decorators": [],
+          "name": "_character_shortcuts_enabled",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "bool"
+        },
+        {
+          "async": false,
+          "decorators": [],
           "name": "_clear_manual_plan_edits",
           "parameters": [
             {
@@ -1646,6 +1664,19 @@
         {
           "async": false,
           "decorators": [],
+          "name": "_tree_has_focus",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "bool"
+        },
+        {
+          "async": false,
+          "decorators": [],
           "name": "_update_inspector",
           "parameters": [
             {
@@ -1797,6 +1828,11 @@
               "annotation": null,
               "default": null,
               "name": "self"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "from_character"
             }
           ],
           "returns": "None"

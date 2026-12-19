@@ -2800,8 +2800,13 @@ class TreeViewMixin:
             "target_key": src_filepath or key,
         }
 
-    def action_explain_focused_file(self: TUIHostProtocol) -> None:
+    def action_explain_focused_file(
+        self: TUIHostProtocol, from_character: bool = False
+    ) -> None:
         """Run an asynchronous offline routing explanation for the focused plan file."""
+        if from_character:
+            if not self._tree_has_focus() or not self._character_shortcuts_enabled():
+                return
         if self._is_text_control_focused(allow_tree_search=True):
             return
         ctx = TreeViewMixin._resolve_focused_file_explain_context(self)

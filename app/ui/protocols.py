@@ -529,10 +529,18 @@ class TUIHostProtocol(Protocol):
         """Expand all destination folder nodes in the plan tree."""
         ...
 
+    def _tree_has_focus(self) -> bool:
+        """Return True if the plan tree widget currently holds active focus."""
+        ...
+
+    def _character_shortcuts_enabled(self) -> bool:
+        """Return True if single-character keyboard shortcuts are enabled."""
+        ...
+
     def _cancel_pending_file_explanation(self) -> int:
         """Cancel any in-flight inline routing explanation worker and bump generation."""
         ...
 
-    def action_explain_focused_file(self) -> None:
+    def action_explain_focused_file(self, from_character: bool = False) -> None:
         """Run an async offline routing explanation for the focused plan file inline."""
         ...

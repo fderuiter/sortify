@@ -596,6 +596,7 @@ class AutoSorterTUI(
             "reveal_selected_file",
             "generate_sample_corpus",
             "open_cheat_sheet",
+            "explain_focused_file",
         }
     )
 

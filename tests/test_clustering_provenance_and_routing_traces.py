@@ -559,3 +559,74 @@ async def test_tui_ctrl_r_handoff_preselects_focused_file_and_shows_non_rule_tra
         assert isinstance(app.screen, ActiveRuleManagerModal)
         sel2 = app.screen.query_one("#select-test-file", Select)
         assert sel2.value is Select.NULL
+
+
+@pytest.mark.anyio
+async def test_explain_focused_file_respects_character_shortcut_gate(tmp_path):
+    """'e' shortcut is gated by ENABLE_CHARACTER_KEY_SHORTCUTS while Command Palette invocation still works."""
+    clustered_f = tmp_path / "gated_doc.customext"
+    clustered_f.write_text("alpha beta", encoding="utf-8")
+
+    settings = AppSettings()
+    settings._settings_model.AI_CONSENT_GRANTED = True
+    settings._settings_model.ENABLE_CHARACTER_KEY_SHORTCUTS = False
+    settings._settings_model.KEYWORD_RULES = {}
+    settings._settings_model.EXTENSION_CATEGORIES = {}
+    settings._settings_model.POLICIES = []
+
+    app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
+    app.plan = {
+        "Topic-Alpha": {
+            "gated_doc.customext": {
+                "__type__": "file",
+                "source_path": "gated_doc.customext",
+                "source_root": str(tmp_path),
+                "routed_by": "clustering",
+                "match": "alpha, beta",
+                "clustering_backend": "tfidf_fallback",
+            }
+        }
+    }
+
+    async with app.run_test() as pilot:
+        await settle_tui(app, pilot)
+        app.rebuild_tree(run_validation=False)
+        await settle_tui(app, pilot)
+
+        audit = app.audit_a11y_compliance()
+        assert audit["compliant"] is True
+
+        tree = app.query_one("#plan-tree", Tree)
+        tree.focus()
+        target_node = None
+
+        def _find(node: Any) -> None:
+            nonlocal target_node
+            data = getattr(node, "data", None)
+            if isinstance(data, dict) and data.get("key") == "gated_doc.customext":
+                target_node = node
+                return
+            for ch in node.children:
+                _find(ch)
+
+        _find(tree.root)
+        assert target_node is not None
+        app.active_tree_node = target_node
+        tree.move_cursor(target_node)
+        app._update_inspector(target_node, announce=False)
+        await settle_tui(app, pilot)
+
+        # Character-triggered invocation is gated when ENABLE_CHARACTER_KEY_SHORTCUTS is False
+        assert app.check_action("explain_focused_file", (True,)) is False
+        gen_before = app._explain_generation
+        app.action_explain_focused_file(from_character=True)
+        await settle_tui(app, pilot)
+        assert app._explain_generation == gen_before
+        meta_w = app.query_one("#meta-details", Static)
+        assert "Routing Trace" not in str(meta_w.render())
+
+        # Direct/Command Palette invocation (from_character=False) still runs
+        assert app.check_action("explain_focused_file", ()) is True
+        app.action_explain_focused_file(from_character=False)
+        await settle_tui(app, pilot)
+        assert "Routing Trace" in str(meta_w.render())
