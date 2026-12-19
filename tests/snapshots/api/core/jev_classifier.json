@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "51ea208276ef0f3562d7ada2d1666fc0dd5ef0636b78433765b9841fbb6aef3b"
+    "checksum": "ec0bfae1792608d36fde182c008c38edbde22c1fc583f659bbe79f95d6b21174"
   },
   "classes": [
     {
@@ -134,6 +134,21 @@
               "annotation": "str | None",
               "default": "None",
               "name": "text_content"
+            },
+            {
+              "annotation": "float | None",
+              "default": "150.0",
+              "name": "sla_budget_ms"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "cache_key_path"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "require_content"
             }
           ],
           "returns": "JevClassificationResult"

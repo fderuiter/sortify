@@ -9,9 +9,11 @@ overriding signals.
 
 import contextlib
 import functools
+import importlib
 import logging
 import os
 import re
+import threading
 import time
 from collections.abc import Callable
 from typing import Any
@@ -96,6 +98,54 @@ _SHARED_SNIPPET_CACHE: BoundedMemoryCache[tuple[str, float, int], str] = (
     BoundedMemoryCache[tuple[str, float, int], str](max_size=2000)
 )
 
+_FAST_SNIPPET_XLSX_MAX_SCANNED_ROWS = 200
+_PARSER_WARMUP_LOCK = threading.Lock()
+_PARSER_WARMUP_STARTED = False
+_PARSER_WARMUP_DONE = threading.Event()
+_PARSER_WARMUP_MODULES: tuple[str, ...] = (
+    "pypdf",
+    "app.core.extractor_strategies",
+    "openpyxl",
+    "docx",
+)
+
+
+def warmup_fast_snippet_parsers(*, background: bool = True) -> threading.Thread | None:
+    """Preload heavy office/PDF snippet parser imports once without blocking callers.
+
+    Safe to call multiple times from registry or daemon startup; lazy fallback
+    imports remain intact in each extractor so standalone unit tests work without
+    explicit warmup.
+    """
+    global _PARSER_WARMUP_STARTED
+
+    def _preload_modules() -> None:
+        try:
+            for mod_name in _PARSER_WARMUP_MODULES:
+                with contextlib.suppress(ImportError, OSError, RuntimeError):
+                    importlib.import_module(mod_name)
+        finally:
+            _PARSER_WARMUP_DONE.set()
+
+    with _PARSER_WARMUP_LOCK:
+        if _PARSER_WARMUP_STARTED:
+            if not background:
+                _PARSER_WARMUP_DONE.wait(timeout=10.0)
+            return None
+        _PARSER_WARMUP_STARTED = True
+
+    if not background:
+        _preload_modules()
+        return None
+
+    thread = threading.Thread(
+        target=_preload_modules,
+        name="jev-parser-warmup",
+        daemon=True,
+    )
+    thread.start()
+    return thread
+
 
 def get_file_stat_key(file_path: str) -> tuple[str, float, int] | None:
     """Calculate a fast file stat key ``(abs_path, mtime, size)`` before reading contents."""
@@ -112,6 +162,27 @@ def get_file_stat_key(file_path: str) -> tuple[str, float, int] | None:
     except (OSError, ValueError, TypeError) as e:
         logger.debug(f"Could not calculate stat key for {file_path}: {e}")
         return None
+
+
+def get_canonical_stat_key(
+    file_path: str, cache_key_path: str | None = None
+) -> tuple[str, float, int] | None:
+    """Resolve a canonical stat key, preferring ``cache_key_path`` when supplied.
+
+    When Phase 0 inspects a transient ``staged_path`` while the canonical
+    ``eval_abs_path`` exists on disk, keying by ``eval_abs_path``'s stat ensures
+    Phase 1.5 hits the same cache entry on ``abs_path`` with zero duplicate reads.
+    """
+    if cache_key_path:
+        canonical_stat = get_file_stat_key(cache_key_path)
+        if canonical_stat is not None:
+            return canonical_stat
+        source_stat = get_file_stat_key(file_path) if file_path else None
+        if source_stat is not None:
+            norm_key = os.path.abspath(cache_key_path).replace("\\", "/")
+            return (norm_key, source_stat[1], source_stat[2])
+        return None
+    return get_file_stat_key(file_path) if file_path else None
 
 
 def invalidate_shared_snippet(file_path: str) -> None:
@@ -134,19 +205,27 @@ def clear_shared_snippet_cache() -> None:
     _SHARED_SNIPPET_CACHE.clear()
 
 
-def _extract_pdf_snippet(file_path: str) -> str:
+def _extract_pdf_snippet(file_path: str, *, deadline: float | None = None) -> str:
     """Extract page 0 text snippet from a PDF file up to 4096 characters."""
+    if deadline is not None and time.perf_counter() >= deadline:
+        return ""
     try:
         with open(file_path, "rb") as f:
             header = f.read(1024)
             if b"%PDF" not in header:
                 return ""
+            if deadline is not None and time.perf_counter() >= deadline:
+                return ""
             try:
                 import pypdf
             except ImportError:  # pragma: no cover
                 return ""
+            if deadline is not None and time.perf_counter() >= deadline:
+                return ""
             f.seek(0)
             with pypdf.PdfReader(f) as reader:
+                if deadline is not None and time.perf_counter() >= deadline:
+                    return ""
                 if reader.pages:
                     text = reader.pages[0].extract_text() or ""
                     return text[:4096].lower()
@@ -168,16 +247,25 @@ _STRATEGY_SNIPPET_SPECS: dict[str, tuple[str, str, str, str | None]] = {
 }
 
 
-def _run_strategy_snippet(kind: str, file_path: str) -> str:
+def _run_strategy_snippet(
+    kind: str, file_path: str, *, deadline: float | None = None
+) -> str:
     """Extract a normalized 4096-character lowercase snippet via a shared strategy spec."""
+    if deadline is not None and time.perf_counter() >= deadline:
+        return ""
     label, fn_name, mode, encoding = _STRATEGY_SNIPPET_SPECS[kind]
     try:
         from app.core import extractor_strategies as strategies
 
+        if deadline is not None and time.perf_counter() >= deadline:
+            return ""
         extractor_fn = getattr(strategies, fn_name)
         if mode == "binary_stream":
             with open(file_path, "rb") as f:
-                raw_text = extractor_fn(f, max_chars=4096)
+                if kind == "docx":
+                    raw_text = extractor_fn(f, max_chars=4096, deadline=deadline)
+                else:
+                    raw_text = extractor_fn(f, max_chars=4096)
         elif mode == "prefix":
             raw_prefix, _ = strategies._read_bounded_text_prefix(
                 file_path, 65536, encoding=encoding or "utf-8"
@@ -198,18 +286,24 @@ _extract_docx_snippet = functools.partial(_run_strategy_snippet, "docx")
 _extract_pptx_snippet = functools.partial(_run_strategy_snippet, "pptx")
 
 
-def _extract_xlsx_snippet(file_path: str) -> str:
+def _extract_xlsx_snippet(file_path: str, *, deadline: float | None = None) -> str:
     """Extract first sheet text snippet from an XLSX file up to 4096 characters."""
+    if deadline is not None and time.perf_counter() >= deadline:
+        return ""
     try:
         from app.core.extractor_strategies import _stream_openpyxl_workbook
 
+        if deadline is not None and time.perf_counter() >= deadline:
+            return ""
         text, _ = _stream_openpyxl_workbook(
             file_path,
             max_sheets=1,
-            max_rows=None,
+            max_rows=_FAST_SNIPPET_XLSX_MAX_SCANNED_ROWS,
             max_chars=4096,
             skip_empty_rows=True,
             separator=" ",
+            max_scanned_rows=_FAST_SNIPPET_XLSX_MAX_SCANNED_ROWS,
+            deadline=deadline,
         )
         return text.lower()
     except (OSError, ValueError, RuntimeError, KeyError) as e:
@@ -220,8 +314,10 @@ def _extract_xlsx_snippet(file_path: str) -> str:
     return ""
 
 
-def _extract_xls_snippet(file_path: str) -> str:
+def _extract_xls_snippet(file_path: str, *, deadline: float | None = None) -> str:
     """Extract first sheet text snippet from an XLS file up to 4096 characters."""
+    if deadline is not None and time.perf_counter() >= deadline:
+        return ""
     try:
         import xlrd  # type: ignore[import-untyped]
 
@@ -232,6 +328,12 @@ def _extract_xls_snippet(file_path: str) -> str:
                 text_parts = []
                 curr_len = 0
                 for row_idx in range(min(sheet.nrows, 100)):
+                    if (
+                        deadline is not None
+                        and (row_idx & 15) == 0
+                        and time.perf_counter() >= deadline
+                    ):
+                        break
                     row_vals = [
                         str(cell.value)
                         for cell in sheet.row(row_idx)
@@ -270,7 +372,7 @@ _PLAIN_SNIPPET_EXTENSIONS = frozenset(
     }
 )
 
-_SNIPPET_EXTRACTORS: dict[str, Callable[[str], str]] = {
+_SNIPPET_EXTRACTORS: dict[str, Callable[..., str]] = {
     ".html": functools.partial(_run_strategy_snippet, "html"),
     ".htm": functools.partial(_run_strategy_snippet, "html"),
     ".pdf": _extract_pdf_snippet,
@@ -283,12 +385,15 @@ _SNIPPET_EXTRACTORS: dict[str, Callable[[str], str]] = {
     ".odt": functools.partial(_run_strategy_snippet, "odt"),
 }
 
+_DEADLINE_AWARE_EXTRACTORS: frozenset[Any] = frozenset(_SNIPPET_EXTRACTORS.values())
+
 
 def extract_fast_snippet(
     file_path: str,
     text_content: str | None = None,
     *,
     stat_key: tuple[str, float, int] | None = None,
+    deadline: float | None = None,
 ) -> str:
     """Return a normalized lowercase 4 KB text snippet, sharing cached reads across triage services.
 
@@ -296,7 +401,10 @@ def extract_fast_snippet(
     Otherwise checks the thread-safe stat-keyed snippet cache before reading from disk at most once.
     """
     if text_content is not None:
-        return str(text_content)[:4096].lower()
+        normalized = str(text_content)[:4096].lower()
+        if stat_key is not None:
+            _SHARED_SNIPPET_CACHE.set(stat_key, normalized)
+        return normalized
 
     if not file_path:
         return ""
@@ -307,6 +415,9 @@ def extract_fast_snippet(
         if cached is not None:
             return cached
 
+    if deadline is not None and time.perf_counter() >= deadline:
+        return ""
+
     snippet = ""
     if os.path.exists(file_path) and os.path.isfile(file_path):
         ext = os.path.splitext(file_path)[1].lower()
@@ -316,9 +427,16 @@ def extract_fast_snippet(
                     with open(file_path, encoding="utf-8", errors="ignore") as f:
                         snippet = f.read(4096).lower()
                 elif snippet_extractor := _SNIPPET_EXTRACTORS.get(ext):
-                    snippet = snippet_extractor(file_path)
+                    if (
+                        deadline is not None
+                        and snippet_extractor in _DEADLINE_AWARE_EXTRACTORS
+                    ):
+                        snippet = snippet_extractor(file_path, deadline=deadline)
+                    else:
+                        snippet = snippet_extractor(file_path)
 
-    if effective_key is not None:
+    budget_exceeded = deadline is not None and time.perf_counter() >= deadline
+    if effective_key is not None and not budget_exceeded:
         _SHARED_SNIPPET_CACHE.set(effective_key, snippet)
     return snippet
 
@@ -629,6 +747,7 @@ class SensitivityEvaluator:
         text_content: str | None = None,
         *,
         filename: str | None = None,
+        cache_key_path: str | None = None,
     ) -> SensitivityEvaluationResult:
         """Evaluate file sensitivity across all tiers independently.
 
@@ -641,7 +760,11 @@ class SensitivityEvaluator:
             if not file_path and not filename and text_content is None:
                 return SensitivityEvaluationResult(rule_version=self.rule_version)
 
-            stat_key = get_file_stat_key(file_path) if file_path else None
+            stat_key = (
+                get_canonical_stat_key(file_path, cache_key_path)
+                if (file_path or cache_key_path)
+                else None
+            )
             use_cache = (
                 stat_key is not None and text_content is None and filename is None
             )

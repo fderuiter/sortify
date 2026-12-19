@@ -1626,6 +1626,7 @@ class QuarantineInterceptorService:
                         filename=os.path.basename(orig_rel_path)
                         if orig_rel_path
                         else None,
+                        cache_key_path=eval_abs_path,
                     )
                     sens_rating = (
                         getattr(sens_res, "sensitivity_rating", "LOW")
@@ -1752,6 +1753,29 @@ class QuarantineInterceptorService:
                             doc_file_hash,
                             extracted_text,
                         )
+
+                # Prime shared JevClassifierEngine under canonical eval_abs_path so Phase 1.5
+                # hits the cache on abs_path with zero duplicate disk extractions.
+                if self.jev_classifier is not None and eval_abs_path:
+                    from app.core.jev_classifier import JevClassifierEngine
+
+                    if isinstance(self.jev_classifier, JevClassifierEngine):
+                        effective_jev_text: str | None = (
+                            extracted_text
+                            if (
+                                extracted_text
+                                and not str(extracted_text).startswith("[STATUS:")
+                            )
+                            else ("" if did_extract_direct_file else None)
+                        )
+                        with contextlib.suppress(
+                            OSError, ValueError, RuntimeError, TypeError
+                        ):
+                            self.jev_classifier.classify(
+                                staged_path,
+                                text_content=effective_jev_text,
+                                cache_key_path=eval_abs_path,
+                            )
 
                 for ef in forensic_extracted_files:
                     if os.path.exists(ef):

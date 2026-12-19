@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "9b4ddc235d3cc9b076da824aa648e6dce835b6c414d993916e1fb387679d2aaa"
+    "checksum": "05a16808025e4849ab202800cf1959808227bd3c446e38b4eeab55a73ecd1f14"
   },
   "classes": [
     {
@@ -142,6 +142,11 @@
               "annotation": "str | None",
               "default": "None",
               "name": "filename"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "cache_key_path"
             }
           ],
           "returns": "SensitivityEvaluationResult"
@@ -212,9 +217,32 @@
           "annotation": "tuple[str, float, int] | None",
           "default": "None",
           "name": "stat_key"
+        },
+        {
+          "annotation": "float | None",
+          "default": "None",
+          "name": "deadline"
         }
       ],
       "returns": "str"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "get_canonical_stat_key",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "file_path"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "cache_key_path"
+        }
+      ],
+      "returns": "tuple[str, float, int] | None"
     },
     {
       "async": false,
@@ -254,6 +282,19 @@
         }
       ],
       "returns": "int"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "warmup_fast_snippet_parsers",
+      "parameters": [
+        {
+          "annotation": "bool",
+          "default": "True",
+          "name": "background"
+        }
+      ],
+      "returns": "threading.Thread | None"
     }
   ]
 }

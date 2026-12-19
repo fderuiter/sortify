@@ -27,8 +27,10 @@ from app.core.sensitivity_evaluator import (
     _run_strategy_snippet,
     clear_shared_snippet_cache,
     extract_fast_snippet,
+    get_canonical_stat_key,
     get_file_stat_key,
     invalidate_shared_snippet,
+    warmup_fast_snippet_parsers,
 )
 
 __all__ = [
@@ -45,6 +47,7 @@ __all__ = [
     "_extract_xlsx_snippet",
     "_keyword_matches_tokens",
     "_run_strategy_snippet",
+    "warmup_fast_snippet_parsers",
 ]
 
 logger = logging.getLogger(__name__)
@@ -499,19 +502,62 @@ class JevClassifierEngine:
                 exc_info=True,
             )
 
+    def _score_text(
+        self, text_to_check: str, ext: str
+    ) -> tuple[tuple[str, dict[str, Any]] | None, float]:
+        """Score text and file extension against CATEGORY_RULES."""
+        best_match: tuple[str, dict[str, Any]] | None = None
+        best_score = 0.0
+
+        for cat_name, rules in self.CATEGORY_RULES.items():
+            match_score = 0.0
+            # Check keyword matches on word/token boundaries
+            kw_matches = sum(
+                1
+                for kw in rules["keywords"]
+                if _keyword_matches_tokens(kw, text_to_check)
+            )
+            if kw_matches > 0:
+                match_score += min(0.6 + (kw_matches - 1) * 0.15, 0.95)
+
+            # Check extension matches
+            if ext in rules["extensions"]:
+                match_score += 0.35
+
+            if match_score > best_score:
+                best_score = min(match_score, 1.0)
+                best_match = (cat_name, rules)
+
+        return best_match, best_score
+
     def classify(
-        self, file_path: str, text_content: str | None = None
+        self,
+        file_path: str,
+        text_content: str | None = None,
+        *,
+        sla_budget_ms: float | None = 150.0,
+        cache_key_path: str | None = None,
+        require_content: bool = False,
     ) -> JevClassificationResult:
         """Classify a file using deterministic non-generative fast-path rules with two-tier caching.
 
         Executes locally within sub-150 ms SLA (<10 ms for cached hits).
         """
         start_time = time.perf_counter()
+        deadline = (
+            start_time + (float(sla_budget_ms) / 1000.0)
+            if sla_budget_ms is not None
+            else None
+        )
         try:
             if not file_path:
                 return JevClassificationResult()
 
-            stat_key = self._get_file_stat_key(file_path)
+            stat_key = (
+                get_canonical_stat_key(file_path, cache_key_path)
+                if cache_key_path
+                else self._get_file_stat_key(file_path)
+            )
 
             # Tier 1: In-memory LRU Cache Check
             if stat_key is not None:
@@ -531,45 +577,69 @@ class JevClassifierEngine:
                     self.memory_cache.set(stat_key, db_res)
                     return db_res
 
-            fn_lower = os.path.basename(file_path).lower()
-            ext = os.path.splitext(file_path)[1].lower()
+            effective_name_path = cache_key_path or file_path
+            fn_lower = os.path.basename(effective_name_path).lower()
+            ext = os.path.splitext(effective_name_path)[1].lower()
 
-            # Fast snippet read if text content not provided (shared across triage services)
-            snippet = extract_fast_snippet(
-                file_path,
-                text_content=text_content,
-                stat_key=stat_key,
-            )
+            short_circuited = False
+            budget_exceeded = False
 
-            text_to_check = f"{fn_lower} {snippet}"
-
-            best_match = None
-            best_score = 0.0
-
-            for cat_name, rules in self.CATEGORY_RULES.items():
-                match_score = 0.0
-                # Check keyword matches on word/token boundaries
-                kw_matches = sum(
-                    1
-                    for kw in rules["keywords"]
-                    if _keyword_matches_tokens(kw, text_to_check)
+            if text_content is None:
+                # Evaluate filename and extension rules first to short-circuit heavy parsers
+                # for high-specificity domain categories (excluding generic Administrative
+                # container words like "report", "deck", or "notice" whose real domain lives
+                # inside the document body).
+                fn_best_match, fn_best_score = self._score_text(fn_lower, ext)
+                if (
+                    not require_content
+                    and fn_best_match is not None
+                    and fn_best_match[0] != "Administrative"
+                    and fn_best_score >= self.confidence_threshold
+                    and ext not in _PLAIN_SNIPPET_EXTENSIONS
+                ):
+                    best_match, best_score = fn_best_match, fn_best_score
+                    short_circuited = True
+                elif deadline is not None and time.perf_counter() >= deadline:
+                    best_match, best_score = fn_best_match, fn_best_score
+                    budget_exceeded = True
+                else:
+                    snippet = extract_fast_snippet(
+                        file_path,
+                        text_content=None,
+                        stat_key=stat_key,
+                        deadline=deadline,
+                    )
+                    if deadline is not None and time.perf_counter() >= deadline:
+                        budget_exceeded = True
+                    if snippet:
+                        best_match, best_score = self._score_text(
+                            f"{fn_lower} {snippet}", ext
+                        )
+                    else:
+                        best_match, best_score = fn_best_match, fn_best_score
+            else:
+                snippet = extract_fast_snippet(
+                    file_path,
+                    text_content=text_content,
+                    stat_key=stat_key,
                 )
-                if kw_matches > 0:
-                    match_score += min(0.6 + (kw_matches - 1) * 0.15, 0.95)
-
-                # Check extension matches
-                if ext in rules["extensions"]:
-                    match_score += 0.35
-
-                if match_score > best_score:
-                    best_score = min(match_score, 1.0)
-                    best_match = (cat_name, rules)
+                best_match, best_score = self._score_text(f"{fn_lower} {snippet}", ext)
 
             elapsed_ms = (time.perf_counter() - start_time) * 1000.0
+
+            metadata: dict[str, Any] = {
+                "latency_ms": elapsed_ms,
+                "file_path": effective_name_path,
+            }
+            if short_circuited:
+                metadata["short_circuited"] = "filename"
+            if budget_exceeded:
+                metadata["budget_exceeded"] = True
 
             if best_match and best_score >= self.confidence_threshold:
                 cat_name, rules = best_match
                 target_cat = rules.get("target_category", cat_name)
+                metadata["raw_category"] = cat_name
                 result = JevClassificationResult(
                     category=target_cat,
                     sensitivity_rating=rules["sensitivity_rating"],
@@ -578,11 +648,7 @@ class JevClassifierEngine:
                     archival_priority_score=rules["archival_priority_score"],
                     confidence=best_score,
                     is_classified=True,
-                    metadata={
-                        "raw_category": cat_name,
-                        "latency_ms": elapsed_ms,
-                        "file_path": file_path,
-                    },
+                    metadata=metadata,
                 )
             else:
                 result = JevClassificationResult(
@@ -593,14 +659,11 @@ class JevClassifierEngine:
                     archival_priority_score=0.0,
                     confidence=best_score,
                     is_classified=False,
-                    metadata={
-                        "latency_ms": elapsed_ms,
-                        "file_path": file_path,
-                    },
+                    metadata=metadata,
                 )
 
-            # Store in Tier 1 (Memory) and Tier 2 (SQLite DB)
-            if stat_key is not None:
+            # Store in Tier 1 (Memory) and Tier 2 (SQLite DB) unless SLA budget aborted extraction
+            if stat_key is not None and not budget_exceeded:
                 self.memory_cache.set(stat_key, result)
                 self._save_to_db(stat_key, result)
 
