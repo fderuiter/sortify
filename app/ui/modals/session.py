@@ -1879,8 +1879,8 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
         self.dismiss(None)
 
 
-class RollbackErrorModal(ResponsiveModalScreen[None]):
-    """Modal dialog displaying error messages encountered during session rollback."""
+class RollbackErrorModal(ResponsiveModalScreen[dict[str, Any] | None]):
+    """Modal dialog displaying classified rollback errors, remediation guidance, and recovery handoff actions."""
 
     HELP_URL = f"{TROUBLESHOOTING_URL}#session-recovery"
 
@@ -1893,17 +1893,57 @@ class RollbackErrorModal(ResponsiveModalScreen[None]):
     MODAL_CSS = """
     .error-box {
         border: thick $error;
+        max-width: 88;
     }
     .modal-title {
         color: $error;
+    }
+    .error-cause {
+        color: $warning;
+        text-style: bold;
+        margin-top: 1;
+    }
+    .error-counts {
+        color: $text-muted;
+        margin-top: 0;
     }
     .error-text {
         margin-top: 1;
         margin-bottom: 1;
         color: $text;
     }
+    .error-remediation {
+        margin-bottom: 1;
+        padding: 0 1;
+        border: solid $warning;
+        color: $text;
+    }
+    .recovery-actions-row {
+        width: 100%;
+        height: auto;
+        margin-bottom: 1;
+        layout: grid;
+        grid-size: 2;
+        grid-columns: 1fr 1fr;
+        grid-gutter: 0 1;
+    }
+    .recovery-actions-row Button {
+        width: 100%;
+        min-width: 0;
+        margin: 0;
+    }
+    .button-row {
+        width: 100%;
+        height: auto;
+        layout: grid;
+        grid-size: 3;
+        grid-columns: 1fr 1fr 1fr;
+        grid-gutter: 0 1;
+    }
     .button-row Button {
-        margin-left: 1;
+        width: 100%;
+        min-width: 0;
+        margin: 0;
     }
     Button:focus {
         border: heavy $accent;
@@ -1913,12 +1953,30 @@ class RollbackErrorModal(ResponsiveModalScreen[None]):
         background: rgba(0, 0, 0, 0.7);
         &.compact .error-box, &.narrow .error-box {
             max-height: 96%;
+            padding: 0 1;
         }
-        &.compact .error-text {
+        &.compact .error-cause, &.compact .error-text, &.compact .error-remediation {
             margin-top: 0;
             margin-bottom: 0;
         }
-        &.narrow .button-row Button {
+        &.compact .error-remediation {
+            border: none;
+            padding: 0;
+        }
+        &.compact .recovery-actions-row {
+            margin-bottom: 0;
+        }
+        &.narrow .recovery-actions-row, &.narrow .button-row {
+            grid-size: 2;
+            grid-columns: 1fr 1fr;
+        }
+        &.compact .recovery-actions-row Button, &.compact .button-row Button {
+            height: 1;
+            min-height: 1;
+            border: none;
+            padding: 0 1;
+        }
+        &.narrow .recovery-actions-row Button, &.narrow .button-row Button {
             min-width: 0;
             padding: 0 1;
         }
@@ -1930,25 +1988,138 @@ class RollbackErrorModal(ResponsiveModalScreen[None]):
         title: str = "Undo Failed",
         error_message: str = "",
         settings: Any = None,
+        *,
+        session_id: str | None = None,
+        outcome: Any = None,
     ):
         super().__init__()
+        from app.core.path_utils import scrub_user_home_paths
+        from app.core.recovery_errors import (
+            classify_rollback_error,
+            get_classification_for_code,
+        )
+
         self.error_title = title
-        self.error_message = error_message
+        self.session_id = session_id
+        self.outcome = outcome
+        raw_message = (
+            error_message
+            or (
+                outcome.format_failure_message()
+                if outcome is not None and hasattr(outcome, "format_failure_message")
+                else ""
+            )
+            or ""
+        )
+        self.error_message = scrub_user_home_paths(raw_message) if raw_message else ""
         self.settings = settings
         self.help_url = f"{TROUBLESHOOTING_URL}#session-recovery"
         self.last_exported_diagnostics_path: str | None = None
         self._diagnostics_export_in_flight: bool = False
 
+        missing_count = int(getattr(outcome, "missing_count", 0) or 0)
+        outcome_code = getattr(outcome, "failure_code", None)
+        if isinstance(outcome_code, str) and outcome_code.strip():
+            classification = get_classification_for_code(
+                outcome_code, context="rollback"
+            )
+        else:
+            classification = classify_rollback_error(
+                raw_message, missing_count=missing_count
+            )
+        self.failure_code = classification.code
+        self.failure_category = str(
+            getattr(outcome, "failure_category", None) or classification.category
+        )
+        self.remediation = str(
+            getattr(outcome, "remediation", None) or classification.remediation
+        )
+        raw_steps = getattr(outcome, "remediation_steps", None)
+        self.remediation_steps: tuple[str, ...] = (
+            tuple(raw_steps)
+            if isinstance(raw_steps, (list, tuple)) and raw_steps
+            else classification.remediation_steps
+        )
+
+    def _format_counts_summary(self) -> str:
+        """Return a concise summary of partial restoration counts when outcome is available."""
+        if self.outcome is None:
+            return ""
+        restored = int(getattr(self.outcome, "restored_count", 0) or 0)
+        failed = int(getattr(self.outcome, "failed_count", 0) or 0)
+        missing = int(getattr(self.outcome, "missing_count", 0) or 0)
+        trashed = int(getattr(self.outcome, "trashed_remaining", 0) or 0)
+        parts = [f"Restored: {restored}", f"Failed: {failed}"]
+        if missing > 0:
+            parts.append(f"Missing: {missing}")
+        if trashed > 0:
+            parts.append(f"In OS Trash: {trashed}")
+        return " | ".join(parts)
+
     def compose(self) -> ComposeResult:
-        """Compose error modal widgets."""
+        """Compose error modal widgets with classified guidance and recovery handoff controls."""
         with ModalBox(classes="error-box modal-box"):
             yield Heading(
                 self.error_title, level=1, classes="modal-title", id="error-title"
             )
             with Vertical(classes="modal-body"):
                 yield Label(
-                    self.error_message, classes="error-text", id="lbl-error-message"
+                    f"Cause: {self.failure_category} [{self.failure_code}]",
+                    classes="error-cause",
+                    id="lbl-error-category",
+                    markup=False,
                 )
+                counts_summary = self._format_counts_summary()
+                if counts_summary:
+                    yield Label(
+                        counts_summary,
+                        classes="error-counts",
+                        id="lbl-error-counts",
+                    )
+                yield Label(
+                    self.error_message,
+                    classes="error-text",
+                    id="lbl-error-message",
+                    markup=False,
+                )
+                remediation_lines = [f"Next steps: {self.remediation}"]
+                for idx, step in enumerate(self.remediation_steps, start=1):
+                    remediation_lines.append(f"  {idx}. {step}")
+                yield Static(
+                    "\n".join(remediation_lines),
+                    classes="error-remediation",
+                    id="lbl-error-remediation",
+                    markup=False,
+                )
+
+            can_handoff = bool(self.session_id)
+            with Horizontal(classes="recovery-actions-row"):
+                btn_skip_missing = Button(
+                    "Retry Skipping Missing",
+                    id="btn-retry-skip-missing",
+                    variant="warning",
+                    disabled=not can_handoff,
+                )
+                btn_skip_missing.tooltip = (
+                    "Re-run undo while skipping missing target files"
+                    if can_handoff
+                    else "Session context unavailable for direct retry"
+                )
+                yield btn_skip_missing
+
+                btn_selective = Button(
+                    "Review Selective Undo",
+                    id="btn-review-selective-undo",
+                    variant="success",
+                    disabled=not can_handoff,
+                )
+                btn_selective.tooltip = (
+                    "Open pre-flight undo review with clean unmodified files pre-selected"
+                    if can_handoff
+                    else "Session context unavailable for selective undo review"
+                )
+                yield btn_selective
+
             with Horizontal(classes="button-row"):
                 btn_help = Button("Help", id="btn-help", variant="default")
                 btn_help.tooltip = "Open session recovery troubleshooting guide"
@@ -1970,17 +2141,28 @@ class RollbackErrorModal(ResponsiveModalScreen[None]):
         """Focus close button and announce error message."""
         super().on_mount()
         self.query_one("#btn-close-error", Button).focus()
-        self.announce(f"Error dialog: {self.error_title}")
+        self.announce(
+            f"Error dialog: {self.error_title}. Cause: {self.failure_category}."
+        )
 
     def _build_scrubbed_diagnostics_payload(self, settings_obj: Any) -> str:
         """Build a redacted diagnostic report from error context and ``settings.LOG_FILE``."""
         from app.core.diagnostics import build_scrubbed_diagnostics_payload
 
+        summary_parts = [
+            f"Cause: {self.failure_category} [{self.failure_code}]",
+            str(self.error_message or ""),
+            f"Remediation: {self.remediation}",
+        ]
+        counts_summary = self._format_counts_summary()
+        if counts_summary:
+            summary_parts.insert(1, counts_summary)
+
         payload, _ = build_scrubbed_diagnostics_payload(
             settings=settings_obj,
             report_title="Sortify Undo Diagnostic Report",
             event_title=str(self.error_title or "Undo Failed"),
-            error_summary=str(self.error_message or ""),
+            error_summary="\n".join(part for part in summary_parts if part),
         )
         return payload
 
@@ -1995,6 +2177,22 @@ class RollbackErrorModal(ResponsiveModalScreen[None]):
         except (OSError, ValueError, RuntimeError):
             resolved_app_dir = None
         return write_secure_diagnostic_file(payload, app_dir=resolved_app_dir)
+
+    @on(Button.Pressed, "#btn-retry-skip-missing")
+    def action_retry_skip_missing(self) -> None:
+        """Hand off to re-run session rollback with missing targets skipped."""
+        if not self.session_id:
+            self.dismiss(None)
+            return
+        self.dismiss({"action": "retry_skip_missing", "session_id": self.session_id})
+
+    @on(Button.Pressed, "#btn-review-selective-undo")
+    def action_review_selective_undo(self) -> None:
+        """Hand off to RollbackConfirmModal with clean steps pre-selected."""
+        if not self.session_id:
+            self.dismiss(None)
+            return
+        self.dismiss({"action": "review_selective_undo", "session_id": self.session_id})
 
     @on(Button.Pressed, "#btn-export-diagnostics")
     async def action_export_diagnostics(self) -> str | None:
@@ -3290,17 +3488,7 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 return
             from app.core.pipeline import RollbackOutcome
 
-            err_outcome = RollbackOutcome(
-                succeeded=False,
-                rollback_completed=False,
-                restored_count=0,
-                failed_count=1,
-                session_status="",
-                disk_mutated=False,
-                missing_count=0,
-                trashed_remaining=0,
-                error_message=str(err),
-            )
+            err_outcome = RollbackOutcome.from_exception(err)
             if app_obj and getattr(app_obj, "call_from_thread", None):
                 with contextlib.suppress(
                     AppError, ScreenError, RuntimeError, LookupError
@@ -3461,12 +3649,74 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
         self.query_one("#btn-cancel", Button).disabled = False
         self.query_one("#btn-export", Button).disabled = False
 
+        outcome_obj = err if isinstance(err, RollbackOutcome) else None
+
+        def _handle_error_action(result: dict[str, Any] | None) -> None:
+            if not result or not (self.is_mounted and self.is_attached):
+                return
+            action = result.get("action")
+            target_sid = str(result.get("session_id") or session_id)
+            if action == "retry_skip_missing":
+                self._rollback_in_progress = True
+                self.query_one("#btn-cancel", Button).disabled = True
+                self.query_one("#btn-export", Button).disabled = True
+                lbl_s = self.query_one("#lbl-rollback-status", Label)
+                lbl_s.update(
+                    f"⏳ Retrying undo (skipping missing) for session {target_sid[:8]}..."
+                )
+                self.announce(
+                    f"Retrying undo skipping missing targets for session {target_sid[:8]}..."
+                )
+                self.run_rollback_worker(
+                    target_sid,
+                    ignore_missing=True,
+                    allow_missing=True,
+                )
+            elif action == "review_selective_undo":
+                target_sess = self._find_session(target_sid) or {
+                    "session_id": target_sid,
+                }
+
+                def _handle_selective_confirm(
+                    confirm_res: dict[str, Any] | None,
+                ) -> None:
+                    if not confirm_res or not confirm_res.get("confirmed"):
+                        return
+                    sid = str(confirm_res.get("session_id") or target_sid)
+                    allow_missing = bool(
+                        confirm_res.get("allow_missing")
+                        or confirm_res.get("ignore_missing")
+                    )
+                    selected_step_ids = confirm_res.get("selected_step_ids")
+                    self._rollback_in_progress = True
+                    self.query_one("#btn-cancel", Button).disabled = True
+                    self.query_one("#btn-export", Button).disabled = True
+                    lbl_s = self.query_one("#lbl-rollback-status", Label)
+                    lbl_s.update(f"⏳ Undoing session {sid[:8]}... Please wait.")
+                    self.announce(f"Executing selective undo for session {sid[:8]}...")
+                    self.run_rollback_worker(
+                        sid,
+                        ignore_missing=allow_missing,
+                        allow_missing=allow_missing,
+                        selected_step_ids=selected_step_ids,
+                    )
+
+                self.app.push_screen(
+                    RollbackConfirmModal(
+                        session_info=target_sess, auto_select_clean_only=True
+                    ),
+                    _handle_selective_confirm,
+                )
+
         self.app.push_screen(
             RollbackErrorModal(
                 title="Undo Failed",
                 error_message=display_error,
                 settings=getattr(self.app, "settings", None),
-            )
+                session_id=session_id,
+                outcome=outcome_obj,
+            ),
+            _handle_error_action,
         )
 
     @on(Button.Pressed, "#btn-cancel")

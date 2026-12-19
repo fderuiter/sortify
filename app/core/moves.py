@@ -21,8 +21,15 @@ from typing import Any, NamedTuple, Protocol
 from app.core.cache import BoundedMemoryCache
 from app.core.db_conn import DB_ERRORS, get_db_connection
 from app.core.lifecycle import LifecycleTelemetryMixin
+from app.core.recovery_errors import (
+    STRUCTURED_RECOVERY_CODES,
+    classify_move_error,
+    get_classification_for_code,
+)
 
 logger = logging.getLogger(__name__)
+
+DEFAULT_MAX_RETRY_ATTEMPTS = 3
 
 INTENT = "intent"
 DONE = "done"
@@ -46,10 +53,15 @@ FAILURE_REASONS = {
     STATUS_FAILED_MISSING: "Neither source nor destination file exists.",
 }
 
-_STRUCTURED_FAILURE_PREFIXES = (
-    STATUS_ABORTED,
-    STATUS_FAILED_CONFLICT,
-    STATUS_FAILED_MISSING,
+_STRUCTURED_FAILURE_PREFIXES = tuple(
+    dict.fromkeys(
+        (
+            STATUS_ABORTED,
+            STATUS_FAILED_CONFLICT,
+            STATUS_FAILED_MISSING,
+            *STRUCTURED_RECOVERY_CODES,
+        )
+    )
 )
 
 _LEGACY_DONE_STATUSES = ("MOVED_PHYSICAL", "COMPLETED", "RECONCILED_SUCCESS")
@@ -94,6 +106,8 @@ class Move:
     error: str | None
     created_at: float | None
     updated_at: float | None
+    retry_count: int = 0
+    dead_lettered_at: float | None = None
 
 
 _COLUMNS = (
@@ -612,6 +626,29 @@ def _migrate_moves_pending_state_index(conn) -> None:
         "CREATE INDEX IF NOT EXISTS idx_moves_pending_state "
         "ON moves(state, created_at, id, session_id) "
         "WHERE state IN ('intent', 'failed')"
+    )
+
+
+def _migrate_moves_retry_dead_letter(conn) -> None:
+    """Add additive ``retry_count`` and ``dead_lettered_at`` columns to ``moves``."""
+    has_moves = bool(
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='moves'"
+        ).fetchone()
+    )
+    if not has_moves:
+        return
+    cols = _table_columns(conn, "moves")
+    if "retry_count" not in cols:
+        conn.execute(
+            "ALTER TABLE moves ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0"
+        )
+    if "dead_lettered_at" not in cols:
+        conn.execute("ALTER TABLE moves ADD COLUMN dead_lettered_at REAL")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_moves_dead_letter "
+        "ON moves(state, dead_lettered_at) "
+        "WHERE state = 'failed'"
     )
 
 
@@ -1422,17 +1459,34 @@ def _update_move_state_on_conn(
     displaced: str | None = None,
     error: str | None = None,
     updated_at: float,
+    retry_count: int | None = None,
+    dead_lettered_at: float | None = None,
 ) -> int:
+    set_clauses = [
+        "state = ?",
+        "dst = COALESCE(?, dst)",
+        "displaced = COALESCE(?, displaced)",
+        "error = COALESCE(?, error)",
+        "updated_at = ?",
+    ]
+    params: list[Any] = [state, dst, displaced, error, updated_at]
+    if retry_count is not None or dead_lettered_at is not None:
+        cols = _table_columns(conn, "moves")
+        if retry_count is not None and "retry_count" in cols:
+            set_clauses.append("retry_count = ?")
+            params.append(int(retry_count))
+        if dead_lettered_at is not None and "dead_lettered_at" in cols:
+            set_clauses.append("dead_lettered_at = ?")
+            params.append(float(dead_lettered_at))
+    params.extend([session_id, seq, *allowed])
     cursor = conn.execute(
         f"""
         UPDATE moves
-        SET state = ?, dst = COALESCE(?, dst),
-            displaced = COALESCE(?, displaced),
-            error = COALESCE(?, error), updated_at = ?
+        SET {", ".join(set_clauses)}
         WHERE session_id = ? AND seq = ?
           AND state IN ({", ".join("?" for _ in allowed)})
         """,
-        (state, dst, displaced, error, updated_at, session_id, seq, *allowed),
+        tuple(params),
     )
     return cursor.rowcount
 
@@ -1475,6 +1529,7 @@ class MoveLedger(LifecycleTelemetryMixin):
             else:
                 migrate_moves_exported_to_trash(conn)
             _migrate_moves_pending_state_index(conn)
+            _migrate_moves_retry_dead_letter(conn)
             migrate_import_legacy_moves(conn)
 
     def record_intent(
@@ -1602,6 +1657,186 @@ class MoveLedger(LifecycleTelemetryMixin):
         """Record that the move did not happen."""
         self._change_state(session_id, seq, FAILED, error=error)
 
+    def record_retry_failure(
+        self,
+        session_id: str,
+        seq: int,
+        *,
+        error: str | None = None,
+        failure_code: str | None = None,
+        max_retries: int = DEFAULT_MAX_RETRY_ATTEMPTS,
+    ) -> dict[str, Any]:
+        """Increment ``retry_count`` on a failed move and dead-letter it on cap or terminal error."""
+        return self._writer.execute_write(
+            self._record_retry_failure_on_conn,
+            str(session_id),
+            int(seq),
+            error,
+            failure_code,
+            max(1, int(max_retries)),
+        )
+
+    def _record_retry_failure_on_conn(
+        self,
+        session_id: str,
+        seq: int,
+        error: str | None,
+        failure_code: str | None,
+        max_retries: int,
+    ) -> dict[str, Any]:
+        conn = get_db_connection(self.db_path)
+        now = time.time()
+        classification = (
+            get_classification_for_code(failure_code)
+            if failure_code
+            else classify_move_error(error)
+        )
+        formatted_error = (
+            format_move_failure(classification.code, error)
+            if error
+            else format_move_failure(classification.code)
+        )
+        with conn:
+            cols = _table_columns(conn, "moves")
+            has_retry_cols = "retry_count" in cols and "dead_lettered_at" in cols
+            prev_retry = 0
+            if has_retry_cols:
+                row = conn.execute(
+                    "SELECT COALESCE(retry_count, 0) FROM moves WHERE session_id = ? AND seq = ?",
+                    (session_id, seq),
+                ).fetchone()
+                if row is not None:
+                    prev_retry = int(row[0] or 0)
+            new_retry = prev_retry + 1
+            dead_lettered_at = (
+                now
+                if (not classification.retryable or new_retry >= max_retries)
+                else None
+            )
+            if has_retry_cols:
+                conn.execute(
+                    """
+                    UPDATE moves
+                    SET state = ?,
+                        error = ?,
+                        retry_count = ?,
+                        dead_lettered_at = COALESCE(?, dead_lettered_at),
+                        updated_at = ?
+                    WHERE session_id = ? AND seq = ?
+                      AND state IN (?, ?)
+                    """,
+                    (
+                        FAILED,
+                        formatted_error,
+                        new_retry,
+                        dead_lettered_at,
+                        now,
+                        session_id,
+                        seq,
+                        INTENT,
+                        FAILED,
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE moves
+                    SET state = ?, error = ?, updated_at = ?
+                    WHERE session_id = ? AND seq = ?
+                      AND state IN (?, ?)
+                    """,
+                    (FAILED, formatted_error, now, session_id, seq, INTENT, FAILED),
+                )
+        return {
+            "session_id": session_id,
+            "seq": seq,
+            "retry_count": new_retry,
+            "dead_lettered_at": dead_lettered_at,
+            "is_dead_letter": dead_lettered_at is not None,
+            "failure_code": classification.code,
+            "failure_category": classification.category,
+            "retryable": classification.retryable,
+            "remediation": classification.remediation,
+            "remediation_steps": list(classification.remediation_steps),
+        }
+
+    def reset_dead_letter_entries(
+        self,
+        *,
+        session_id: str | None = None,
+        entry_ids: Sequence[str] | None = None,
+    ) -> int:
+        """Clear ``dead_lettered_at`` and reset ``retry_count`` to ``0`` for matching failed moves."""
+        return int(
+            self._writer.execute_write(
+                self._reset_dead_letter_on_conn,
+                session_id,
+                list(entry_ids) if entry_ids is not None else None,
+            )
+        )
+
+    def _reset_dead_letter_on_conn(
+        self,
+        session_id: str | None,
+        entry_ids: list[str] | None,
+    ) -> int:
+        conn = get_db_connection(self.db_path)
+        cols = _table_columns(conn, "moves")
+        if "dead_lettered_at" not in cols or "retry_count" not in cols:
+            return 0
+        now = time.time()
+        with conn:
+            if entry_ids:
+                pairs: list[tuple[str, int]] = []
+                for raw_eid in entry_ids:
+                    eid = str(raw_eid or "").strip()
+                    if ":" not in eid:
+                        continue
+                    sid_part, seq_part = eid.rsplit(":", 1)
+                    try:
+                        seq_val = int(seq_part)
+                    except ValueError:
+                        continue
+                    if session_id is not None and sid_part != str(session_id):
+                        continue
+                    pairs.append((sid_part, seq_val))
+                if not pairs:
+                    return 0
+                total_reset = 0
+                for sid_part, seq_val in pairs:
+                    cur = conn.execute(
+                        """
+                        UPDATE moves
+                        SET retry_count = 0, dead_lettered_at = NULL, updated_at = ?
+                        WHERE session_id = ? AND seq = ?
+                          AND state = ? AND dead_lettered_at IS NOT NULL
+                        """,
+                        (now, sid_part, seq_val, FAILED),
+                    )
+                    total_reset += int(cur.rowcount or 0)
+                return total_reset
+
+            if session_id is not None:
+                cur = conn.execute(
+                    """
+                    UPDATE moves
+                    SET retry_count = 0, dead_lettered_at = NULL, updated_at = ?
+                    WHERE session_id = ? AND state = ? AND dead_lettered_at IS NOT NULL
+                    """,
+                    (now, str(session_id), FAILED),
+                )
+                return int(cur.rowcount or 0)
+
+            cur = conn.execute(
+                """
+                UPDATE moves
+                SET retry_count = 0, dead_lettered_at = NULL, updated_at = ?
+                WHERE state = ? AND dead_lettered_at IS NOT NULL
+                """,
+                (now, FAILED),
+            )
+            return int(cur.rowcount or 0)
+
     def mark_exported_to_trash(self, session_id: str, seq: int) -> None:
         """Record that a verified staged duplicate was handed off to native OS Trash."""
         self._change_state(session_id, seq, EXPORTED_TO_TRASH)
@@ -1611,10 +1846,18 @@ class MoveLedger(LifecycleTelemetryMixin):
         conn = get_db_connection(self.db_path)
         with conn:
             try:
-                rows = conn.execute(
-                    f"SELECT {_COLUMNS} FROM moves WHERE session_id = ? ORDER BY seq",
-                    (str(session_id),),
-                ).fetchall()
+                cols = _table_columns(conn, "moves")
+                if "retry_count" in cols and "dead_lettered_at" in cols:
+                    rows = conn.execute(
+                        f"SELECT {_COLUMNS}, COALESCE(retry_count, 0), dead_lettered_at "
+                        "FROM moves WHERE session_id = ? ORDER BY seq",
+                        (str(session_id),),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        f"SELECT {_COLUMNS} FROM moves WHERE session_id = ? ORDER BY seq",
+                        (str(session_id),),
+                    ).fetchall()
             except DB_ERRORS:
                 rows = []
             if rows:
@@ -1665,11 +1908,21 @@ class MoveLedger(LifecycleTelemetryMixin):
                 session_clause = " AND m.session_id = ?"
                 params.append(str(session_id))
 
+            moves_cols = _table_columns(conn, "moves")
+            retry_col = (
+                "COALESCE(m.retry_count, 0)" if "retry_count" in moves_cols else "0"
+            )
+            dead_letter_col = (
+                "m.dead_lettered_at" if "dead_lettered_at" in moves_cols else "NULL"
+            )
+
             rows = conn.execute(
                 f"""
                 SELECT m.session_id, m.seq, m.src, m.dst, m.src_sha256,
                        m.displaced, m.state, m.error, m.created_at, m.updated_at,
-                       {bdir_col} AS base_dir
+                       {bdir_col} AS base_dir,
+                       {retry_col} AS retry_count,
+                       {dead_letter_col} AS dead_lettered_at
                 FROM moves m
                 {join_sql}
                 WHERE {state_clause}{session_clause}
@@ -1714,6 +1967,8 @@ class MoveLedger(LifecycleTelemetryMixin):
                             c_at,
                             u_at,
                             bdir or "",
+                            0,
+                            None,
                         )
                     )
 
@@ -1730,14 +1985,27 @@ class MoveLedger(LifecycleTelemetryMixin):
             created_at,
             updated_at,
             base_dir,
+            retry_count,
+            dead_lettered_at,
         ) in rows:
             if state == INTENT:
                 status = STATUS_PENDING
                 reason = None
+                failure_code: str | None = None
+                failure_category: str | None = None
+                retryable = True
+                remediation: str | None = None
+                remediation_steps: list[str] = []
             else:
                 status, reason = decode_move_failure(error)
                 if aborted_only and status != STATUS_ABORTED:
                     continue
+                classification = classify_move_error(error or reason)
+                failure_code = classification.code
+                failure_category = classification.category
+                retryable = classification.retryable
+                remediation = classification.remediation
+                remediation_steps = list(classification.remediation_steps)
 
             src_rel = src
             dst_rel = dst
@@ -1762,6 +2030,14 @@ class MoveLedger(LifecycleTelemetryMixin):
                     "file_hash": src_sha256 or "",
                     "status": status,
                     "failure_reason": reason,
+                    "failure_code": failure_code,
+                    "failure_category": failure_category,
+                    "retryable": retryable,
+                    "remediation": remediation,
+                    "remediation_steps": remediation_steps,
+                    "retry_count": int(retry_count or 0),
+                    "dead_lettered_at": dead_lettered_at,
+                    "is_dead_letter": dead_lettered_at is not None,
                     "created_at": created_at,
                     "updated_at": updated_at,
                 }
@@ -2361,6 +2637,8 @@ class MoveLedger(LifecycleTelemetryMixin):
                 displaced=item.get("displaced"),
                 error=item.get("error"),
                 updated_at=now,
+                retry_count=item.get("retry_count"),
+                dead_lettered_at=item.get("dead_lettered_at"),
             )
             if rowcount != 1 and item.get("required", True):
                 raise ValueError(
@@ -2409,6 +2687,8 @@ def filter_unresolved_failed_entries(
     *,
     entry_ids: Sequence[str] | None = None,
     latest: bool = False,
+    include_dead_letter: bool = False,
+    dead_letter_only: bool = False,
 ) -> list[dict[str, Any]]:
     """Filter failed ledger entries to unresolved items lacking a newer verified move.
 
@@ -2422,6 +2702,11 @@ def filter_unresolved_failed_entries(
         Explicit entry IDs (``<session_id>:<seq>``) to retain without deduplication.
     latest : bool, optional
         When ``True``, restrict results to the most recent session with failures.
+    include_dead_letter : bool, optional
+        When ``True``, include dead-lettered entries alongside retryable entries.
+        Defaults to ``False`` so dead-lettered entries are excluded from default retry runs.
+    dead_letter_only : bool, optional
+        When ``True``, return only unresolved dead-lettered entries.
 
     Returns
     -------
@@ -2533,6 +2818,19 @@ def filter_unresolved_failed_entries(
             latest_by_src[key] = entry
         unresolved = [latest_by_src[k] for k in order]
 
+    if dead_letter_only:
+        unresolved = [
+            e
+            for e in unresolved
+            if e.get("dead_lettered_at") is not None or bool(e.get("is_dead_letter"))
+        ]
+    elif not include_dead_letter:
+        unresolved = [
+            e
+            for e in unresolved
+            if e.get("dead_lettered_at") is None and not bool(e.get("is_dead_letter"))
+        ]
+
     if latest and unresolved:
         latest_sid = str(unresolved[-1].get("session_id") or "")
         unresolved = [
@@ -2549,6 +2847,8 @@ def get_unresolved_failed_entries(
     session_id: str | None = None,
     entry_ids: Sequence[str] | None = None,
     latest: bool = False,
+    include_dead_letter: bool = False,
+    dead_letter_only: bool = False,
 ) -> list[dict[str, Any]]:
     """Query ``MoveLedger`` for unresolved failed move entries shared by CLI and TUI.
 
@@ -2565,6 +2865,10 @@ def get_unresolved_failed_entries(
         Optional explicit entry IDs to retain.
     latest : bool, optional
         When ``True``, restrict to the latest session with unresolved failures.
+    include_dead_letter : bool, optional
+        When ``True``, include dead-lettered entries alongside retryable entries.
+    dead_letter_only : bool, optional
+        When ``True``, return only unresolved dead-lettered entries.
 
     Returns
     -------
@@ -2593,4 +2897,6 @@ def get_unresolved_failed_entries(
         raw_failed,
         entry_ids=entry_ids,
         latest=latest,
+        include_dead_letter=include_dead_letter,
+        dead_letter_only=dead_letter_only,
     )

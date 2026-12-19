@@ -896,6 +896,14 @@ class AuditReportModal(ResponsiveModalScreen[None]):
         color: $text-muted;
         border: solid $secondary;
     }
+    .dead-letter-banner {
+        width: 100%;
+        height: auto;
+        margin-bottom: 1;
+        padding: 0 1;
+        border: solid $warning;
+        color: $warning;
+    }
     .filter-row {
         width: 100%;
         height: auto;
@@ -1045,6 +1053,16 @@ class AuditReportModal(ResponsiveModalScreen[None]):
                     yield Static(
                         f"[UNVERIFIED]: {unverified_cnt}",
                         classes="stat-card stat-unverified",
+                        markup=False,
+                    )
+
+                dead_letter_cnt = int(self.report_data.get("dead_letter_count") or 0)
+                if dead_letter_cnt > 0:
+                    yield Static(
+                        f"Dead-Lettered: {dead_letter_cnt} permanently failed move(s) excluded from automatic retry. "
+                        "Inspect via 'sortify ledger retry --dead-letter' or reset with '--reset-dead-letter'.",
+                        id="audit-dead-letter-banner",
+                        classes="dead-letter-banner",
                         markup=False,
                     )
 
@@ -1228,13 +1246,14 @@ class AuditReportModal(ResponsiveModalScreen[None]):
         self._populate_failed_table()
 
     def _populate_failed_table(self) -> None:
-        """Populate dedicated Failed Items queue table with error descriptions."""
+        """Populate dedicated Failed Items queue table with failure categories, retries, and remediation."""
         table = self.query_one("#failed-items-table", DataTable)
         table.clear(columns=True)
         table.add_columns(
             "Filename",
-            "Status",
-            "Error Description",
+            "Category",
+            "Retries",
+            "Error & Remediation",
             "Source Path",
             "Destination Path",
         )
@@ -1244,13 +1263,20 @@ class AuditReportModal(ResponsiveModalScreen[None]):
 
         for idx, rec in enumerate(failed_records):
             fn = rec.get("filename", "")
-            st = rec.get("status_badge", rec.get("status", ""))
+            category = (
+                rec.get("failure_category")
+                or rec.get("failure_code")
+                or rec.get("status_badge", rec.get("status", ""))
+            )
+            retries = str(int(rec.get("retry_count") or 0))
             err = rec.get("error") or rec.get("error_description") or "Operation failed"
+            remediation = str(rec.get("remediation") or "").strip()
+            detail = f"{err} — Next: {remediation}" if remediation else err
             src = rec.get("relative_source") or rec.get("source_path", "")
             dst = rec.get("relative_destination") or rec.get("destination_path", "")
             row_key = f"failed-{idx}"
             self._failed_row_records[row_key] = rec
-            table.add_row(fn, st, err, src, dst, key=row_key)
+            table.add_row(fn, str(category), retries, detail, src, dst, key=row_key)
 
     def _get_failed_records(self) -> list[dict[str, Any]]:
         """Get list of failed item records from report data."""

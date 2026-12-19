@@ -11,6 +11,7 @@ from typing import Any
 
 from app.core.exceptions import AuditExportError
 from app.core.path_utils import RunScopedPathResolver
+from app.core.recovery_errors import classify_move_error, get_classification_for_code
 
 logger = logging.getLogger(__name__)
 
@@ -146,6 +147,35 @@ def generate_audit_report(
             "error": err_msg,
             "error_description": err_msg,
         }
+        if status in (MISMATCH_FAIL, MOVE_FAIL) or err_msg:
+            existing_code = item.get("failure_code")
+            if isinstance(existing_code, str) and existing_code.strip():
+                classification = get_classification_for_code(existing_code)
+            else:
+                classification = classify_move_error(err_msg)
+            rec["failure_code"] = classification.code
+            rec["failure_category"] = str(
+                item.get("failure_category") or classification.category
+            )
+            rec["retryable"] = bool(
+                item["retryable"]
+                if "retryable" in item and item["retryable"] is not None
+                else classification.retryable
+            )
+            rec["remediation"] = str(
+                item.get("remediation") or classification.remediation
+            )
+            raw_steps = item.get("remediation_steps")
+            rec["remediation_steps"] = (
+                list(raw_steps)
+                if isinstance(raw_steps, (list, tuple)) and raw_steps
+                else list(classification.remediation_steps)
+            )
+            rec["retry_count"] = int(item.get("retry_count") or 0)
+            rec["dead_lettered_at"] = item.get("dead_lettered_at")
+            rec["is_dead_letter"] = bool(
+                item.get("is_dead_letter") or rec["dead_lettered_at"] is not None
+            )
         for meta_key in ("session_id", "entry_id", "base_dir"):
             meta_val = item.get(meta_key)
             if isinstance(meta_val, str) and meta_val:
@@ -207,13 +237,22 @@ def build_persisted_failed_audit_report(
         ledger=ledger,
         db_path=db_path,
         session_id=session_id,
+        include_dead_letter=False,
     )
-    if not unresolved:
+    dead_letter_entries = get_unresolved_failed_entries(
+        ledger=ledger,
+        db_path=db_path,
+        session_id=session_id,
+        dead_letter_only=True,
+    )
+    if not unresolved and not dead_letter_entries:
         return None
 
     records: list[dict[str, Any]] = []
     session_ids: list[str] = []
     fallback_base = ""
+    failure_category_counts: dict[str, int] = {}
+
     for entry in unresolved:
         src = str(entry.get("source_path") or "")
         dst = str(entry.get("dest_path") or "")
@@ -231,6 +270,14 @@ def build_persisted_failed_audit_report(
             if raw_reason
             else "File relocation operation failed"
         )
+        classification = (
+            get_classification_for_code(entry.get("failure_code"))
+            if entry.get("failure_code")
+            else classify_move_error(raw_reason)
+        )
+        failure_category_counts[classification.category] = (
+            failure_category_counts.get(classification.category, 0) + 1
+        )
         rec_item: dict[str, Any] = {
             "source_path": src,
             "destination_path": dst,
@@ -238,6 +285,16 @@ def build_persisted_failed_audit_report(
             "post_hash": None,
             "status": MOVE_FAIL,
             "error": scrubbed_reason,
+            "failure_code": classification.code,
+            "failure_category": classification.category,
+            "retryable": classification.retryable,
+            "remediation": str(entry.get("remediation") or classification.remediation),
+            "remediation_steps": list(
+                entry.get("remediation_steps") or classification.remediation_steps
+            ),
+            "retry_count": int(entry.get("retry_count") or 0),
+            "dead_lettered_at": entry.get("dead_lettered_at"),
+            "is_dead_letter": bool(entry.get("is_dead_letter")),
         }
         if entry_sid:
             rec_item["session_id"] = entry_sid
@@ -248,6 +305,52 @@ def build_persisted_failed_audit_report(
             rec_item["base_dir"] = entry_base
         records.append(rec_item)
 
+    dead_letter_items: list[dict[str, Any]] = []
+    for entry in dead_letter_entries:
+        src = str(entry.get("source_path") or "")
+        dst = str(entry.get("dest_path") or "")
+        entry_base = str(entry.get("base_dir") or "").strip()
+        if not entry_base and src:
+            entry_base = os.path.dirname(os.path.abspath(src))
+        if entry_base and not fallback_base:
+            fallback_base = entry_base
+        entry_sid = str(entry.get("session_id") or "").strip()
+        if entry_sid and entry_sid not in session_ids:
+            session_ids.append(entry_sid)
+        raw_reason = str(entry.get("failure_reason") or "").strip()
+        scrubbed_reason = (
+            scrub_user_home_paths(raw_reason)
+            if raw_reason
+            else "File relocation operation failed"
+        )
+        classification = (
+            get_classification_for_code(entry.get("failure_code"))
+            if entry.get("failure_code")
+            else classify_move_error(raw_reason)
+        )
+        dead_letter_items.append(
+            {
+                "entry_id": str(entry.get("entry_id") or ""),
+                "session_id": entry_sid,
+                "filename": os.path.basename(dst or src),
+                "source_path": scrub_user_home_paths(src) if src else "",
+                "destination_path": scrub_user_home_paths(dst) if dst else "",
+                "error": scrubbed_reason,
+                "failure_code": classification.code,
+                "failure_category": classification.category,
+                "retryable": classification.retryable,
+                "remediation": str(
+                    entry.get("remediation") or classification.remediation
+                ),
+                "remediation_steps": list(
+                    entry.get("remediation_steps") or classification.remediation_steps
+                ),
+                "retry_count": int(entry.get("retry_count") or 0),
+                "dead_lettered_at": entry.get("dead_lettered_at"),
+                "is_dead_letter": True,
+            }
+        )
+
     effective_base = (base_dir or "").strip() or fallback_base
     effective_sid = session_id or (session_ids[0] if len(session_ids) == 1 else None)
     report = generate_audit_report(
@@ -256,6 +359,9 @@ def build_persisted_failed_audit_report(
         session_id=effective_sid,
     )
     report["persisted_ledger"] = True
+    report["dead_letter_count"] = len(dead_letter_items)
+    report["dead_letter_items"] = dead_letter_items
+    report["failure_category_counts"] = failure_category_counts
     return report
 
 

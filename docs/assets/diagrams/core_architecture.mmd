@@ -69,6 +69,7 @@ flowchart TD
         core_accessible_html["app.core.accessible_html"]
         core_mover["app.core.mover"]
         core_move_retry["app.core.move_retry"]
+        core_recovery_errors["app.core.recovery_errors"]
         core_file_renamer["app.core.file_renamer"]
         core_resilient_file_ops["app.core.resilient_file_ops"]
         core_scanner["app.core.scanner"]
@@ -158,6 +159,10 @@ flowchart TD
     core_verifier --> core_mover
     core_mover --> core_move_retry
     core_move_retry --> core_moves
+    core_move_retry --> core_recovery_errors
+    core_moves --> core_recovery_errors
+    core_audit_reporter --> core_recovery_errors
+    core_pipeline --> core_recovery_errors
     core_mover --> core_file_renamer
     core_mover --> core_resilient_file_ops
     core_mover --> core_progress

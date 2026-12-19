@@ -6,11 +6,17 @@ import contextlib
 import logging
 import os
 import threading
+import time
 from typing import Any
 
 from app.core.audit_reporter import generate_audit_report
-from app.core.moves import _build_post_move_db_updates
+from app.core.moves import (
+    DEFAULT_MAX_RETRY_ATTEMPTS,
+    _build_post_move_db_updates,
+    format_move_failure,
+)
 from app.core.path_utils import safe_relpath
+from app.core.recovery_errors import classify_move_error
 
 
 def _flush_partial_commit_failures(
@@ -125,9 +131,18 @@ def _record_partial_commit_failure_impl(
         except OSError:
             size = None
 
+    classification = classify_move_error(err)
+    formatted_err = format_move_failure(classification.code, str(err))
+
     moves = getattr(history_manager, "moves", None) if history_manager else None
     if moves is not None and session_id and source_path:
-        failure_entry = (source_path, planned_dst, pre_hash or None, size, str(err))
+        failure_entry = (
+            source_path,
+            planned_dst,
+            pre_hash or None,
+            size,
+            formatted_err,
+        )
         if pending_failures is not None:
             with db_lock:
                 pending_failures.append(failure_entry)
@@ -144,6 +159,11 @@ def _record_partial_commit_failure_impl(
                     "post_hash": None,
                     "status": MoveVerificationStatus.MOVE_FAIL.value,
                     "error": str(err),
+                    "failure_code": classification.code,
+                    "failure_category": classification.category,
+                    "retryable": classification.retryable,
+                    "remediation": classification.remediation,
+                    "remediation_steps": list(classification.remediation_steps),
                 }
             )
 
@@ -210,6 +230,7 @@ def execute_journaled_retry(
     history_manager: Any = None,
     runtime_settings: Any = None,
     session_id: str | None = None,
+    max_retries: int | None = None,
 ) -> dict[str, Any]:
     """Re-attempt failed file moves with ``MoveLedger`` journaling and collision-safe renames.
 
@@ -233,6 +254,9 @@ def execute_journaled_retry(
         Optional application runtime settings.
     session_id : str | None, optional
         Optional sort session identifier to record retried moves into.
+    max_retries : int | None, optional
+        Maximum retry attempts before a failed move is dead-lettered. Defaults
+        to ``DEFAULT_MAX_RETRY_ATTEMPTS``.
 
     Returns
     -------
@@ -282,7 +306,33 @@ def execute_journaled_retry(
         getattr(runtime_settings, "QUARANTINE_DIR_NAME", "_Compliance_Quarantine")
         or "_Compliance_Quarantine"
     )
+    effective_max_retries = max(
+        1,
+        int(max_retries if max_retries is not None else DEFAULT_MAX_RETRY_ATTEMPTS),
+    )
     verified_count = 0
+
+    prior_failed_by_src: dict[str, tuple[str, int, int]] = {}
+    prior_failed_by_eid: dict[str, tuple[str, int, int]] = {}
+    if moves is not None and eff_session_id and hasattr(moves, "list_moves"):
+        with contextlib.suppress(OSError, ValueError, RuntimeError):
+            for existing_move in moves.list_moves(eff_session_id):
+                if getattr(existing_move, "state", None) == MoveOpState.FAILED.value:
+                    m_seq = int(getattr(existing_move, "seq", 0))
+                    m_retries = int(getattr(existing_move, "retry_count", 0) or 0)
+                    m_src = str(getattr(existing_move, "src", "") or "")
+                    if m_src:
+                        norm_m_src = os.path.normcase(os.path.abspath(m_src))
+                        prior_failed_by_src[norm_m_src] = (
+                            eff_session_id,
+                            m_seq,
+                            m_retries,
+                        )
+                    prior_failed_by_eid[f"{eff_session_id}:{m_seq}"] = (
+                        eff_session_id,
+                        m_seq,
+                        m_retries,
+                    )
 
     prepared_entries: list[dict[str, Any]] = []
     for item in failed_items:
@@ -294,12 +344,31 @@ def execute_journaled_retry(
         if dst and not os.path.isabs(dst) and base_dir:
             dst = os.path.normpath(os.path.join(base_dir, dst))
 
+        entry_id = str(item.get("entry_id") or "").strip() or None
+        orig_sid: str | None = None
+        orig_seq: int | None = None
+        prev_retry_count = int(item.get("retry_count") or 0)
+        if entry_id and entry_id in prior_failed_by_eid:
+            orig_sid, orig_seq, db_retries = prior_failed_by_eid[entry_id]
+            prev_retry_count = max(prev_retry_count, db_retries)
+        elif entry_id and ":" in entry_id:
+            sid_part, seq_part = entry_id.rsplit(":", 1)
+            with contextlib.suppress(ValueError):
+                orig_sid = sid_part
+                orig_seq = int(seq_part)
+        elif src:
+            norm_src = os.path.normcase(os.path.abspath(src))
+            if norm_src in prior_failed_by_src:
+                orig_sid, orig_seq, db_retries = prior_failed_by_src[norm_src]
+                prev_retry_count = max(prev_retry_count, db_retries)
+
         pre_hash = item.get("pre_hash") or ""
         if src and os.path.isfile(src) and not os.path.islink(src):
             with contextlib.suppress(OSError):
                 pre_hash = get_file_hash(src)
 
-        move_error = None
+        move_error: str | None = None
+        move_exc: BaseException | None = None
         target_dst = dst
         ready_to_move = False
         intent_size: int | None = None
@@ -335,8 +404,16 @@ def execute_journaled_retry(
                     intent_size = None
                 ready_to_move = True
             except Exception as err:  # noqa: BLE001 - capture per-item retry error without aborting remaining items
+                move_exc = err
                 move_error = str(err)
                 logging.error(f"Retry move failed for {src} -> {target_dst}: {err}")
+        elif not (src and os.path.lexists(src)):
+            move_exc = FileNotFoundError(
+                f"Source file does not exist: {src}"
+                if src
+                else "Source file does not exist"
+            )
+            move_error = "Source file does not exist or move failed"
 
         prepared_entries.append(
             {
@@ -347,7 +424,12 @@ def execute_journaled_retry(
                 "intent_size": intent_size,
                 "ready_to_move": ready_to_move,
                 "move_error": move_error,
+                "move_exc": move_exc,
                 "move_seq": None,
+                "entry_id": entry_id,
+                "orig_sid": orig_sid,
+                "orig_seq": orig_seq,
+                "prev_retry_count": prev_retry_count,
             }
         )
 
@@ -374,9 +456,12 @@ def execute_journaled_retry(
             for entry in ready_entries:
                 entry["ready_to_move"] = False
                 entry["move_error"] = intent_error
+                entry["move_exc"] = err
                 logging.error(
                     f"Retry move failed for {entry['src']} -> {entry['target_dst']}: {err}"
                 )
+
+    pre_intent_retry_updates: list[tuple[str, int, str, str]] = []
 
     for idx, entry in enumerate(prepared_entries):
         src = entry["src"]
@@ -385,20 +470,36 @@ def execute_journaled_retry(
         pre_hash = entry["pre_hash"]
         post_hash = None
         move_error = entry["move_error"]
+        move_exc = entry["move_exc"]
         move_seq = entry["move_seq"]
+        prev_retry_count = int(entry["prev_retry_count"] or 0)
+        classification = None
+        next_retry_count = prev_retry_count
+        dead_lettered_at: float | None = None
 
         if entry["ready_to_move"]:
             try:
                 dst = resilient_move(src, target_dst)
             except Exception as err:  # noqa: BLE001 - capture per-item retry error without aborting remaining items
+                move_exc = err
                 move_error = str(err)
+                classification = classify_move_error(move_exc)
+                next_retry_count = prev_retry_count + 1
+                if (
+                    not classification.retryable
+                    or next_retry_count >= effective_max_retries
+                ):
+                    dead_lettered_at = time.time()
+                formatted_err = format_move_failure(classification.code, move_error)
                 logging.error(f"Retry move failed for {src} -> {target_dst}: {err}")
                 if move_seq is not None:
                     retry_completions.append(
                         {
                             "seq": move_seq,
                             "state": MoveOpState.FAILED.value,
-                            "error": move_error,
+                            "error": formatted_err,
+                            "retry_count": next_retry_count,
+                            "dead_lettered_at": dead_lettered_at,
                             "required": False,
                         }
                     )
@@ -443,6 +544,15 @@ def execute_journaled_retry(
                         )
                     )
             else:
+                move_error = "Pre-sort and post-sort SHA-256 hash mismatch"
+                classification = classify_move_error(move_error)
+                next_retry_count = prev_retry_count + 1
+                if (
+                    not classification.retryable
+                    or next_retry_count >= effective_max_retries
+                ):
+                    dead_lettered_at = time.time()
+                formatted_err = format_move_failure(classification.code, move_error)
                 if move_seq is not None:
                     retry_completions.append(
                         {
@@ -450,14 +560,37 @@ def execute_journaled_retry(
                             "state": MoveOpState.DONE.value,
                             "dst": dst,
                             "displaced": None,
+                            "error": formatted_err,
+                            "retry_count": next_retry_count,
+                            "dead_lettered_at": dead_lettered_at,
                             "required": True,
                         }
                     )
-                move_error = "Pre-sort and post-sort SHA-256 hash mismatch"
         else:
             status = MoveVerificationStatus.MOVE_FAIL
             if not move_error:
                 move_error = "Source file does not exist or move failed"
+            if classification is None:
+                classification = classify_move_error(move_exc or move_error)
+                next_retry_count = prev_retry_count + 1
+                if (
+                    not classification.retryable
+                    or next_retry_count >= effective_max_retries
+                ):
+                    dead_lettered_at = time.time()
+                if (
+                    move_seq is None
+                    and entry["orig_sid"]
+                    and entry["orig_seq"] is not None
+                ):
+                    pre_intent_retry_updates.append(
+                        (
+                            entry["orig_sid"],
+                            int(entry["orig_seq"]),
+                            move_error,
+                            classification.code,
+                        )
+                    )
 
         rec: dict[str, Any] = {
             "source_path": src,
@@ -469,6 +602,20 @@ def execute_journaled_retry(
                 move_error if status != MoveVerificationStatus.VERIFIED_PASS else None
             ),
         }
+        if (
+            status != MoveVerificationStatus.VERIFIED_PASS
+            and classification is not None
+        ):
+            rec["failure_code"] = classification.code
+            rec["failure_category"] = classification.category
+            rec["retryable"] = classification.retryable
+            rec["remediation"] = classification.remediation
+            rec["remediation_steps"] = list(classification.remediation_steps)
+            rec["retry_count"] = next_retry_count
+            rec["dead_lettered_at"] = dead_lettered_at
+            rec["is_dead_letter"] = dead_lettered_at is not None
+        if entry["entry_id"]:
+            rec["entry_id"] = entry["entry_id"]
         if eff_session_id:
             rec["session_id"] = eff_session_id
         retried_records.append(rec)
@@ -482,6 +629,20 @@ def execute_journaled_retry(
     _flush_chunk_completions_and_db(
         db, moves, eff_session_id, retry_completions, db_updates_batch
     )
+    if (
+        pre_intent_retry_updates
+        and moves is not None
+        and hasattr(moves, "record_retry_failure")
+    ):
+        for orig_sid, orig_seq, err_text, err_code in pre_intent_retry_updates:
+            with contextlib.suppress(OSError, ValueError, RuntimeError):
+                moves.record_retry_failure(
+                    orig_sid,
+                    orig_seq,
+                    error=err_text,
+                    failure_code=err_code,
+                    max_retries=effective_max_retries,
+                )
 
     if history_manager is not None and eff_session_id:
         if verified_count > 0 and hasattr(history_manager, "complete_session"):

@@ -49,6 +49,8 @@ def _filter_unresolved_failed_entries(
     *,
     entry_ids: list[str] | None = None,
     latest: bool = False,
+    include_dead_letter: bool = False,
+    dead_letter_only: bool = False,
 ) -> list[dict[str, Any]]:
     """Filter failed ledger entries to unresolved items that lack a newer verified move."""
     from app.core.moves import filter_unresolved_failed_entries
@@ -58,6 +60,8 @@ def _filter_unresolved_failed_entries(
         pending_failed,
         entry_ids=entry_ids,
         latest=latest,
+        include_dead_letter=include_dead_letter,
+        dead_letter_only=dead_letter_only,
     )
 
 
@@ -102,6 +106,11 @@ def register_subparser(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         help="Filter specifically for aborted transaction records",
     )
+    p_status.add_argument(
+        "--dead-letter",
+        action="store_true",
+        help="Filter specifically for dead-lettered failed transaction records",
+    )
 
     p_reconcile = ledger_subparsers.add_parser(
         "reconcile",
@@ -137,6 +146,16 @@ def register_subparser(subparsers: argparse._SubParsersAction) -> None:
         "--dry-run",
         action="store_true",
         help="Preview eligible failed entries without moving files or writing to the ledger",
+    )
+    p_retry.add_argument(
+        "--dead-letter",
+        action="store_true",
+        help="List dead-lettered failed entries with classified causes and remediation steps without retrying",
+    )
+    p_retry.add_argument(
+        "--reset-dead-letter",
+        action="store_true",
+        help="Reset matching dead-lettered entries (clearing retry count and dead-letter mark) for a fresh retry",
     )
 
     p_purge = ledger_subparsers.add_parser(
@@ -253,14 +272,24 @@ def handle_ledger_command(args: argparse.Namespace, settings: AppSettings) -> bo
             session_id = getattr(args, "session_id", None)
             failed_only = getattr(args, "failed", False)
             aborted_only = getattr(args, "aborted", False)
+            dead_letter_only = bool(getattr(args, "dead_letter", False))
 
-            include_failed = not failed_only and not aborted_only
+            include_failed = (
+                not failed_only and not aborted_only and not dead_letter_only
+            )
             pending = ledger.get_pending_entries(
                 session_id=session_id,
-                failed_only=failed_only,
+                failed_only=failed_only or dead_letter_only,
                 aborted_only=aborted_only,
                 include_failed=include_failed,
             )
+            if dead_letter_only:
+                pending = [
+                    e
+                    for e in pending
+                    if e.get("dead_lettered_at") is not None
+                    or bool(e.get("is_dead_letter"))
+                ]
 
             res = {
                 "status": "success",
@@ -273,7 +302,9 @@ def handle_ledger_command(args: argparse.Namespace, settings: AppSettings) -> bo
                 sys.stdout.flush()
             else:
                 if not quiet:
-                    if aborted_only:
+                    if dead_letter_only:
+                        label = "dead-lettered"
+                    elif aborted_only:
                         label = "aborted"
                     elif failed_only:
                         label = "failed or aborted"
@@ -284,11 +315,19 @@ def handle_ledger_command(args: argparse.Namespace, settings: AppSettings) -> bo
                     )
                 for entry in pending:
                     reason = entry.get("failure_reason")
+                    f_code = entry.get("failure_code")
+                    f_cat = entry.get("failure_category")
+                    remediation = entry.get("remediation")
+                    retry_cnt = int(entry.get("retry_count") or 0)
+                    dl_tag = " [DEAD-LETTER]" if entry.get("is_dead_letter") else ""
+                    cat_str = f" | Cause: {f_cat} ({f_code})" if f_code else ""
+                    retry_str = f" | Retries: {retry_cnt}" if retry_cnt > 0 else ""
                     reason_str = f" | Reason: {reason}" if reason else ""
+                    hint_str = f" | Next: {remediation}" if remediation else ""
                     print(
-                        f"  [{entry.get('status')}] {entry.get('entry_id')} | "
+                        f"  [{entry.get('status')}]{dl_tag} {entry.get('entry_id')} | "
                         f"Source: {entry.get('source_path')} -> Dest: {entry.get('dest_path')}"
-                        f"{reason_str}"
+                        f"{cat_str}{retry_str}{reason_str}{hint_str}"
                     )
 
             sys.exit(0)
@@ -341,6 +380,8 @@ def handle_ledger_command(args: argparse.Namespace, settings: AppSettings) -> bo
             latest = bool(getattr(args, "latest", False))
             entry_ids = getattr(args, "entry_id", None)
             dry_run = bool(getattr(args, "dry_run", False))
+            list_dead_letter = bool(getattr(args, "dead_letter", False))
+            reset_dead_letter = bool(getattr(args, "reset_dead_letter", False))
             ledger_db_path = getattr(args, "ledger_db", None)
 
             if latest and session_id:
@@ -351,6 +392,100 @@ def handle_ledger_command(args: argparse.Namespace, settings: AppSettings) -> bo
                     json_mode=is_json,
                     exit_code=2,
                 )
+
+            if list_dead_letter and reset_dead_letter:
+                emit_cli_error(
+                    "Error: Cannot combine --dead-letter and --reset-dead-letter.",
+                    error_code="INVALID_ARGUMENT",
+                    hint="Use --dead-letter to inspect dead-letter entries or --reset-dead-letter to reset them.",
+                    json_mode=is_json,
+                    exit_code=2,
+                )
+
+            if list_dead_letter:
+                if ledger_db_path is None:
+                    from app.config import get_app_dir
+                    from app.core.store import STORE_FILENAME
+
+                    ro_db_path = str(get_app_dir() / STORE_FILENAME)
+                else:
+                    ro_db_path = ledger_db_path
+
+                if os.path.exists(ro_db_path):
+                    from app.core.moves import MoveLedger
+
+                    ro_ledger = MoveLedger(db_path=ro_db_path, auto_init=False)
+                    raw_failed = ro_ledger.get_pending_entries(
+                        session_id=session_id,
+                        failed_only=True,
+                    )
+                    dead_letters = _filter_unresolved_failed_entries(
+                        ro_ledger,
+                        raw_failed,
+                        entry_ids=entry_ids,
+                        latest=latest,
+                        dead_letter_only=True,
+                    )
+                else:
+                    dead_letters = []
+
+                res = {
+                    "status": "success",
+                    "dead_letter_count": len(dead_letters),
+                    "entries": dead_letters,
+                }
+                if is_json:
+                    sys.stdout.write(json.dumps(res, indent=2) + "\n")
+                    sys.stdout.flush()
+                else:
+                    if not quiet:
+                        print(
+                            f"Dead-lettered ledger entries: {len(dead_letters)} entry(ies).",
+                            file=sys.stderr,
+                        )
+                    for entry in dead_letters:
+                        f_code = entry.get("failure_code") or "UNKNOWN"
+                        f_cat = entry.get("failure_category") or "Unknown Error"
+                        retry_cnt = int(entry.get("retry_count") or 0)
+                        reason = entry.get("failure_reason") or ""
+                        remediation = entry.get("remediation") or ""
+                        print(
+                            f"  [DEAD-LETTER:{f_code}] {entry.get('entry_id')} | "
+                            f"Cause: {f_cat} | Retries: {retry_cnt} | "
+                            f"Source: {entry.get('source_path')} -> Dest: {entry.get('dest_path')}"
+                            + (f" | Reason: {reason}" if reason else "")
+                            + (f" | Next: {remediation}" if remediation else "")
+                        )
+                sys.exit(0)
+
+            if reset_dead_letter:
+                from app.core.services import acquire_services
+
+                lease = (
+                    acquire_services(db_path=ledger_db_path)
+                    if ledger_db_path is not None
+                    else acquire_services()
+                )
+                ledger = lease.history.moves
+                reset_count = ledger.reset_dead_letter_entries(
+                    session_id=session_id,
+                    entry_ids=entry_ids,
+                )
+                res = {
+                    "status": "success",
+                    "reset_count": reset_count,
+                    "session_id": session_id,
+                    "entry_ids": list(entry_ids) if entry_ids else [],
+                }
+                if is_json:
+                    sys.stdout.write(json.dumps(res, indent=2) + "\n")
+                    sys.stdout.flush()
+                elif not quiet:
+                    print(
+                        f"Reset {reset_count} dead-lettered ledger entry(ies) for a fresh retry.",
+                        file=sys.stderr,
+                    )
+                sys.exit(0)
 
             if dry_run:
                 if ledger_db_path is None:
@@ -374,14 +509,24 @@ def handle_ledger_command(args: argparse.Namespace, settings: AppSettings) -> bo
                         raw_failed,
                         entry_ids=entry_ids,
                         latest=latest,
+                        include_dead_letter=False,
+                    )
+                    dead_letters = _filter_unresolved_failed_entries(
+                        ro_ledger,
+                        raw_failed,
+                        entry_ids=entry_ids,
+                        latest=latest,
+                        dead_letter_only=True,
                     )
                 else:
                     eligible = []
+                    dead_letters = []
 
                 res = {
                     "status": "success",
                     "dry_run": True,
                     "eligible_count": len(eligible),
+                    "skipped_dead_letter_count": len(dead_letters),
                     "entries": eligible,
                 }
                 if is_json:
@@ -393,13 +538,26 @@ def handle_ledger_command(args: argparse.Namespace, settings: AppSettings) -> bo
                             f"Dry run: {len(eligible)} failed ledger entry(ies) eligible for retry.",
                             file=sys.stderr,
                         )
+                        if dead_letters:
+                            print(
+                                f"Skipped {len(dead_letters)} dead-lettered entry(ies). "
+                                "Run 'sortify ledger retry --dead-letter' to inspect or '--reset-dead-letter' to reset.",
+                                file=sys.stderr,
+                            )
                     for entry in eligible:
                         reason = entry.get("failure_reason")
+                        f_code = entry.get("failure_code")
+                        f_cat = entry.get("failure_category")
+                        remediation = entry.get("remediation")
+                        retry_cnt = int(entry.get("retry_count") or 0)
+                        cat_str = f" | Cause: {f_cat} ({f_code})" if f_code else ""
+                        retry_str = f" | Retries: {retry_cnt}" if retry_cnt > 0 else ""
                         reason_str = f" | Reason: {reason}" if reason else ""
+                        hint_str = f" | Next: {remediation}" if remediation else ""
                         print(
                             f"  [{entry.get('status')}] {entry.get('entry_id')} | "
                             f"Source: {entry.get('source_path')} -> Dest: {entry.get('dest_path')}"
-                            f"{reason_str}"
+                            f"{cat_str}{retry_str}{reason_str}{hint_str}"
                         )
                 sys.exit(0)
 
@@ -422,7 +580,16 @@ def handle_ledger_command(args: argparse.Namespace, settings: AppSettings) -> bo
                 raw_failed,
                 entry_ids=entry_ids,
                 latest=latest,
+                include_dead_letter=False,
             )
+            dead_letters = _filter_unresolved_failed_entries(
+                ledger,
+                raw_failed,
+                entry_ids=entry_ids,
+                latest=latest,
+                dead_letter_only=True,
+            )
+            skipped_dead_letter_count = len(dead_letters)
 
             if not eligible:
                 res = {
@@ -431,6 +598,7 @@ def handle_ledger_command(args: argparse.Namespace, settings: AppSettings) -> bo
                     "retried_count": 0,
                     "verified_count": 0,
                     "failed_count": 0,
+                    "skipped_dead_letter_count": skipped_dead_letter_count,
                     "failed": [],
                     "sessions": [],
                 }
@@ -442,6 +610,12 @@ def handle_ledger_command(args: argparse.Namespace, settings: AppSettings) -> bo
                         "No pending failed ledger entries to retry.",
                         file=sys.stderr,
                     )
+                    if skipped_dead_letter_count > 0:
+                        print(
+                            f"Skipped {skipped_dead_letter_count} dead-lettered entry(ies). "
+                            "Run 'sortify ledger retry --dead-letter' to inspect or '--reset-dead-letter' to reset.",
+                            file=sys.stderr,
+                        )
                 sys.exit(0)
 
             grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
@@ -463,6 +637,7 @@ def handle_ledger_command(args: argparse.Namespace, settings: AppSettings) -> bo
                         "source_path": entry.get("source_path") or "",
                         "destination_path": entry.get("dest_path") or "",
                         "pre_hash": entry.get("file_hash") or "",
+                        "retry_count": int(entry.get("retry_count") or 0),
                     }
                     for entry in group_entries
                 ]
@@ -504,6 +679,12 @@ def handle_ledger_command(args: argparse.Namespace, settings: AppSettings) -> bo
                                 or item.get("error_description")
                                 or "Retry failed"
                             ),
+                            "failure_code": item.get("failure_code") or "UNKNOWN",
+                            "failure_category": item.get("failure_category")
+                            or "Unknown Error",
+                            "remediation": item.get("remediation") or "",
+                            "retry_count": int(item.get("retry_count") or 0),
+                            "is_dead_letter": bool(item.get("is_dead_letter")),
                         }
                     )
 
@@ -521,6 +702,7 @@ def handle_ledger_command(args: argparse.Namespace, settings: AppSettings) -> bo
                 "retried_count": total_retried,
                 "verified_count": total_verified,
                 "failed_count": failed_count,
+                "skipped_dead_letter_count": skipped_dead_letter_count,
                 "failed": failed_results,
                 "sessions": retried_sessions,
             }
@@ -535,9 +717,19 @@ def handle_ledger_command(args: argparse.Namespace, settings: AppSettings) -> bo
                         f"{total_verified}/{total_retried} verified, {failed_count} failed.",
                         file=sys.stderr,
                     )
+                    if skipped_dead_letter_count > 0:
+                        print(
+                            f"Skipped {skipped_dead_letter_count} dead-lettered entry(ies). "
+                            "Run 'sortify ledger retry --dead-letter' to inspect or '--reset-dead-letter' to reset.",
+                            file=sys.stderr,
+                        )
                 for item in failed_results:
+                    dl_note = " [DEAD-LETTERED]" if item.get("is_dead_letter") else ""
+                    f_code = item.get("failure_code") or "UNKNOWN"
+                    remediation = item.get("remediation") or ""
+                    hint_part = f" | Next: {remediation}" if remediation else ""
                     print(
-                        f"  Failed: {item['source']}: {item['reason']}",
+                        f"  Failed [{f_code}]{dl_note}: {item['source']}: {item['reason']}{hint_part}",
                         file=sys.stderr,
                     )
 

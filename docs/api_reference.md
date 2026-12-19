@@ -268,6 +268,10 @@ This document is automatically generated. Do not edit manually.
 
 ::: app.core.quarantine_interceptor
 
+## `app.core.recovery_errors`
+
+::: app.core.recovery_errors
+
 ## `app.core.resilient_file_ops`
 
 ::: app.core.resilient_file_ops

@@ -4248,17 +4248,7 @@ class AutoSorterTUI(
             logger.error(f"Error rolling back session {session_id}: {err}")
             from app.core.pipeline import RollbackOutcome
 
-            err_outcome = RollbackOutcome(
-                succeeded=False,
-                rollback_completed=False,
-                restored_count=0,
-                failed_count=1,
-                session_status="",
-                disk_mutated=False,
-                missing_count=0,
-                trashed_remaining=0,
-                error_message=str(err),
-            )
+            err_outcome = RollbackOutcome.from_exception(err)
             if hasattr(self, "call_from_thread"):
                 self.call_from_thread(self._on_undo_failure, session_id, err_outcome)
             else:
@@ -4322,14 +4312,71 @@ class AutoSorterTUI(
         if disk_mutated:
             self._rescan_after_undo_mutation()
 
-        from app.ui.modals.session import RollbackErrorModal
+        from app.ui.modals.session import RollbackConfirmModal, RollbackErrorModal
+
+        outcome_obj = err if isinstance(err, RollbackOutcome) else None
+
+        def _handle_undo_error_action(result: dict[str, Any] | None) -> None:
+            if not result:
+                return
+            action = result.get("action")
+            target_sid = str(result.get("session_id") or session_id)
+            if action == "retry_skip_missing":
+                self.announce(
+                    f"Retrying undo skipping missing targets for session {target_sid[:8]}..."
+                )
+                self.run_undo_worker(
+                    target_sid,
+                    ignore_missing=True,
+                    allow_missing=True,
+                )
+            elif action == "review_selective_undo":
+                target_sess: dict[str, Any] = {
+                    "session_id": target_sid,
+                    "base_dir": self.base_dir or "",
+                }
+                with contextlib.suppress(OSError, ValueError, RuntimeError):
+                    from app.core.session_catalog import list_sessions
+
+                    for sess in list_sessions():
+                        if str(sess.get("session_id") or "") == target_sid:
+                            target_sess = dict(sess)
+                            break
+
+                def _handle_selective_confirm(
+                    confirm_res: dict[str, Any] | None,
+                ) -> None:
+                    if not confirm_res or not confirm_res.get("confirmed"):
+                        return
+                    sid = str(confirm_res.get("session_id") or target_sid)
+                    allow_missing = bool(
+                        confirm_res.get("allow_missing")
+                        or confirm_res.get("ignore_missing")
+                    )
+                    selected_step_ids = confirm_res.get("selected_step_ids")
+                    self.run_undo_worker(
+                        sid,
+                        ignore_missing=allow_missing,
+                        allow_missing=allow_missing,
+                        selected_step_ids=selected_step_ids,
+                    )
+
+                self.push_screen(
+                    RollbackConfirmModal(
+                        session_info=target_sess, auto_select_clean_only=True
+                    ),
+                    _handle_selective_confirm,
+                )
 
         self.push_screen(
             RollbackErrorModal(
                 title="Undo Failed",
                 error_message=display_error,
                 settings=self.settings,
-            )
+                session_id=session_id,
+                outcome=outcome_obj,
+            ),
+            _handle_undo_error_action,
         )
 
     @on(Button.Pressed, "#btn-execute")

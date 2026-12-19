@@ -1,0 +1,88 @@
+{
+  "_metadata": {
+    "checksum": "feea66cd402ab5652f3458405b8f57c69e953f0ecf67055ea50f4f2a390a6199"
+  },
+  "classes": [
+    {
+      "class_name": "FailureClassification",
+      "decorators": [
+        "@dataclass(frozen=True, slots=True)"
+      ],
+      "methods": []
+    }
+  ],
+  "functions": [
+    {
+      "async": false,
+      "decorators": [],
+      "name": "classify_move_error",
+      "parameters": [
+        {
+          "annotation": "BaseException | str | None",
+          "default": null,
+          "name": "error"
+        }
+      ],
+      "returns": "FailureClassification"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "classify_recovery_error",
+      "parameters": [
+        {
+          "annotation": "BaseException | str | None",
+          "default": null,
+          "name": "error"
+        },
+        {
+          "annotation": "str",
+          "default": "'move'",
+          "name": "context"
+        },
+        {
+          "annotation": "int",
+          "default": "0",
+          "name": "missing_count"
+        }
+      ],
+      "returns": "FailureClassification"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "classify_rollback_error",
+      "parameters": [
+        {
+          "annotation": "BaseException | str | None",
+          "default": null,
+          "name": "error"
+        },
+        {
+          "annotation": "int",
+          "default": "0",
+          "name": "missing_count"
+        }
+      ],
+      "returns": "FailureClassification"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "get_classification_for_code",
+      "parameters": [
+        {
+          "annotation": "str | None",
+          "default": null,
+          "name": "code"
+        },
+        {
+          "annotation": "str",
+          "default": "'move'",
+          "name": "context"
+        }
+      ],
+      "returns": "FailureClassification"
+    }
+  ]
+}

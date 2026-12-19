@@ -656,6 +656,7 @@ def _create_core_architecture_spec() -> ComponentDiagramSpec:
                     "core_accessible_html",
                     "core_mover",
                     "core_move_retry",
+                    "core_recovery_errors",
                     "core_file_renamer",
                     "core_resilient_file_ops",
                     "core_scanner",
@@ -775,6 +776,7 @@ def _create_core_architecture_spec() -> ComponentDiagramSpec:
             DiagramNode(id="core_accessible_html", label="app.core.accessible_html"),
             DiagramNode(id="core_mover", label="app.core.mover"),
             DiagramNode(id="core_move_retry", label="app.core.move_retry"),
+            DiagramNode(id="core_recovery_errors", label="app.core.recovery_errors"),
             DiagramNode(id="core_file_renamer", label="app.core.file_renamer"),
             DiagramNode(
                 id="core_pattern_formatter", label="app.core.pattern_formatter"
@@ -883,6 +885,10 @@ def _create_core_architecture_spec() -> ComponentDiagramSpec:
             DiagramEdge(source="core_verifier", target="core_mover"),
             DiagramEdge(source="core_mover", target="core_move_retry"),
             DiagramEdge(source="core_move_retry", target="core_moves"),
+            DiagramEdge(source="core_move_retry", target="core_recovery_errors"),
+            DiagramEdge(source="core_moves", target="core_recovery_errors"),
+            DiagramEdge(source="core_audit_reporter", target="core_recovery_errors"),
+            DiagramEdge(source="core_pipeline", target="core_recovery_errors"),
             DiagramEdge(source="core_mover", target="core_file_renamer"),
             DiagramEdge(source="core_mover", target="core_resilient_file_ops"),
             DiagramEdge(source="core_mover", target="core_progress"),
