@@ -338,6 +338,41 @@ def _validate_sorting_plan_nodes(node: dict[str, Any]) -> dict[str, Any]:
     return validated
 
 
+def _is_file_leaf(val: Any) -> bool:
+    """Return True if a sorting-plan node represents a file leaf rather than a folder."""
+    if val is None or isinstance(val, SortingPlanNode):
+        return True
+    if getattr(val, "node_type", None) == "file":
+        return True
+    if isinstance(val, dict):
+        return bool(
+            val.get("__type__") == "file"
+            or val.get("routed_by")
+            or val.get("extraction_status")
+        )
+    return False
+
+
+def _remove_targets_from_plan(node: dict[str, Any], target_norm_keys: set[str]) -> None:
+    """Remove all matching file leaves and ``_original`` wrappers in a single pass."""
+    for k, v in list(node.items()):
+        norm_k = str(k).replace("\\", "/")
+        is_leaf = _is_file_leaf(v)
+        if norm_k in target_norm_keys:
+            if is_leaf:
+                node.pop(k)
+                continue
+            if isinstance(v, dict) and "_original" in v:
+                v.pop("_original")
+                if not v:
+                    node.pop(k)
+                    continue
+        if isinstance(v, dict) and not is_leaf:
+            _remove_targets_from_plan(v, target_norm_keys)
+            if not v:
+                node.pop(k)
+
+
 def pre_fetch_historical_corpus(
     db, base_dir, documents, pre_fetched_vectors=None, max_examples=50
 ):
@@ -3424,41 +3459,6 @@ class IncrementalAnalyzer:
                         "confidence": 0.0,
                     }
 
-            def _is_file_leaf(val: Any) -> bool:
-                if val is None or isinstance(val, SortingPlanNode):
-                    return True
-                if hasattr(val, "node_type") and getattr(val, "node_type") == "file":
-                    return True
-                if isinstance(val, dict):
-                    return bool(
-                        val.get("__type__") == "file"
-                        or val.get("routed_by")
-                        or val.get("extraction_status")
-                    )
-                return False
-
-            def remove_from_plan(node, target_f):
-                removed = None
-                norm_target_f = str(target_f).replace("\\", "/")
-                for k, v in list(node.items()):
-                    norm_k = str(k).replace("\\", "/")
-                    if k == target_f or norm_k == norm_target_f:
-                        if _is_file_leaf(v):
-                            removed = node.pop(k)
-                            continue
-                        if isinstance(v, dict) and "_original" in v:
-                            removed = v.pop("_original")
-                            if not v:
-                                node.pop(k)
-                            continue
-                    if isinstance(v, dict) and not _is_file_leaf(v):
-                        res = remove_from_plan(v, target_f)
-                        if res is not None:
-                            removed = res
-                        if not v:
-                            node.pop(k)
-                return removed
-
             if locked_files is None:
                 locked_files = {}
             norm_locked_files = {
@@ -3558,15 +3558,28 @@ class IncrementalAnalyzer:
                     "extraction_status": status,
                 }
 
-            # Inject Historical Assignments and handle conflicts
-            for f, (target_folder, status) in historical_overrides.items():
+            # Pre-filter active historical overrides and batch-prune prior plan locations in one pass
+            active_historical_overrides: list[tuple[str, str, Any, str]] = []
+            override_norm_keys: set[str] = set()
+            for f, (raw_target_folder, status) in historical_overrides.items():
                 if cancel_check and cancel_check():
                     return SortingPlan()
-                target_folder = _clean_verified_folder(target_folder)
-                if target_folder is None:
+                cleaned_target = _clean_verified_folder(raw_target_folder)
+                if cleaned_target is None:
                     continue
-
                 norm_f = str(f).replace("\\", "/")
+                active_historical_overrides.append((f, cleaned_target, status, norm_f))
+                override_norm_keys.add(norm_f)
+
+            if override_norm_keys:
+                _remove_targets_from_plan(plan, override_norm_keys)
+
+            # Inject Historical Assignments and handle conflicts
+            inserted_overrides: dict[str, tuple[str, str]] = {}
+            for f, target_folder, status, norm_f in active_historical_overrides:
+                if cancel_check and cancel_check():
+                    return SortingPlan()
+
                 has_verified_name = bool(
                     verified_target_names.get(f) or verified_target_names.get(norm_f)
                 )
@@ -3618,8 +3631,15 @@ class IncrementalAnalyzer:
                 ):
                     used_rule_routing = True
 
-                # Remove from all prior locations (including nested folders like Finance/2025)
-                remove_from_plan(plan, f)
+                # Replace any earlier duplicate normalized override in O(1) and prune emptied folders
+                prev_loc = inserted_overrides.get(norm_f)
+                if prev_loc is not None:
+                    prev_folder, prev_raw_key = prev_loc
+                    prev_bucket = plan.get(prev_folder)
+                    if isinstance(prev_bucket, dict):
+                        prev_bucket.pop(prev_raw_key, None)
+                        if not prev_bucket:
+                            plan.pop(prev_folder, None)
 
                 if target_folder not in plan:
                     plan[target_folder] = {}
@@ -3712,6 +3732,7 @@ class IncrementalAnalyzer:
                     info["historical_path"] = original_hist_path
 
                 plan[target_folder][f] = info
+                inserted_overrides[norm_f] = (target_folder, f)
 
             # Phase 3: Route unsupported files safely (skip files already routed into plan)
             if unsupported_files:

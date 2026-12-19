@@ -1126,3 +1126,239 @@ def test_generate_sorting_plan_scoped_snapshot_equivalence(tmp_path: Path):
     db.get_all_documents.return_value = [("plain.zzz", "body", "h_plain", None)]
     none_plan = analyzer.generate_sorting_plan("", runtime_settings=None)
     assert _find_folder(none_plan, "plain.zzz") is not None
+
+
+def test_remove_targets_from_plan_nested_folder_pruning():
+    """Verify _remove_targets_from_plan removes matching leaves across nested folders and prunes emptied ancestors."""
+    from typing import Any
+
+    from app.core.analyzer import _remove_targets_from_plan
+
+    def _make_leaf(routed: str = "keyword") -> dict[str, str]:
+        return {
+            "__type__": "file",
+            "routed_by": routed,
+            "extraction_status": "ok",
+        }
+
+    plan: dict[str, Any] = {
+        "Finance": {
+            "2025": {
+                "Q1": {
+                    "sub\\jan.pdf": _make_leaf(),
+                    "sub/feb.pdf": _make_leaf(),
+                },
+                "Q2": {
+                    "apr.pdf": _make_leaf(),
+                    "keep.pdf": _make_leaf(),
+                },
+            }
+        },
+        "EmptyAfterPrune": {
+            "Deep": {
+                "Nested": {
+                    "gone.txt": _make_leaf(),
+                }
+            }
+        },
+        "Untouched": {
+            "stay.txt": _make_leaf(),
+        },
+    }
+
+    _remove_targets_from_plan(
+        plan, {"sub/jan.pdf", "sub/feb.pdf", "apr.pdf", "gone.txt"}
+    )
+
+    assert "EmptyAfterPrune" not in plan
+    assert "Q1" not in plan["Finance"]["2025"]
+    assert list(plan["Finance"]["2025"]["Q2"].keys()) == ["keep.pdf"]
+    assert list(plan["Untouched"].keys()) == ["stay.txt"]
+
+
+def test_remove_targets_from_plan_original_collision_unwrapping():
+    """Verify _remove_targets_from_plan pops _original from collision wrappers, keeping siblings or pruning when empty."""
+    from app.core.analyzer import _remove_targets_from_plan
+
+    leaf = {"__type__": "file", "routed_by": "keyword", "extraction_status": "ok"}
+    plan: dict[str, object] = {
+        "KeepSibling": {
+            "_original": dict(leaf),
+            "sibling.txt": dict(leaf),
+        },
+        "PruneWhenEmpty": {
+            "_original": dict(leaf),
+        },
+        "PruneWrapperAndSibling": {
+            "_original": dict(leaf),
+            "child_target.txt": dict(leaf),
+        },
+    }
+
+    _remove_targets_from_plan(
+        plan,
+        {"KeepSibling", "PruneWhenEmpty", "PruneWrapperAndSibling", "child_target.txt"},
+    )
+
+    assert "PruneWhenEmpty" not in plan
+    assert "PruneWrapperAndSibling" not in plan
+    assert plan["KeepSibling"] == {"sibling.txt": leaf}
+
+
+def test_generate_sorting_plan_skipped_invalid_override_leaves_plan_untouched(
+    tmp_path: Path,
+):
+    """Verify invalid historical override targets (_clean_verified_folder -> None) are not pruned from plan."""
+    from unittest.mock import MagicMock
+
+    from app.config import AppSettings
+
+    root = tmp_path / "src"
+    root.mkdir()
+    for fname in ("dot_target.txt", "slash_target.txt", "empty_target.txt"):
+        (root / fname).write_text("invoice body", encoding="utf-8")
+
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    settings.POLICIES = []
+    settings.LEARNED_RULES = {}
+    settings.KEYWORD_RULES = {"invoice": "Invoices"}
+    settings.EXTENSION_CATEGORIES = {}
+    settings.FOLDER_RULE_SCOPES = {}
+
+    db = MagicMock()
+    db.get_all_documents.return_value = [
+        ("dot_target.txt", "invoice body", "h1", "."),
+        ("slash_target.txt", "invoice body", "h2", "/"),
+        ("empty_target.txt", "invoice body", "h3", "   "),
+    ]
+    db.get_all_document_ratings.return_value = {}
+    db.get_all_locked_files.return_value = {}
+
+    analyzer = IncrementalAnalyzer(
+        max_folders=3, stop_words=set(), db=db, model_path=None, strategy_name="default"
+    )
+    plan = analyzer.generate_sorting_plan(
+        str(root),
+        runtime_settings=settings,
+        locked_files={
+            "dot_target.txt": ".",
+            "slash_target.txt": "/",
+            "empty_target.txt": "",
+        },
+    )
+
+    assert "Invoices" in plan
+    assert set(plan["Invoices"].keys()) == {
+        "dot_target.txt",
+        "slash_target.txt",
+        "empty_target.txt",
+    }
+
+
+def test_generate_sorting_plan_duplicate_normalized_override_keys_mixed_slashes(
+    tmp_path: Path,
+):
+    """Verify mixed-slash duplicate override keys replace the earlier entry and prune emptied folders."""
+    from unittest.mock import MagicMock
+
+    from app.config import AppSettings
+
+    root = tmp_path / "src"
+    (root / "a").mkdir(parents=True)
+    (root / "a" / "b.txt").write_text("plain text", encoding="utf-8")
+    (root / "a" / "same.txt").write_text("plain text", encoding="utf-8")
+
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    settings.POLICIES = []
+    settings.LEARNED_RULES = {}
+    settings.KEYWORD_RULES = {}
+    settings.EXTENSION_CATEGORIES = {}
+    settings.FOLDER_RULE_SCOPES = {}
+
+    db = MagicMock()
+    db.get_all_documents.return_value = [
+        ("a\\b.txt", "plain text", "h_ab1", "OldFolder"),
+        ("a/b.txt", "plain text", "h_ab2", "NewFolder"),
+        ("a\\same.txt", "plain text", "h_s1", "SameFolder"),
+        ("a/same.txt", "plain text", "h_s2", "SameFolder"),
+    ]
+    db.get_all_document_ratings.return_value = {}
+    db.get_all_locked_files.return_value = {}
+
+    analyzer = IncrementalAnalyzer(
+        max_folders=3, stop_words=set(), db=db, model_path=None, strategy_name="default"
+    )
+    plan = analyzer.generate_sorting_plan(str(root), runtime_settings=settings)
+
+    assert "OldFolder" not in plan
+    assert "NewFolder" in plan
+    assert list(plan["NewFolder"].keys()) == ["a/b.txt"]
+    assert "SameFolder" in plan
+    assert list(plan["SameFolder"].keys()) == ["a/same.txt"]
+
+
+def test_generate_sorting_plan_override_is_file_leaf_calls_stay_linear(
+    tmp_path: Path, monkeypatch
+):
+    """Regression test: _is_file_leaf calls stay linear (not quadratic) as locked override count grows."""
+    from unittest.mock import MagicMock
+
+    import app.core.analyzer as analyzer_mod
+    from app.config import AppSettings
+
+    orig_is_file_leaf = analyzer_mod._is_file_leaf
+
+    def _run_and_count(n_locked: int, n_keyword: int) -> int:
+        calls = 0
+
+        def _counting_is_file_leaf(val):
+            nonlocal calls
+            calls += 1
+            return orig_is_file_leaf(val)
+
+        monkeypatch.setattr(analyzer_mod, "_is_file_leaf", _counting_is_file_leaf)
+
+        docs = []
+        locked: dict[str, str] = {}
+        for i in range(n_locked):
+            fname = f"locked_{i:04d}.txt"
+            docs.append((fname, f"invoice text {i}", f"hl_{i}", None))
+            locked[fname] = f"LockedBucket_{i % 10}"
+        for i in range(n_keyword):
+            fname = f"kw_{i:04d}.txt"
+            docs.append((fname, f"invoice text {i}", f"hk_{i}", None))
+
+        settings = AppSettings(filepath=str(tmp_path / f"settings_{n_locked}.json"))
+        settings.POLICIES = []
+        settings.LEARNED_RULES = {}
+        settings.KEYWORD_RULES = {"invoice": "Invoices"}
+        settings.EXTENSION_CATEGORIES = {}
+        settings.FOLDER_RULE_SCOPES = {}
+
+        db = MagicMock()
+        db.get_all_documents.return_value = docs
+        db.get_all_document_ratings.return_value = {}
+        db.get_all_locked_files.return_value = {}
+
+        analyzer = IncrementalAnalyzer(
+            max_folders=5,
+            stop_words=set(),
+            db=db,
+            model_path=None,
+            strategy_name="default",
+        )
+        plan = analyzer.generate_sorting_plan(
+            str(tmp_path), runtime_settings=settings, locked_files=locked
+        )
+        assert len(plan["Invoices"]) == n_keyword
+        total_locked_in_plan = sum(len(plan[f"LockedBucket_{b}"]) for b in range(10))
+        assert total_locked_in_plan == n_locked
+        return calls
+
+    calls_100 = _run_and_count(n_locked=100, n_keyword=50)
+    calls_400 = _run_and_count(n_locked=400, n_keyword=200)
+
+    # Single-pass batch pruning scales linearly with pre-existing plan nodes, never O(H^2).
+    assert calls_100 <= 500
+    assert calls_400 <= 2000
+    assert calls_400 <= max(calls_100 * 6, 600)
