@@ -7,12 +7,15 @@ import email.errors
 import email.header
 import html
 import html.parser
+import inspect
 import io
 import json
 import logging
 import os
 import re
+import subprocess
 import threading
+import time
 import zipfile
 from collections.abc import Callable
 from datetime import datetime
@@ -225,10 +228,104 @@ def _load_app_settings(
         return None
 
 
+def _inspect_callable_params(fn: Any) -> tuple[dict[str, inspect.Parameter], bool]:
+    """Return (parameters_dict, accepts_var_kw) for a callable or wrapped side_effect."""
+    side_effect = getattr(fn, "side_effect", None)
+    target = side_effect if callable(side_effect) else fn
+    try:
+        params = dict(inspect.signature(target).parameters)
+    except (TypeError, ValueError):
+        return {}, False
+    has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    return params, has_var_kw
+
+
+def _resolve_deadline(
+    deadline: float | None,
+    settings: Any,
+    setting_name: str,
+    default_timeout: float | None = None,
+) -> float | None:
+    """Resolve an effective monotonic deadline from an explicit deadline or settings."""
+    if deadline is not None:
+        return float(deadline)
+    raw_timeout = (
+        getattr(settings, setting_name, None) if settings is not None else None
+    )
+    if (
+        isinstance(raw_timeout, (int, float))
+        and not isinstance(raw_timeout, bool)
+        and raw_timeout > 0
+    ):
+        return time.monotonic() + float(raw_timeout)
+    if default_timeout is not None and default_timeout > 0:
+        return time.monotonic() + float(default_timeout)
+    return None
+
+
+def _is_deadline_expired(deadline: float | None) -> bool:
+    """Return True when a monotonic deadline is set and has elapsed."""
+    return deadline is not None and time.monotonic() >= deadline
+
+
+def _remaining_timeout(deadline: float | None) -> float | None:
+    """Return remaining seconds until deadline, or None if no deadline is set."""
+    if deadline is None:
+        return None
+    return max(0.0, deadline - time.monotonic())
+
+
+def _check_cancel_or_deadline(
+    cancel_check: Callable[[], bool] | None, deadline: float | None
+) -> str | None:
+    """Return a status marker if cancellation or deadline expiration occurred."""
+    if cancel_check and cancel_check():
+        return "[STATUS:CANCELLED]"
+    if _is_deadline_expired(deadline):
+        return "[STATUS:TIMEOUT]"
+    return None
+
+
+def _terminate_process(process: Any, label: str) -> None:
+    """Terminate a child subprocess, escalating to kill if it does not exit promptly."""
+    try:
+        process.terminate()
+    except (OSError, subprocess.SubprocessError) as e:
+        logging.warning(f"Failed to terminate {label} process: {e}", exc_info=True)
+    try:
+        process.wait(timeout=0.1)
+    except subprocess.TimeoutExpired:
+        logging.warning(f"{label} process did not terminate, forcing kill.")
+        try:
+            process.kill()
+        except (OSError, subprocess.SubprocessError) as e:
+            logging.warning(f"Failed to kill {label} process: {e}", exc_info=True)
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            process.wait(timeout=0.1)
+    except (OSError, subprocess.SubprocessError):
+        logging.debug(f"Waiting for {label} process to exit failed", exc_info=True)
+
+    for stream_name in ("stdout", "stderr", "stdin"):
+        stream = getattr(process, stream_name, None)
+        close_fn = getattr(stream, "close", None)
+        if callable(close_fn):
+            with contextlib.suppress(OSError, ValueError):
+                close_fn()
+
+
 def extract_text_from_image(
-    image, settings=None, file_path=None, progress_callback=None
+    image,
+    settings=None,
+    file_path=None,
+    progress_callback=None,
+    cancel_check=None,
+    deadline: float | None = None,
 ) -> str:
     """Extract character-level text from an image using configured vision engine with dynamic OCR fallback."""
+    status_marker = _check_cancel_or_deadline(cancel_check, deadline)
+    if status_marker:
+        return status_marker
+
     settings = _load_app_settings(settings)
     if not is_ai_consent_granted(settings):
         logging.info(
@@ -283,6 +380,10 @@ def extract_text_from_image(
     except Exception as e:
         logging.error(f"Failed preprocessing image: {e}", exc_info=True)
 
+    status_marker = _check_cancel_or_deadline(cancel_check, deadline)
+    if status_marker:
+        return status_marker
+
     vision_engine = (
         getattr(settings, "VISION_ENGINE", "easyocr") if settings else "easyocr"
     )
@@ -294,6 +395,9 @@ def extract_text_from_image(
                 progress_callback, 0.2, "Initializing Florence-2 VLM model..."
             )
             proc = SharedModelRegistry.get_instance().get_florence_processor()
+            status_marker = _check_cancel_or_deadline(cancel_check, deadline)
+            if status_marker:
+                return status_marker
             if proc is not None:
                 _emit_progress(progress_callback, 0.5, "Extracting visual text...")
                 res = proc.process_image(image, task_prompt="<OCR>")
@@ -306,16 +410,27 @@ def extract_text_from_image(
                 exc_info=True,
             )
 
+    status_marker = _check_cancel_or_deadline(cancel_check, deadline)
+    if status_marker:
+        return status_marker
+
     # Fallback to standard OCR (EasyOCR)
     _emit_progress(progress_callback, 0.3, "Initializing EasyOCR model...")
     reader = get_ocr_reader(settings=settings)
     if reader is None:
         return ""
 
+    status_marker = _check_cancel_or_deadline(cancel_check, deadline)
+    if status_marker:
+        return status_marker
+
     try:
         import numpy as np
 
         img_np = np.array(image)
+        status_marker = _check_cancel_or_deadline(cancel_check, deadline)
+        if status_marker:
+            return status_marker
         _emit_progress(progress_callback, 0.6, "Extracting visual text...")
         results = reader.readtext(img_np)
         extracted_text = " ".join([res[1] for res in results])
@@ -1028,19 +1143,29 @@ class PdfExtractor:
         embedded_text: str,
         settings: Any,
         progress_callback: Any,
+        cancel_check: Callable[[], bool] | None = None,
+        deadline: float | None = None,
     ) -> tuple[str, str]:
         """Rasterize a PDF page and run OCR fallback, returning ``(page_text, status_flag)``."""
+        status_marker = _check_cancel_or_deadline(cancel_check, deadline)
+        if status_marker:
+            return status_marker, status_marker[8:-1]
         if not is_ai_consent_granted(settings):
             return embedded_text.strip(), "STANDARD"
         rendered_pil = self._rasterize_page_to_pil(file_path, page_idx)
         if not rendered_pil:
             return embedded_text.strip(), "STANDARD"
+        status_marker = _check_cancel_or_deadline(cancel_check, deadline)
+        if status_marker:
+            return status_marker, status_marker[8:-1]
         try:
             ocr_text = extract_text_from_image(
                 rendered_pil,
                 settings=settings,
                 file_path=file_path,
                 progress_callback=progress_callback,
+                cancel_check=cancel_check,
+                deadline=deadline,
             )
         except (
             OSError,
@@ -1053,6 +1178,8 @@ class PdfExtractor:
                 f"OCR fallback failed on PDF page {page_num} of {file_path}: {ocr_e}"
             )
             ocr_text = ""
+        if ocr_text in ("[STATUS:CANCELLED]", "[STATUS:TIMEOUT]"):
+            return ocr_text, ocr_text[8:-1]
         if ocr_text and not ocr_text.startswith("[STATUS:"):
             page_text = (embedded_text + " " + ocr_text).strip()
         else:
@@ -1105,9 +1232,21 @@ class PdfExtractor:
         settings=None,
         progress_callback=None,
         cancel_check=None,
+        deadline: float | None = None,
     ) -> str:
         """Extract text from a .pdf file using per-page hybrid rasterization."""
         settings = _load_app_settings(settings)
+        effective_deadline = _resolve_deadline(
+            deadline, settings, "VISUAL_TIMEOUT", default_timeout=None
+        )
+        status_marker = _check_cancel_or_deadline(cancel_check, effective_deadline)
+        if status_marker:
+            if status_marker == "[STATUS:CANCELLED]":
+                logging.info(f"PDF extraction cancelled for {file_path}")
+            else:
+                logging.warning(f"PDF extraction timed out for {file_path}")
+            return status_marker
+
         density_threshold = (
             getattr(settings, "PDF_TEXT_DENSITY_THRESHOLD", 50) if settings else 50
         )
@@ -1121,9 +1260,17 @@ class PdfExtractor:
                 total_pages = len(reader.pages)
 
                 for idx, page in enumerate(reader.pages):
-                    if cancel_check and cancel_check():
-                        logging.info(f"PDF extraction cancelled for {file_path}")
-                        return "[STATUS:CANCELLED]"
+                    status_marker = _check_cancel_or_deadline(
+                        cancel_check, effective_deadline
+                    )
+                    if status_marker:
+                        if status_marker == "[STATUS:CANCELLED]":
+                            logging.info(f"PDF extraction cancelled for {file_path}")
+                        else:
+                            logging.warning(
+                                f"PDF extraction timed out before page {idx + 1} of {file_path}"
+                            )
+                        return status_marker
 
                     page_num = idx + 1
                     if progress_callback and total_pages > 0:
@@ -1165,7 +1312,11 @@ class PdfExtractor:
                                 embedded_text,
                                 settings,
                                 progress_callback,
+                                cancel_check=cancel_check,
+                                deadline=effective_deadline,
                             )
+                            if page_text in ("[STATUS:CANCELLED]", "[STATUS:TIMEOUT]"):
+                                return page_text
                         else:
                             embedded_ocr_text = ""
                             decoding_error = False
@@ -1174,6 +1325,11 @@ class PdfExtractor:
                                 from PIL import Image
 
                                 for img in page.images:
+                                    status_marker = _check_cancel_or_deadline(
+                                        cancel_check, effective_deadline
+                                    )
+                                    if status_marker:
+                                        return status_marker
                                     try:
                                         pil_image = Image.open(io.BytesIO(img.data))
                                         extracted = extract_text_from_image(
@@ -1181,7 +1337,14 @@ class PdfExtractor:
                                             settings=settings,
                                             file_path=file_path,
                                             progress_callback=progress_callback,
+                                            cancel_check=cancel_check,
+                                            deadline=effective_deadline,
                                         )
+                                        if extracted in (
+                                            "[STATUS:CANCELLED]",
+                                            "[STATUS:TIMEOUT]",
+                                        ):
+                                            return extracted
                                         if extracted and not extracted.startswith(
                                             "[STATUS:"
                                         ):
@@ -1212,7 +1375,14 @@ class PdfExtractor:
                                     embedded_text,
                                     settings,
                                     progress_callback,
+                                    cancel_check=cancel_check,
+                                    deadline=effective_deadline,
                                 )
+                                if page_text in (
+                                    "[STATUS:CANCELLED]",
+                                    "[STATUS:TIMEOUT]",
+                                ):
+                                    return page_text
 
                     logging.info(
                         f"PDF {file_path} Page {page_num}/{total_pages}: status={status_flag}, text_length={len(page_text)}"
@@ -1242,9 +1412,23 @@ class PdfExtractor:
 class ImageExtractor:
     """Extractor for image files."""
 
-    def extract(self, file_path: str, settings=None, progress_callback=None) -> str:
+    def extract(
+        self,
+        file_path: str,
+        settings=None,
+        progress_callback=None,
+        cancel_check=None,
+        deadline: float | None = None,
+    ) -> str:
         """Extract literal text from an image using local character recognition."""
         settings = _load_app_settings(settings)
+        effective_deadline = _resolve_deadline(
+            deadline, settings, "VISUAL_TIMEOUT", default_timeout=None
+        )
+        status_marker = _check_cancel_or_deadline(cancel_check, effective_deadline)
+        if status_marker:
+            return status_marker
+
         if not is_ai_consent_granted(settings):
             logging.info(
                 "Skipping image extraction for %s because AI consent is not granted.",
@@ -1263,13 +1447,21 @@ class ImageExtractor:
             logging.error(f"Corrupt image file {file_path}: {e}", exc_info=True)
             return "[STATUS:ERROR: Corrupt Image File]"
 
+        status_marker = _check_cancel_or_deadline(cancel_check, effective_deadline)
+        if status_marker:
+            return status_marker
+
         try:
             extracted_text = extract_text_from_image(
                 image,
                 settings=settings,
                 file_path=file_path,
                 progress_callback=progress_callback,
+                cancel_check=cancel_check,
+                deadline=effective_deadline,
             )
+            if extracted_text in ("[STATUS:CANCELLED]", "[STATUS:TIMEOUT]"):
+                return extracted_text
             if not extracted_text:
                 return "[STATUS:ERROR: Vision Model Offline]"
             return extracted_text
@@ -1389,17 +1581,28 @@ class AudioExtractor:
     """Extractor for transcribing audio files using a local Whisper subprocess."""
 
     def extract(
-        self, file_path: str, settings=None, progress_callback=None, cancel_check=None
+        self,
+        file_path: str,
+        settings=None,
+        progress_callback=None,
+        cancel_check=None,
+        deadline: float | None = None,
     ) -> str:
         """Transcribe an audio file using local Whisper.
 
         Reads the output stream in real time, parses timestamps/percentages for
-        intra-file progress, and allows immediate thread-safe cancellation.
+        intra-file progress, and enforces cooperative cancellation and wall-clock deadlines.
         """
         if cancel_check and cancel_check():
             return "[STATUS:CANCELLED]"
 
         settings = _load_app_settings(settings)
+        effective_deadline = _resolve_deadline(
+            deadline, settings, "AUDIO_TIMEOUT", default_timeout=120
+        )
+        if _is_deadline_expired(effective_deadline):
+            return "[STATUS:TIMEOUT]"
+
         if not is_ai_consent_granted(settings):
             logging.info(
                 "Skipping audio transcription for %s because AI consent is not granted.",
@@ -1419,21 +1622,39 @@ class AudioExtractor:
 
         from app.core.shared_registry import AudioConcurrencyGuard
 
-        guard_obj = AudioConcurrencyGuard.get_instance(limit=limit)
-        with guard_obj.guard(cancel_check=cancel_check) as acquired:
-            if not acquired:
-                return "[STATUS:CANCELLED]"
-            if cancel_check and cancel_check():
-                return "[STATUS:CANCELLED]"
-            return self._do_extract(
-                file_path=file_path,
-                settings=settings,
-                progress_callback=progress_callback,
-                cancel_check=cancel_check,
+        def _guard_abort_check() -> bool:
+            return bool(
+                (cancel_check and cancel_check())
+                or _is_deadline_expired(effective_deadline)
             )
 
+        guard_obj = AudioConcurrencyGuard.get_instance(limit=limit)
+        with guard_obj.guard(cancel_check=_guard_abort_check) as acquired:
+            if not acquired:
+                if cancel_check and cancel_check():
+                    return "[STATUS:CANCELLED]"
+                return "[STATUS:TIMEOUT]"
+            status_marker = _check_cancel_or_deadline(cancel_check, effective_deadline)
+            if status_marker:
+                return status_marker
+            do_extract_kwargs: dict[str, Any] = {
+                "file_path": file_path,
+                "settings": settings,
+                "progress_callback": progress_callback,
+                "cancel_check": cancel_check,
+            }
+            do_params, do_has_var_kw = _inspect_callable_params(self._do_extract)
+            if do_has_var_kw or "deadline" in do_params:
+                do_extract_kwargs["deadline"] = effective_deadline
+            return self._do_extract(**do_extract_kwargs)
+
     def _do_extract(
-        self, file_path: str, settings=None, progress_callback=None, cancel_check=None
+        self,
+        file_path: str,
+        settings=None,
+        progress_callback=None,
+        cancel_check=None,
+        deadline: float | None = None,
     ) -> str:
         import logging
         import os
@@ -1445,6 +1666,13 @@ class AudioExtractor:
         import wave
 
         settings = _load_app_settings(settings)
+        effective_deadline = _resolve_deadline(
+            deadline, settings, "AUDIO_TIMEOUT", default_timeout=120
+        )
+        status_marker = _check_cancel_or_deadline(cancel_check, effective_deadline)
+        if status_marker:
+            return status_marker
+
         if not is_ai_consent_granted(settings):
             logging.info(
                 "Skipping audio transcription for %s because AI consent is not granted.",
@@ -1454,7 +1682,6 @@ class AudioExtractor:
 
         from app.core.env_helper import (
             SANDBOX_SUPPORTED,
-            run_background_process,
             spawn_background_process,
         )
 
@@ -1520,18 +1747,52 @@ class AudioExtractor:
                     f"Invoking background FFmpeg command to transcode audio: {' '.join(ffmpeg_cmd)}"
                 )
                 try:
-                    res = run_background_process(
+                    ffmpeg_proc = spawn_background_process(
                         ffmpeg_cmd,
                         sandbox=SANDBOX_SUPPORTED,
                         stdout=subprocess.PIPE,
                         stderr=subprocess.PIPE,
                         text=True,
                     )
-                    if res.returncode != 0:
-                        logging.error(
-                            f"FFmpeg transcoding failed (code {res.returncode}): {res.stderr}"
+                    stderr_data = ""
+                    while True:
+                        if cancel_check and cancel_check():
+                            logging.info(
+                                "Cancellation requested, terminating FFmpeg process."
+                            )
+                            _terminate_process(ffmpeg_proc, "FFmpeg")
+                            return "[STATUS:CANCELLED]"
+                        if _is_deadline_expired(effective_deadline):
+                            logging.warning(
+                                "FFmpeg transcoding timed out for %s; terminating process.",
+                                file_path,
+                            )
+                            _terminate_process(ffmpeg_proc, "FFmpeg")
+                            return "[STATUS:TIMEOUT]"
+                        remaining = _remaining_timeout(effective_deadline)
+                        step = (
+                            0.05
+                            if remaining is None
+                            else max(0.001, min(0.05, remaining))
                         )
-                        return f"[STATUS:ERROR: FFmpeg transcoding failed: {res.stderr.strip()}]"
+                        try:
+                            comm_res = ffmpeg_proc.communicate(timeout=step)
+                            if isinstance(comm_res, tuple) and len(comm_res) >= 2:
+                                stderr_data = str(comm_res[1] or "")
+                            else:
+                                raw_err = getattr(ffmpeg_proc, "stderr", "")
+                                stderr_data = (
+                                    raw_err if isinstance(raw_err, str) else ""
+                                )
+                            break
+                        except subprocess.TimeoutExpired:
+                            continue
+
+                    if ffmpeg_proc.returncode != 0:
+                        logging.error(
+                            f"FFmpeg transcoding failed (code {ffmpeg_proc.returncode}): {stderr_data}"
+                        )
+                        return f"[STATUS:ERROR: FFmpeg transcoding failed: {stderr_data.strip()}]"
                 except Exception as e:
                     logging.error(
                         f"FFmpeg process execution failed: {e}", exc_info=True
@@ -1597,7 +1858,16 @@ class AudioExtractor:
 
             process = None
 
+            status_marker = _check_cancel_or_deadline(cancel_check, effective_deadline)
+            if status_marker:
+                return status_marker
+
             for dev in devices_to_try:
+                status_marker = _check_cancel_or_deadline(
+                    cancel_check, effective_deadline
+                )
+                if status_marker:
+                    return status_marker
                 if isinstance(whisper_cmd, list):
                     cmd = list(whisper_cmd) + [
                         target_file_path,
@@ -1703,45 +1973,29 @@ class AudioExtractor:
                         logging.info(
                             "Cancellation requested, terminating Whisper process."
                         )
-                        try:
-                            process.terminate()
-                        except Exception as e:
-                            logging.warning(
-                                f"Failed to terminate process: {e}", exc_info=True
-                            )
-                        try:
-                            process.wait(timeout=0.1)
-                        except subprocess.TimeoutExpired:
-                            logging.warning(
-                                "Whisper process did not terminate, forcing kill."
-                            )
-                            try:
-                                process.kill()
-                            except Exception as e:
-                                logging.warning(
-                                    f"Failed to kill process: {e}", exc_info=True
-                                )
-                            try:
-                                process.wait(timeout=0.1)
-                            except Exception:
-                                logging.debug(
-                                    "Whisper process did not exit after kill",
-                                    exc_info=True,
-                                )
-                        except Exception:
-                            logging.debug(
-                                "Waiting for Whisper process to exit failed",
-                                exc_info=True,
-                            )
+                        _terminate_process(process, "Whisper")
                         return "[STATUS:CANCELLED]"
 
-                    # 2. Check if reader thread has finished and queue is empty
+                    # 2. Wall-clock deadline check inside read loop
+                    if _is_deadline_expired(effective_deadline):
+                        logging.warning(
+                            "Whisper transcription timed out for %s; terminating process.",
+                            file_path,
+                        )
+                        _terminate_process(process, "Whisper")
+                        return "[STATUS:TIMEOUT]"
+
+                    # 3. Check if reader thread has finished and queue is empty
                     if not t.is_alive() and q.empty():
                         break
 
-                    # 3. Non-blocking queue read with short timeout
+                    # 4. Non-blocking queue read with bounded timeout
+                    remaining = _remaining_timeout(effective_deadline)
+                    q_timeout = (
+                        0.05 if remaining is None else max(0.001, min(0.05, remaining))
+                    )
                     try:
-                        line = q.get(timeout=0.05)
+                        line = q.get(timeout=q_timeout)
                     except queue.Empty:
                         continue
 
@@ -1812,7 +2066,29 @@ class AudioExtractor:
                     if clean_line:
                         transcription_lines.append(clean_line)
 
-                process.wait()
+                while True:
+                    if cancel_check and cancel_check():
+                        logging.info(
+                            "Cancellation requested while waiting for Whisper exit."
+                        )
+                        _terminate_process(process, "Whisper")
+                        return "[STATUS:CANCELLED]"
+                    if _is_deadline_expired(effective_deadline):
+                        logging.warning(
+                            "Whisper process exit timed out for %s; terminating process.",
+                            file_path,
+                        )
+                        _terminate_process(process, "Whisper")
+                        return "[STATUS:TIMEOUT]"
+                    remaining = _remaining_timeout(effective_deadline)
+                    wait_step = (
+                        0.05 if remaining is None else max(0.001, min(0.05, remaining))
+                    )
+                    try:
+                        process.wait(timeout=wait_step)
+                        break
+                    except subprocess.TimeoutExpired:
+                        continue
                 if process.returncode == 127:
                     logging.error(
                         f"Whisper CLI '{whisper_cmd}' not found inside sandbox (exit code 127)."

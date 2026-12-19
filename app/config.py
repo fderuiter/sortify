@@ -742,6 +742,14 @@ class Settings(BaseSettings):
             "before aborting visual analysis on a document."
         ),
     )
+    AUDIO_TIMEOUT: int = Field(
+        default=120,
+        gt=0,
+        description=(
+            "Per-file timeout in seconds (> 0) for audio transcoding (FFmpeg) and "
+            "Whisper transcription before terminating child subprocesses."
+        ),
+    )
     IMAGE_MAX_DIMENSION: int = Field(
         default=1000,
         gt=0,

@@ -5,19 +5,23 @@ This module provides utilities to read text from various file formats.
 
 import concurrent.futures
 import hashlib
-import inspect
 import json
 import logging
 import os
 import sys
 import threading
+import time
 from collections.abc import Callable
 from enum import StrEnum
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
-from app.core.extractor_strategies import _load_app_settings, registry
+from app.core.extractor_strategies import (
+    _inspect_callable_params,
+    _load_app_settings,
+    registry,
+)
 from app.core.path_utils import safe_relpath
 from app.core.progress import emit_progress
 from app.core.text_utils import sanitize_text
@@ -302,8 +306,14 @@ def extract_file_text(
     fast_triage: bool = False,
     db=None,
     base_dir: str | None = None,
+    deadline: float | None = None,
 ) -> ExtractionResult:
     """Extract text content from a given file."""
+    if cancel_check and cancel_check():
+        return ExtractionResult(text="", status=ExtractionStatus.CANCELLED)
+    if deadline is not None and time.monotonic() >= deadline:
+        return ExtractionResult(text="", status=ExtractionStatus.TIMEOUT)
+
     ext = os.path.splitext(file_path)[1].lower()
 
     if fast_triage and ext in (".png", ".jpg", ".jpeg", ".bmp", ".tiff", ".webp"):
@@ -319,14 +329,16 @@ def extract_file_text(
         extractor = registry.get_extractor(ext)
         if extractor:
             # Check the signature of extractor.extract to safely pass new args
-            sig = inspect.signature(extractor.extract)
-            kwargs = {}
-            if "settings" in sig.parameters:
+            extract_params, has_var_kw = _inspect_callable_params(extractor.extract)
+            kwargs: dict[str, Any] = {}
+            if has_var_kw or "settings" in extract_params:
                 kwargs["settings"] = settings
-            if "progress_callback" in sig.parameters:
+            if has_var_kw or "progress_callback" in extract_params:
                 kwargs["progress_callback"] = progress_callback
-            if "cancel_check" in sig.parameters:
+            if has_var_kw or "cancel_check" in extract_params:
                 kwargs["cancel_check"] = cancel_check
+            if has_var_kw or "deadline" in extract_params:
+                kwargs["deadline"] = deadline
 
             raw_text = extractor.extract(file_path, **kwargs)
             text = sanitize_text(raw_text)
@@ -603,6 +615,70 @@ def _read_preview_text_offline(
         return str(res or ""), "local"
 
 
+_AUDIO_EXTENSIONS = frozenset({".mp3", ".wav", ".m4a"})
+
+
+def _coerce_positive_timeout(value: Any) -> int | float | None:
+    """Return a positive numeric timeout value, or None if unset/invalid."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+        return value
+    return None
+
+
+def _resolve_item_timeout(item: Any, settings: Any) -> int | float | None:
+    """Resolve the configured per-item extraction timeout (AUDIO_TIMEOUT or VISUAL_TIMEOUT)."""
+    if settings is None:
+        return None
+    ext = os.path.splitext(str(item))[1].lower()
+    if ext in _AUDIO_EXTENSIONS:
+        audio_timeout = _coerce_positive_timeout(
+            getattr(settings, "AUDIO_TIMEOUT", None)
+        )
+        if audio_timeout is not None:
+            return audio_timeout
+    return _coerce_positive_timeout(getattr(settings, "VISUAL_TIMEOUT", None))
+
+
+def _wait_for_future_with_cancel(
+    future: concurrent.futures.Future,
+    timeout: int | float | None,
+    item_cancel_event: threading.Event,
+    global_cancel_check: Callable[[], bool] | None,
+) -> tuple[bool, Any]:
+    """Wait for a worker future with optional timeout and cooperative cancellation.
+
+    Returns ``(cancelled_globally, result)`` and raises
+    ``concurrent.futures.TimeoutError`` when the timeout expires.
+    """
+    if global_cancel_check is None:
+        try:
+            return False, future.result(timeout=timeout)
+        except concurrent.futures.TimeoutError:
+            item_cancel_event.set()
+            future.cancel()
+            raise
+
+    wait_deadline = (time.monotonic() + float(timeout)) if timeout is not None else None
+    while True:
+        if global_cancel_check():
+            item_cancel_event.set()
+            future.cancel()
+            return True, None
+        if wait_deadline is not None:
+            remaining = wait_deadline - time.monotonic()
+            if remaining <= 0:
+                item_cancel_event.set()
+                future.cancel()
+                raise concurrent.futures.TimeoutError()
+            step = min(0.05, remaining)
+        else:
+            step = 0.05
+        try:
+            return False, future.result(timeout=step)
+        except concurrent.futures.TimeoutError:
+            continue
+
+
 def process_item_worker(
     base_dir: str,
     item: str,
@@ -611,9 +687,16 @@ def process_item_worker(
     settings=None,
     precomputed_hash: str | None = None,
     ocr_ready: bool | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+    deadline: float | None = None,
 ) -> tuple[str, str, str]:
     """Process a single item, checking hash first, and extract its text content."""
     try:
+        if cancel_check and cancel_check():
+            return item, "[STATUS:CANCELLED]", ""
+        if deadline is not None and time.monotonic() >= deadline:
+            return item, "[STATUS:TIMEOUT]", ""
+
         from app.core.scanner import parse_item_identifier
 
         src_root, rel_p = parse_item_identifier(item, default_base_dir=base_dir)
@@ -637,9 +720,19 @@ def process_item_worker(
                         # Skip extraction if unchanged and cache row is not a legacy bypass sentinel
                         return item, cached_str, cache_key
 
-            res = extract_file_text(
-                item_path, settings=settings, progress_callback=progress_callback
+            extract_kwargs: dict[str, Any] = {
+                "settings": settings,
+                "progress_callback": progress_callback,
+            }
+            extract_params, extract_has_var_kw = _inspect_callable_params(
+                extract_file_text
             )
+            if extract_has_var_kw or "cancel_check" in extract_params:
+                extract_kwargs["cancel_check"] = cancel_check
+            if extract_has_var_kw or "deadline" in extract_params:
+                extract_kwargs["deadline"] = deadline
+
+            res = extract_file_text(item_path, **extract_kwargs)
             text = str(res)
             if db:
                 db.upsert_document(src_root, rel_p, cache_key, text)
@@ -828,16 +921,30 @@ def build_corpus_generator(
         item_path = os.path.join(src_root, rel_p) if src_root else str(item_id)
         return os.path.normpath(os.path.abspath(item_path))
 
-    worker_params = inspect.signature(process_item_worker).parameters
-    worker_has_var_kw = any(
-        p.kind == inspect.Parameter.VAR_KEYWORD for p in worker_params.values()
-    )
+    worker_params, worker_has_var_kw = _inspect_callable_params(process_item_worker)
     worker_accepts_precomputed_hash = (
         worker_has_var_kw or "precomputed_hash" in worker_params
     )
     worker_accepts_ocr_ready = worker_has_var_kw or "ocr_ready" in worker_params
+    worker_accepts_cancel_check = worker_has_var_kw or "cancel_check" in worker_params
+    worker_accepts_deadline = worker_has_var_kw or "deadline" in worker_params
 
-    def _worker_extra_kwargs(item_abs: str | None) -> dict[str, Any]:
+    def _make_item_cancel_check(evt: threading.Event) -> Callable[[], bool]:
+        def _item_cancel_check() -> bool:
+            if evt.is_set():
+                return True
+            if cancel_check and cancel_check():
+                evt.set()
+                return True
+            return False
+
+        return _item_cancel_check
+
+    def _worker_extra_kwargs(
+        item_abs: str | None,
+        item_cancel_check: Callable[[], bool] | None = None,
+        item_deadline: float | None = None,
+    ) -> dict[str, Any]:
         extra: dict[str, Any] = {}
         if (
             worker_accepts_precomputed_hash
@@ -849,6 +956,10 @@ def build_corpus_generator(
                 extra["precomputed_hash"] = pre_hash
         if worker_accepts_ocr_ready and ocr_ready is not None:
             extra["ocr_ready"] = ocr_ready
+        if worker_accepts_cancel_check and item_cancel_check is not None:
+            extra["cancel_check"] = item_cancel_check
+        if worker_accepts_deadline and item_deadline is not None:
+            extra["deadline"] = item_deadline
         return extra
 
     def _record_raw_hash(item_abs: str | None, returned_hash: str) -> None:
@@ -871,6 +982,7 @@ def build_corpus_generator(
 
             try:
                 if sequential:
+                    pool = None
                     for item in batch:
                         if cancel_check and cancel_check():
                             break
@@ -879,15 +991,64 @@ def build_corpus_generator(
                             if precomputed_hashes is not None
                             else None
                         )
-                        extra_kwargs = _worker_extra_kwargs(item_abs)
-                        item_name, item_text, file_hash = process_item_worker(
-                            base_dir,
-                            item,
-                            progress_callback,
-                            effective_db,
-                            settings=settings,
-                            **extra_kwargs,
+                        item_cancel_event = threading.Event()
+                        item_cancel_check = _make_item_cancel_check(item_cancel_event)
+                        item_timeout = _resolve_item_timeout(item, settings)
+                        item_deadline = (
+                            time.monotonic() + float(item_timeout)
+                            if item_timeout is not None
+                            else None
                         )
+                        extra_kwargs = _worker_extra_kwargs(
+                            item_abs,
+                            item_cancel_check=item_cancel_check,
+                            item_deadline=item_deadline,
+                        )
+                        if item_timeout is not None:
+                            if pool is None:
+                                from app.core.shared_registry import SharedWorkerPool
+
+                                pool = SharedWorkerPool.get_instance(
+                                    max_workers=max(1, max_workers)
+                                )
+                            future = pool.submit(
+                                process_item_worker,
+                                base_dir,
+                                item,
+                                progress_callback,
+                                effective_db,
+                                settings,
+                                **extra_kwargs,
+                            )
+                            try:
+                                cancelled_globally, result = (
+                                    _wait_for_future_with_cancel(
+                                        future,
+                                        item_timeout,
+                                        item_cancel_event,
+                                        cancel_check,
+                                    )
+                                )
+                            except concurrent.futures.TimeoutError:
+                                logging.warning(
+                                    f"Extraction of '{item}' timed out after {item_timeout} seconds."
+                                )
+                                item_name = item
+                                item_text = "[STATUS:TIMEOUT]"
+                                file_hash = ""
+                            else:
+                                if cancelled_globally:
+                                    break
+                                item_name, item_text, file_hash = result
+                        else:
+                            item_name, item_text, file_hash = process_item_worker(
+                                base_dir,
+                                item,
+                                progress_callback,
+                                effective_db,
+                                settings=settings,
+                                **extra_kwargs,
+                            )
                         _record_raw_hash(item_abs, file_hash)
                         _add_chunk_item(chunk, item_name, item_text, file_hash)
                 else:
@@ -899,46 +1060,72 @@ def build_corpus_generator(
                         if precomputed_hashes is not None
                         else {}
                     )
-                    item_to_future = {
-                        item: pool.submit(
+                    item_entries: dict[
+                        Any,
+                        tuple[
+                            concurrent.futures.Future,
+                            threading.Event,
+                            int | float | None,
+                        ],
+                    ] = {}
+                    for item in batch:
+                        item_cancel_event = threading.Event()
+                        item_cancel_check = _make_item_cancel_check(item_cancel_event)
+                        item_timeout = _resolve_item_timeout(item, settings)
+                        item_deadline = (
+                            time.monotonic() + float(item_timeout)
+                            if item_timeout is not None
+                            else None
+                        )
+                        fut = pool.submit(
                             process_item_worker,
                             base_dir,
                             item,
                             progress_callback,
                             effective_db,
                             settings,
-                            **_worker_extra_kwargs(item_abs_map.get(item)),
+                            **_worker_extra_kwargs(
+                                item_abs_map.get(item),
+                                item_cancel_check=item_cancel_check,
+                                item_deadline=item_deadline,
+                            ),
                         )
-                        for item in batch
-                    }
-                    timeout = (
-                        getattr(settings, "VISUAL_TIMEOUT", None) if settings else None
-                    )
+                        item_entries[item] = (fut, item_cancel_event, item_timeout)
+
                     for item in batch:
                         if cancel_check and cancel_check():
-                            # Attempt to cancel remaining futures in this batch
-                            for fut in item_to_future.values():
+                            for fut, evt, _ in item_entries.values():
+                                evt.set()
                                 fut.cancel()
                             break
-                        future = item_to_future[item]
+                        future, item_cancel_event, item_timeout = item_entries[item]
                         try:
-                            item_name, item_text, file_hash = future.result(
-                                timeout=timeout
+                            cancelled_globally, result = _wait_for_future_with_cancel(
+                                future,
+                                item_timeout,
+                                item_cancel_event,
+                                cancel_check,
                             )
                         except concurrent.futures.TimeoutError:
                             logging.warning(
-                                f"Extraction of '{item}' timed out after {timeout} seconds."
+                                f"Extraction of '{item}' timed out after {item_timeout} seconds."
                             )
                             item_name = item
                             item_text = "[STATUS:TIMEOUT]"
                             file_hash = ""
-                            future.cancel()
+                        else:
+                            if cancelled_globally:
+                                for fut, evt, _ in item_entries.values():
+                                    evt.set()
+                                    fut.cancel()
+                                break
+                            item_name, item_text, file_hash = result
 
                         _record_raw_hash(item_abs_map.get(item), file_hash)
                         _add_chunk_item(chunk, item_name, item_text, file_hash)
 
-                    item_to_future.clear()
-                    del item_to_future
+                    item_entries.clear()
+                    del item_entries
             finally:
                 if chunk_db is not None:
                     chunk_db.flush()

@@ -160,6 +160,13 @@ Ordered list of typed PolicyRule dictionaries evaluated from highest integer pri
 
 Per-file timeout in seconds (> 0) for visual OCR and vision model extraction before aborting visual analysis on a document.
 
+### `AUDIO_TIMEOUT`
+- **Type**: `int`
+- **Default**: `120`
+- **Allowed**: > 0
+
+Per-file timeout in seconds (> 0) for audio transcoding (FFmpeg) and Whisper transcription before terminating child subprocesses.
+
 ### `IMAGE_MAX_DIMENSION`
 - **Type**: `int`
 - **Default**: `1000`

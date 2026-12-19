@@ -78,34 +78,33 @@ def test_non_compliant_mp3_transcoded_and_cleaned_up(tmp_path, monkeypatch):
 
     ffmpeg_output_path = []
 
-    def mock_run_background_process(cmd, **kwargs):
-        # We expect: ['ffmpeg', '-y', '-i', str(mp3_file), '-acodec', 'pcm_s16le', '-ar', '16000', <temp_path>]
-        assert cmd[0] == "ffmpeg"
-        assert cmd[1] == "-y"
-        assert cmd[2] == "-i"
-        assert cmd[3] == str(mp3_file)
-        assert cmd[4] == "-acodec"
-        assert cmd[5] == "pcm_s16le"
-        assert cmd[6] == "-ar"
-        assert cmd[7] == "16000"
+    def mock_spawn_background_process(cmd, **kwargs):
+        if cmd[0] == "ffmpeg":
+            # We expect: ['ffmpeg', '-y', '-i', str(mp3_file), '-acodec', 'pcm_s16le', '-ar', '16000', <temp_path>]
+            assert cmd[1] == "-y"
+            assert cmd[2] == "-i"
+            assert cmd[3] == str(mp3_file)
+            assert cmd[4] == "-acodec"
+            assert cmd[5] == "pcm_s16le"
+            assert cmd[6] == "-ar"
+            assert cmd[7] == "16000"
 
-        out_path = cmd[8]
-        ffmpeg_output_path.append(out_path)
-        # Create a compliant WAV at the output path so get_audio_duration and wave reading succeeds
-        create_compliant_wav(out_path)
+            out_path = cmd[8]
+            ffmpeg_output_path.append(out_path)
+            # Create a compliant WAV at the output path so get_audio_duration and wave reading succeeds
+            create_compliant_wav(out_path)
 
-        res = MagicMock()
-        res.returncode = 0
-        return res
+            proc = MagicMock()
+            proc.communicate.return_value = ("", "")
+            proc.returncode = 0
+            return proc
+        return mock_whisper
 
     with (
         patch("shutil.which", return_value="/usr/bin/ffmpeg"),
         patch(
-            "app.core.env_helper.run_background_process",
-            side_effect=mock_run_background_process,
-        ) as mock_run,
-        patch(
-            "app.core.env_helper.spawn_background_process", return_value=mock_whisper
+            "app.core.env_helper.spawn_background_process",
+            side_effect=mock_spawn_background_process,
         ) as mock_spawn,
     ):
         text = extractor.extract(
@@ -113,16 +112,15 @@ def test_non_compliant_mp3_transcoded_and_cleaned_up(tmp_path, monkeypatch):
         )
 
         # Verification:
-        # ffmpeg should have been run once
-        mock_run.assert_called_once()
+        # spawn_background_process should have been called twice (FFmpeg + Whisper)
+        assert mock_spawn.call_count == 2
         assert len(ffmpeg_output_path) == 1
         temp_wav = ffmpeg_output_path[0]
 
         # Whisper should be run with the temporary WAV file and NOT the original MP3 file
-        mock_spawn.assert_called_once()
-        cmd_arg = mock_spawn.call_args[0][0]
-        assert temp_wav in cmd_arg
-        assert str(mp3_file) not in cmd_arg
+        whisper_cmd_arg = mock_spawn.call_args_list[1][0][0]
+        assert temp_wav in whisper_cmd_arg
+        assert str(mp3_file) not in whisper_cmd_arg
 
         # The transcript is returned correctly
         assert "Hello segment 1" in text
@@ -143,22 +141,22 @@ def test_non_compliant_wav_transcoded_and_cleaned_up(tmp_path, monkeypatch):
 
     ffmpeg_output_path = []
 
-    def mock_run_background_process(cmd, **kwargs):
-        out_path = cmd[8]
-        ffmpeg_output_path.append(out_path)
-        create_compliant_wav(out_path)
-        res = MagicMock()
-        res.returncode = 0
-        return res
+    def mock_spawn_background_process(cmd, **kwargs):
+        if cmd[0] == "ffmpeg":
+            out_path = cmd[8]
+            ffmpeg_output_path.append(out_path)
+            create_compliant_wav(out_path)
+            proc = MagicMock()
+            proc.communicate.return_value = ("", "")
+            proc.returncode = 0
+            return proc
+        return mock_whisper
 
     with (
         patch("shutil.which", return_value="/usr/bin/ffmpeg"),
         patch(
-            "app.core.env_helper.run_background_process",
-            side_effect=mock_run_background_process,
-        ) as mock_run,
-        patch(
-            "app.core.env_helper.spawn_background_process", return_value=mock_whisper
+            "app.core.env_helper.spawn_background_process",
+            side_effect=mock_spawn_background_process,
         ) as mock_spawn,
     ):
         text = extractor.extract(
@@ -166,15 +164,14 @@ def test_non_compliant_wav_transcoded_and_cleaned_up(tmp_path, monkeypatch):
             settings=_consented_audio_settings(tmp_path, monkeypatch),
         )
 
-        # Transcoding should have occurred
-        mock_run.assert_called_once()
+        # Transcoding + transcription should have occurred
+        assert mock_spawn.call_count == 2
         assert len(ffmpeg_output_path) == 1
         temp_wav = ffmpeg_output_path[0]
 
         # Whisper should run on the transcoded WAV file
-        mock_spawn.assert_called_once()
-        cmd_arg = mock_spawn.call_args[0][0]
-        assert temp_wav in cmd_arg
+        whisper_cmd_arg = mock_spawn.call_args_list[1][0][0]
+        assert temp_wav in whisper_cmd_arg
 
         assert "Hello segment 1" in text
 
@@ -191,7 +188,7 @@ def test_ffmpeg_missing_returns_error(tmp_path, monkeypatch):
 
     with (
         patch("shutil.which", return_value=None) as mock_which,
-        patch("app.core.env_helper.run_background_process") as mock_run,
+        patch("app.core.env_helper.spawn_background_process") as mock_spawn,
     ):
         text = extractor.extract(
             str(mp3_file), settings=_consented_audio_settings(tmp_path, monkeypatch)
@@ -199,7 +196,7 @@ def test_ffmpeg_missing_returns_error(tmp_path, monkeypatch):
 
         mock_which.assert_called_once_with("ffmpeg")
         # Transcoding and transcription should not be run
-        assert not mock_run.called
+        assert not mock_spawn.called
         assert "FFmpeg binary not found" in text
 
 
@@ -210,19 +207,21 @@ def test_transcoding_failure_returns_error(tmp_path, monkeypatch):
 
     extractor = AudioExtractor()
 
-    mock_result = MagicMock()
-    mock_result.returncode = 1
-    mock_result.stderr = "Error decoding audio stream"
+    mock_ffmpeg = MagicMock()
+    mock_ffmpeg.returncode = 1
+    mock_ffmpeg.communicate.return_value = ("", "Error decoding audio stream")
 
     with (
         patch("shutil.which", return_value="/usr/bin/ffmpeg"),
-        patch("app.core.env_helper.run_background_process", return_value=mock_result),
-        patch("app.core.env_helper.spawn_background_process") as mock_spawn,
+        patch(
+            "app.core.env_helper.spawn_background_process", return_value=mock_ffmpeg
+        ) as mock_spawn,
     ):
         text = extractor.extract(
             str(mp3_file), settings=_consented_audio_settings(tmp_path, monkeypatch)
         )
 
-        # Transcription should not be run
-        assert not mock_spawn.called
+        # Only FFmpeg should have been spawned; transcription should not run
+        mock_spawn.assert_called_once()
+        assert mock_spawn.call_args[0][0][0] == "ffmpeg"
         assert "FFmpeg transcoding failed" in text
