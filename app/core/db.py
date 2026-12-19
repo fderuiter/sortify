@@ -859,6 +859,15 @@ def _migrate_create_review_queue_table(conn) -> None:
     )
 
 
+def _migrate_documents_verified_target_index(conn) -> None:
+    """Create composite index on documents (base_dir, user_verified_target_path) for verified-only queries."""
+    if table_columns(conn, "documents"):
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_documents_verified_target "
+            "ON documents (base_dir, user_verified_target_path)"
+        )
+
+
 # Ordered schema migrations for the main database. Never edit one after release;
 # add a new entry instead. Numbering starts at 7 because the old upgrade code
 # already used user_version 1 to 6.
@@ -879,6 +888,11 @@ MAIN_DB_MIGRATIONS = (
         11,
         "review_queue_table",
         _migrate_create_review_queue_table,
+    ),
+    Migration(
+        12,
+        "documents_verified_target_index",
+        _migrate_documents_verified_target_index,
     ),
 )
 
@@ -1724,8 +1738,10 @@ class Database:
 
         return results
 
-    def get_all_documents(self, base_dir, target_paths=None, source_dirs=None):
-        """Retrieve valid documents for a given base directory or list of source_dirs, optionally restricted by target_paths."""
+    def get_all_documents(
+        self, base_dir, target_paths=None, source_dirs=None, verified_only=False
+    ):
+        """Retrieve valid documents for a given base directory or list of source_dirs, optionally restricted by target_paths or verified_only."""
         multi_root, sources = self._normalize_document_sources(base_dir, source_dirs)
         if not sources:
             return []
@@ -1736,7 +1752,11 @@ class Database:
         if norm_targets is not None and not norm_targets:
             return []
 
-        if not multi_root and base_dir:
+        if (
+            not multi_root
+            and base_dir
+            and (not source_dirs or source_dirs[0] == base_dir)
+        ):
             with self._cache_lock:
                 if (
                     self._cached_base_dir == base_dir
@@ -1747,16 +1767,22 @@ class Database:
                         if hasattr(self._cached_documents, "values")
                         else self._cached_documents
                     )
-                    if norm_targets is not None:
-                        return [
-                            d
-                            for d in cached
-                            if d[0] in norm_targets
-                            or os.path.normpath(d[0]).replace("\\", "/") in norm_targets
-                        ]
+                    if norm_targets is not None or verified_only:
+                        results = []
+                        for d in cached:
+                            if norm_targets is not None and not (
+                                d[0] in norm_targets
+                                or os.path.normpath(d[0]).replace("\\", "/")
+                                in norm_targets
+                            ):
+                                continue
+                            if verified_only and not d[3]:
+                                continue
+                            results.append(d)
+                        return results
                     return list(cached)
 
-            if norm_targets is None:
+            if norm_targets is None and not verified_only:
                 self._populate_cache_if_needed(base_dir)
                 with self._cache_lock:
                     if (
@@ -1769,6 +1795,13 @@ class Database:
                             else self._cached_documents
                         )
                         return list(cached)
+
+        verified_clause = (
+            " AND user_verified_target_path IS NOT NULL"
+            " AND user_verified_target_path != ''"
+            if verified_only
+            else ""
+        )
 
         rows = []
         conn = get_db_connection(self.db_path)
@@ -1783,7 +1816,8 @@ class Database:
                     query = (
                         f"SELECT base_dir, filepath, extracted_text, file_hash, user_verified_target_path "
                         f"FROM documents "
-                        f"WHERE base_dir IN ({placeholders_sources}) AND filepath IN ({placeholders_fps})"
+                        f"WHERE base_dir IN ({placeholders_sources}) "
+                        f"AND filepath IN ({placeholders_fps}){verified_clause}"
                     )
                     cursor = conn.execute(query, tuple(sources) + tuple(chunk))
                     for r in cursor.fetchall():
@@ -1795,7 +1829,7 @@ class Database:
                 placeholders = ",".join(["?"] * len(sources))
                 query = (
                     f"SELECT base_dir, filepath, extracted_text, file_hash, user_verified_target_path "
-                    f"FROM documents WHERE base_dir IN ({placeholders})"
+                    f"FROM documents WHERE base_dir IN ({placeholders}){verified_clause}"
                 )
                 cursor = conn.execute(query, tuple(sources))
                 rows = cursor.fetchall()

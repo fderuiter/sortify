@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "98abdfe327f91e1e59e559c76142648596c45fa8adceaf757c47b1caabe24f2f"
+    "checksum": "086688767af9cbfd12c6f6cefaa80ad5351bc9109b3274930d10745da8e6cd0c"
   },
   "classes": [
     {
@@ -205,6 +205,11 @@
               "annotation": null,
               "default": "None",
               "name": "source_dirs"
+            },
+            {
+              "annotation": null,
+              "default": "False",
+              "name": "verified_only"
             }
           ],
           "returns": null
