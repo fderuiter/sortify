@@ -132,7 +132,7 @@ When the palette opens, focus is placed in the command search input field (`#pal
 
 ### Workflows Without Dedicated Shortcuts
 
-While primary actions (such as scanning, executing plans, managing staged plan edits via `[Ctrl+Z]` / `[Ctrl+Shift+Z]` / `[Ctrl+Alt+R]`, or opening the **Model Manager** via `Open Model Manager` / `[Ctrl+G]`) have direct keybindings, ten workflows do not have dedicated shortcuts and are executed directly through the command palette:
+While primary actions (such as scanning, executing plans, managing staged plan edits via `[Ctrl+Z]` / `[Ctrl+Shift+Z]` / `[Ctrl+Alt+R]`, or opening the **Model Manager** via `Open Model Manager` / `[Ctrl+G]`) have direct keybindings, eleven workflows do not have dedicated shortcuts and are executed directly through the command palette:
 
 - **CRO Forensic Ingestion** (`Open CRO Forensic Ingestion`): Multi-study clinical compliance ingestion workflow to scan clinical study folders and organize documents into Trial Master File (TMF/ISF) folder structures.
 - **Export Active Rules** (`Export Active Rules`): Open the rule export dialog to serialize active keyword rules and compliance policies to disk in Sortify JSON (`*.json`), Hazel (`*.hazelrules`), or DropIt (`*.ini`) formats.
@@ -143,6 +143,7 @@ While primary actions (such as scanning, executing plans, managing staged plan e
 - **Collapse All** (`Collapse All`): Collapse all destination folders in the plan tree to inspect top-level categories.
 - **Expand All** (`Expand All`): Expand all destination folders in the plan tree to inspect every planned file.
 - **Troubleshooting Guide** (`Open Troubleshooting Guide`): Open the offline searchable troubleshooting modal to browse and filter recovery guides across all documented topics.
+- **Diagnostics Doctor** (`Run Diagnostics Doctor`): Open the troubleshooting modal with the asynchronous Live System Health panel focused to inspect offline core and AI runtime checks and launch remediation actions.
 - **Export Diagnostics** (`Export Diagnostics`): Export a scrubbed `0o600` diagnostic report containing recent redacted application logs and environment metadata.
 
 ## How Files Are Placed

@@ -729,6 +729,13 @@ COMMAND_REGISTRY: tuple[CommandSpec, ...] = (
         action_name="action_open_troubleshooting_guide",
     ),
     CommandSpec(
+        id="run_diagnostics_doctor",
+        title="Run Diagnostics Doctor",
+        category="Help",
+        description="Open troubleshooting help with live system health checks focused",
+        action_name="action_run_diagnostics_doctor",
+    ),
+    CommandSpec(
         id="export_diagnostics",
         title="Export Diagnostics",
         category="Help",

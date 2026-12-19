@@ -469,7 +469,28 @@ def test_cli_diagnostics_export_and_doctor(tmp_path: Path, monkeypatch: Any) -> 
     assert "enc:" not in stdout_doc
     doc_data = json.loads(stdout_doc)
     assert doc_data["status"] in ("ok", "degraded")
-    assert set(doc_data["checks"].keys()) == {"log", "config", "database", "model"}
+    expected_check_keys = {
+        "log",
+        "config",
+        "database",
+        "model",
+        "generative_naming",
+        "easyocr",
+        "whisper",
+    }
+    assert set(doc_data["checks"].keys()) == expected_check_keys
+    for check_key in expected_check_keys:
+        remediation = doc_data["checks"][check_key]["remediation"]
+        assert isinstance(remediation, dict)
+        assert isinstance(remediation["summary"], str) and remediation["summary"]
+        assert "cli_command" in remediation
+        assert remediation["tui_action"] in (
+            None,
+            "open_model_manager",
+            "open_settings",
+            "open_active_rules",
+        )
+        assert isinstance(remediation["anchor"], str) and remediation["anchor"]
     assert doc_data["checks"]["log"]["exists"] is True
     assert doc_data["checks"]["config"]["exists"] is True
     assert doc_data["checks"]["config"]["proxy_configured"] is True
@@ -947,5 +968,505 @@ def test_tui_diagnostics_export_offloads_off_thread_and_deduplicates_in_flight(
             assert second_result == str(out_file)
             assert len(observed_threads) == 2
             assert observed_threads[1] != ui_thread_id
+
+    asyncio.run(_test())
+
+
+def test_collect_doctor_report_probes_remediation_strict_and_redaction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """collect_doctor_report probes all 7 runtimes, supports strict mode, and scrubs secrets in new fields."""
+    import app.core.downloader as dl_mod
+    import app.core.model_registry as reg_mod
+
+    fake_home = tmp_path / "doctor_home"
+    fake_home.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("HOME", str(fake_home))
+
+    secret = make_stripe_key()
+    log_path = fake_home / "autosorter.log"
+    log_path.write_text("2026-05-01 INFO ok\n", encoding="utf-8")
+    settings_file = fake_home / "settings.json"
+    settings_file.write_text(
+        json.dumps(
+            {
+                "LOG_FILE": str(log_path),
+                "PROXY": f"http://alice:{secret}@proxy.internal:8080",
+            }
+        ),
+        encoding="utf-8",
+    )
+    settings = AppSettings(filepath=str(settings_file))
+
+    monkeypatch.setattr(
+        dl_mod,
+        "get_ai_runtime_state",
+        lambda **_kw: {
+            "state": "fallback",
+            "badge": "Fallback",
+            "verified": False,
+            "bundle_status": "missing",
+            "onnxruntime_available": False,
+            "model_dir": str(fake_home / "models" / "onnx"),
+            "size_bytes": 0,
+            "detail": f"Missing model at {fake_home}/models/onnx proxy=http://u:{secret}@p:8080",
+        },
+    )
+    monkeypatch.setattr(
+        dl_mod,
+        "inspect_generative_runtime_state",
+        lambda **_kw: {
+            "ready": False,
+            "status": "NOT_CONFIGURED",
+            "gguf_valid": False,
+            "llama_cpp_available": False,
+            "source": "settings",
+            "model_path": str(fake_home / "gguf" / "model.gguf"),
+            "configured_path": "enc:v1:encrypted_gguf_path",
+            "gguf_file": None,
+            "size_bytes": 0,
+            "recovery_action": "CONFIGURE_GENERATIVE_MODEL",
+            "detail": f"Not configured at {fake_home}/gguf/model.gguf",
+        },
+    )
+    monkeypatch.setattr(
+        reg_mod,
+        "inspect_easyocr_runtime_state",
+        lambda **_kw: {
+            "ready": False,
+            "status": "MISSING_ML_EXTRA",
+            "package_available": False,
+            "weights_present": False,
+            "model_dir": str(fake_home / ".EasyOCR" / "model"),
+            "display_dir": str(fake_home / ".EasyOCR" / "model"),
+            "configured_dir": str(fake_home / "custom_ocr"),
+            "source": "settings",
+            "languages": ["en"],
+            "detail": f"EasyOCR missing in {fake_home}/custom_ocr token={secret}",
+        },
+    )
+    monkeypatch.setattr(
+        reg_mod,
+        "inspect_whisper_runtime_state",
+        lambda **_kw: {
+            "ready": False,
+            "status": "MISSING_WHISPER_AND_FFMPEG",
+            "whisper_available": False,
+            "ffmpeg_available": False,
+            "whisper_path": str(fake_home / "bin" / "whisper"),
+            "configured_whisper_cmd": "enc:v1:whisper_secret",
+            "ffmpeg_path": None,
+            "configured_ffmpeg_path": str(fake_home / "bin" / "ffmpeg"),
+            "detail": f"Whisper missing at {fake_home}/bin/whisper",
+        },
+    )
+
+    # Non-strict: optional AI fallback/missing does NOT mark overall status degraded
+    report = collect_doctor_report(settings=settings, home_dir=str(fake_home))
+    assert report["status"] == "ok"
+    assert set(report["checks"].keys()) == {
+        "log",
+        "config",
+        "database",
+        "model",
+        "generative_naming",
+        "easyocr",
+        "whisper",
+    }
+    assert report["checks"]["model"]["status"] == "fallback"
+    assert report["checks"]["generative_naming"]["status"] == "missing"
+    assert report["checks"]["easyocr"]["status"] == "fallback"
+    assert report["checks"]["whisper"]["status"] == "missing"
+
+    # Every check has a valid structured remediation object
+    for check in report["checks"].values():
+        rem = check["remediation"]
+        assert set(rem.keys()) == {"summary", "cli_command", "tui_action", "anchor"}
+        assert rem["summary"]
+        assert rem["anchor"]
+
+    # Redaction across all new check and remediation fields
+    serialized = json.dumps(report)
+    assert str(fake_home) not in serialized
+    assert secret not in serialized
+    assert "enc:" not in serialized
+    assert report["checks"]["generative_naming"]["configured_path"] == "[REDACTED]"
+    assert report["checks"]["whisper"]["configured_whisper_cmd"] == "[REDACTED]"
+
+    # Strict: missing/fallback optional AI runtimes mark report degraded
+    strict_report = collect_doctor_report(
+        settings=settings, home_dir=str(fake_home), strict=True
+    )
+    assert strict_report["status"] == "degraded"
+
+    # Strict returns ok when all 4 AI runtimes are ready
+    monkeypatch.setattr(
+        dl_mod,
+        "get_ai_runtime_state",
+        lambda **_kw: {
+            "state": "ready",
+            "badge": "Ready",
+            "verified": True,
+            "bundle_status": "verified",
+            "onnxruntime_available": True,
+            "model_dir": str(fake_home / "models"),
+            "size_bytes": 100,
+            "detail": "Ready",
+        },
+    )
+    monkeypatch.setattr(
+        dl_mod,
+        "inspect_generative_runtime_state",
+        lambda **_kw: {
+            "ready": True,
+            "status": "READY",
+            "gguf_valid": True,
+            "llama_cpp_available": True,
+            "source": "settings",
+            "model_path": str(fake_home / "m.gguf"),
+            "configured_path": "",
+            "gguf_file": str(fake_home / "m.gguf"),
+            "size_bytes": 100,
+            "recovery_action": None,
+            "detail": "Ready",
+        },
+    )
+    monkeypatch.setattr(
+        reg_mod,
+        "inspect_easyocr_runtime_state",
+        lambda **_kw: {
+            "ready": True,
+            "status": "READY",
+            "package_available": True,
+            "weights_present": True,
+            "model_dir": str(fake_home / "ocr"),
+            "display_dir": "~/.EasyOCR/model",
+            "configured_dir": "",
+            "source": "default",
+            "languages": ["en"],
+            "detail": "Ready",
+        },
+    )
+    monkeypatch.setattr(
+        reg_mod,
+        "inspect_whisper_runtime_state",
+        lambda **_kw: {
+            "ready": True,
+            "status": "READY",
+            "whisper_available": True,
+            "ffmpeg_available": True,
+            "whisper_path": "/usr/bin/whisper",
+            "configured_whisper_cmd": "",
+            "ffmpeg_path": "/usr/bin/ffmpeg",
+            "configured_ffmpeg_path": "",
+            "detail": "Ready",
+        },
+    )
+    strict_ready_report = collect_doctor_report(
+        settings=settings, home_dir=str(fake_home), strict=True
+    )
+    assert strict_ready_report["status"] == "ok"
+
+
+def test_cli_diagnostics_doctor_text_output_strict_and_exit_codes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CLI `diagnostics doctor` displays AI runtimes/hints, supports --strict, and exits 1 when degraded."""
+    import app.core.diagnostics as diag_mod
+
+    settings_file = tmp_path / "settings.json"
+    settings_file.write_text("{}", encoding="utf-8")
+
+    # 1. Text output shows AI runtimes + remediation hints and exits 0 when ok
+    code_ok, stdout_ok, stderr_ok = run_cli(
+        ["diagnostics", "doctor", "--settings-file", str(settings_file)],
+        catch_exceptions=True,
+        patch_stdin=False,
+    )
+    assert code_ok == 0, f"stderr={stderr_ok}"
+    assert "Diagnostics Doctor Status: ok" in stdout_ok
+    assert "Generative:" in stdout_ok
+    assert "EasyOCR:" in stdout_ok
+    assert "Whisper:" in stdout_ok
+    assert "Hint:" in stdout_ok
+
+    # 2. --strict exits 1 when optional AI runtimes are not ready
+    code_strict, stdout_strict, stderr_strict = run_cli(
+        [
+            "diagnostics",
+            "doctor",
+            "--strict",
+            "--settings-file",
+            str(settings_file),
+            "--json",
+        ],
+        catch_exceptions=True,
+        patch_stdin=False,
+    )
+    assert code_strict == 1, f"stderr={stderr_strict}"
+    strict_data = json.loads(stdout_strict)
+    assert strict_data["status"] == "degraded"
+
+    # 3. Hard error in a probe causes degraded status and exit code 1 even without --strict
+    def _degraded_report(**_kw: Any) -> dict[str, Any]:
+        return {
+            "status": "degraded",
+            "generated_at": "2026-05-01T00:00:00Z",
+            "checks": {
+                "log": {
+                    "status": "error",
+                    "path": "~/autosorter.log",
+                    "remediation": {
+                        "summary": "Fix log permissions.",
+                        "cli_command": None,
+                        "tui_action": "open_settings",
+                        "anchor": "settings-configuration",
+                    },
+                },
+                "config": {
+                    "status": "ok",
+                    "path": "~/settings.json",
+                    "remediation": {
+                        "summary": "OK",
+                        "cli_command": None,
+                        "tui_action": "open_settings",
+                        "anchor": "settings-configuration",
+                    },
+                },
+                "database": {
+                    "status": "ok",
+                    "path": "~/sortify.db",
+                    "remediation": {
+                        "summary": "OK",
+                        "cli_command": None,
+                        "tui_action": "open_active_rules",
+                        "anchor": "session-recovery",
+                    },
+                },
+                "model": {
+                    "status": "ok",
+                    "ai_state": "ready",
+                    "verified": True,
+                    "remediation": {
+                        "summary": "OK",
+                        "cli_command": None,
+                        "tui_action": "open_model_manager",
+                        "anchor": "model-download-failures",
+                    },
+                },
+                "generative_naming": {
+                    "status": "ok",
+                    "runtime_status": "READY",
+                    "llama_cpp_available": True,
+                    "remediation": {
+                        "summary": "OK",
+                        "cli_command": None,
+                        "tui_action": "open_model_manager",
+                        "anchor": "model-download-failures",
+                    },
+                },
+                "easyocr": {
+                    "status": "ok",
+                    "runtime_status": "READY",
+                    "weights_present": True,
+                    "remediation": {
+                        "summary": "OK",
+                        "cli_command": None,
+                        "tui_action": "open_model_manager",
+                        "anchor": "model-download-failures",
+                    },
+                },
+                "whisper": {
+                    "status": "ok",
+                    "runtime_status": "READY",
+                    "ffmpeg_available": True,
+                    "remediation": {
+                        "summary": "OK",
+                        "cli_command": None,
+                        "tui_action": "open_model_manager",
+                        "anchor": "settings-configuration",
+                    },
+                },
+            },
+        }
+
+    monkeypatch.setattr(diag_mod, "collect_doctor_report", _degraded_report)
+    code_err, stdout_err, stderr_err = run_cli(
+        ["diagnostics", "doctor", "--settings-file", str(settings_file)],
+        catch_exceptions=True,
+        patch_stdin=False,
+    )
+    assert code_err == 1, f"stderr={stderr_err}"
+    assert "Diagnostics Doctor Status: degraded" in stdout_err
+    assert "Fix log permissions." in stdout_err
+
+
+def test_troubleshooting_help_modal_live_health_and_remediation_navigation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TroubleshootingHelpModal loads live doctor health off-thread and navigates remediation buttons."""
+    from textual.widgets import Label, Static
+
+    import app.core.diagnostics as diag_mod
+    from app.ui.modals.models import ModelManagerModal
+    from app.ui.modals.rules import ActiveRuleManagerModal
+    from app.ui.modals.settings import SettingsModal
+
+    observed_threads: list[int] = []
+
+    def _fake_doctor_report(**_kw: Any) -> dict[str, Any]:
+        observed_threads.append(threading.get_ident())
+        return {
+            "status": "ok",
+            "generated_at": "2026-05-01T00:00:00Z",
+            "checks": {
+                "log": {
+                    "status": "ok",
+                    "remediation": {
+                        "summary": "Log OK",
+                        "cli_command": None,
+                        "tui_action": None,
+                        "anchor": "session-recovery",
+                    },
+                },
+                "config": {
+                    "status": "missing",
+                    "remediation": {
+                        "summary": "Open Settings to save config.",
+                        "cli_command": None,
+                        "tui_action": "open_settings",
+                        "anchor": "settings-configuration",
+                    },
+                },
+                "database": {
+                    "status": "missing",
+                    "remediation": {
+                        "summary": "Open Active Rules to manage rules.",
+                        "cli_command": None,
+                        "tui_action": "open_active_rules",
+                        "anchor": "session-recovery",
+                    },
+                },
+                "model": {
+                    "status": "fallback",
+                    "remediation": {
+                        "summary": "Open Model Manager to download weights.",
+                        "cli_command": "smart-autosorter model download",
+                        "tui_action": "open_model_manager",
+                        "anchor": "model-download-failures",
+                    },
+                },
+                "generative_naming": {
+                    "status": "missing",
+                    "remediation": {
+                        "summary": "Configure GGUF in Model Manager.",
+                        "cli_command": None,
+                        "tui_action": "open_model_manager",
+                        "anchor": "model-download-failures",
+                    },
+                },
+                "easyocr": {
+                    "status": "fallback",
+                    "remediation": {
+                        "summary": "Install ml extra for EasyOCR.",
+                        "cli_command": "uv sync --extra ml",
+                        "tui_action": "open_model_manager",
+                        "anchor": "model-download-failures",
+                    },
+                },
+                "whisper": {
+                    "status": "missing",
+                    "remediation": {
+                        "summary": "Configure whisper and ffmpeg.",
+                        "cli_command": "uv sync --extra ml",
+                        "tui_action": "open_model_manager",
+                        "anchor": "settings-configuration",
+                    },
+                },
+            },
+        }
+
+    monkeypatch.setattr(diag_mod, "collect_doctor_report", _fake_doctor_report)
+
+    settings = AppSettings()
+    settings._settings_model.AI_CONSENT_GRANTED = True
+
+    async def _test() -> None:
+        ui_thread_id = threading.get_ident()
+        app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
+        async with app.run_test(size=(80, 24)) as pilot:
+            await settle_tui(app, pilot)
+
+            # Open via run_diagnostics_doctor action -> focuses Live System Health
+            app.action_run_diagnostics_doctor()
+            await settle_tui(app, pilot)
+            assert isinstance(app.screen, TroubleshootingHelpModal)
+            modal = app.screen
+            assert modal.query_one("#btn-refresh-health", Button).has_focus
+            assert observed_threads and observed_threads[0] != ui_thread_id
+
+            summary_text = str(modal.query_one("#help-health-summary", Label).render())
+            details_text = str(modal.query_one("#help-health-details", Static).render())
+            assert "Live System Health: OK" in summary_text
+            assert "GGUF: missing" in details_text
+            assert "EasyOCR: fallback" in details_text
+            assert "Whisper: missing" in details_text
+
+            # Refresh re-runs doctor probe off-thread
+            modal.action_refresh_health()
+            await settle_tui(app, pilot)
+            assert len(observed_threads) >= 2
+            assert observed_threads[-1] != ui_thread_id
+
+            # Keyboard shortcuts (/ search and Escape close) still work on narrow layout
+            await pilot.press("slash")
+            await settle_tui(app, pilot)
+            assert modal.query_one("#help-search-input", Input).has_focus
+
+            # Remediation buttons navigate to ModelManagerModal, SettingsModal, ActiveRuleManagerModal
+            targets: list[tuple[str, type[Any]]] = [
+                ("#btn-remediate-model-manager", ModelManagerModal),
+                ("#btn-remediate-settings", SettingsModal),
+                ("#btn-remediate-active-rules", ActiveRuleManagerModal),
+            ]
+            for btn_selector, expected_modal_cls in targets:
+                if not isinstance(app.screen, TroubleshootingHelpModal):
+                    app.action_run_diagnostics_doctor()
+                    await settle_tui(app, pilot)
+                assert isinstance(app.screen, TroubleshootingHelpModal)
+                rem_btn = app.screen.query_one(btn_selector, Button)
+                assert not rem_btn.has_class("hidden")
+                rem_btn.press()
+                await settle_tui(app, pilot)
+                assert isinstance(app.screen, expected_modal_cls)
+                app.pop_screen()
+                await settle_tui(app, pilot)
+
+    asyncio.run(_test())
+
+
+def test_command_registry_exposes_run_diagnostics_doctor(tmp_path: Path) -> None:
+    """COMMAND_REGISTRY registers run_diagnostics_doctor under Help and palette launches it."""
+    by_id = {cmd.id: cmd for cmd in COMMAND_REGISTRY}
+    assert "run_diagnostics_doctor" in by_id
+    cmd = by_id["run_diagnostics_doctor"]
+    assert cmd.category == "Help"
+    assert cmd.action_name == "action_run_diagnostics_doctor"
+
+    settings = AppSettings()
+    settings._settings_model.AI_CONSENT_GRANTED = True
+
+    async def _test() -> None:
+        app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
+        async with app.run_test(size=(100, 32)) as pilot:
+            await settle_tui(app, pilot)
+            app.action_open_command_palette()
+            await settle_tui(app, pilot)
+            await pilot.press(*"doctor")
+            await settle_tui(app, pilot)
+            await pilot.press("enter")
+            await settle_tui(app, pilot)
+            assert isinstance(app.screen, TroubleshootingHelpModal)
+            assert app.screen.query_one("#btn-refresh-health", Button).has_focus
 
     asyncio.run(_test())

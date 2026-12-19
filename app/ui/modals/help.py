@@ -10,7 +10,7 @@ from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
-from textual.widgets import Button, Input, Label, Select
+from textual.widgets import Button, Input, Label, Select, Static
 
 from app.core.path_utils import get_base_path
 from app.ui.command_registry import CheatSheetEntry, build_cheat_sheet_sections
@@ -409,6 +409,50 @@ class TroubleshootingHelpModal(ResponsiveModalScreen[None]):
     #help-topic-select {
         width: 34;
     }
+    .help-health-panel {
+        width: 100%;
+        height: auto;
+        border: round $panel-lighten-2;
+        padding: 0 1;
+        margin-bottom: 1;
+    }
+    .help-health-header {
+        width: 100%;
+        height: auto;
+        align-vertical: middle;
+    }
+    #help-health-summary {
+        width: 1fr;
+        text-style: bold;
+    }
+    #btn-refresh-health {
+        min-width: 10;
+        height: 1;
+        min-height: 1;
+        border: none;
+        padding: 0 1;
+    }
+    #help-health-details {
+        width: 100%;
+        height: auto;
+        color: $text-muted;
+    }
+    .help-remediation-row {
+        width: 100%;
+        height: auto;
+        margin-top: 1;
+    }
+    .help-remediation-row.hidden,
+    .help-remediation-btn.hidden {
+        display: none;
+    }
+    .help-remediation-btn {
+        margin-right: 1;
+        height: 1;
+        min-height: 1;
+        border: none;
+        padding: 0 1;
+    }
     .button-row {
         min-height: 3;
     }
@@ -429,6 +473,22 @@ class TroubleshootingHelpModal(ResponsiveModalScreen[None]):
         }
         &.compact .help-controls, &.narrow .help-controls {
             margin-bottom: 0;
+        }
+        &.compact .help-health-panel, &.narrow .help-health-panel {
+            margin-bottom: 0;
+            padding: 0 1;
+        }
+        &.compact .help-remediation-row, &.narrow .help-remediation-row {
+            margin-top: 0;
+            layout: grid;
+            grid-size: 2;
+            grid-columns: 1fr 1fr;
+            grid-gutter: 0 1;
+        }
+        &.compact .help-remediation-btn, &.narrow .help-remediation-btn {
+            width: 100%;
+            min-width: 0;
+            margin-right: 0;
         }
         &.narrow #help-topic-select {
             width: 22;
@@ -452,11 +512,39 @@ class TroubleshootingHelpModal(ResponsiveModalScreen[None]):
     }
     """
 
+    _REMEDIATION_ACTION_SPECS: ClassVar[tuple[tuple[str, str, str, str], ...]] = (
+        (
+            "open_model_manager",
+            "btn-remediate-model-manager",
+            "Open Model Manager",
+            "Open Model Manager to download, verify, or configure AI runtimes",
+        ),
+        (
+            "open_settings",
+            "btn-remediate-settings",
+            "Open Settings",
+            "Open Settings to configure paths, consent, and preferences",
+        ),
+        (
+            "open_active_rules",
+            "btn-remediate-active-rules",
+            "Open Active Rules",
+            "Open Active Rules Manager to inspect or repair sorting rules",
+        ),
+    )
+
+    _REMEDIATION_TUI_METHODS: ClassVar[dict[str, str]] = {
+        "open_model_manager": "action_open_model_manager",
+        "open_settings": "action_open_settings",
+        "open_active_rules": "action_open_active_rules",
+    }
+
     def __init__(
         self,
         help_url: str | None = None,
         docs_path: Path | str | None = None,
         anchor: str | None = None,
+        focus_health: bool = False,
     ) -> None:
         super().__init__()
         from app.ui.notifications import TROUBLESHOOTING_URL
@@ -469,6 +557,9 @@ class TroubleshootingHelpModal(ResponsiveModalScreen[None]):
 
         self.help_url: str = resolved_url
         self.docs_path: Path | str | None = docs_path
+        self._focus_health: bool = bool(focus_health)
+        self.last_doctor_report: dict[str, Any] | None = None
+        self._health_check_in_flight: bool = False
         self._current_doc_path: Path = (
             Path(docs_path).resolve()
             if docs_path is not None
@@ -553,6 +644,44 @@ class TroubleshootingHelpModal(ResponsiveModalScreen[None]):
                 topic_select.tooltip = "Jump to a troubleshooting section or subsection"
                 yield topic_select
 
+            with Vertical(id="help-health-panel", classes="help-health-panel"):
+                with Horizontal(id="help-health-header", classes="help-health-header"):
+                    yield Label(
+                        "Live System Health: Checking...",
+                        id="help-health-summary",
+                    )
+                    btn_refresh_health = Button(
+                        "Refresh",
+                        id="btn-refresh-health",
+                        variant="default",
+                    )
+                    btn_refresh_health.tooltip = (
+                        "Re-run offline system health diagnostics"
+                    )
+                    yield btn_refresh_health
+                yield Static(
+                    "Running offline checks for log, config, database, ONNX, GGUF, EasyOCR, and Whisper...",
+                    id="help-health-details",
+                )
+                with Horizontal(
+                    id="help-remediation-row",
+                    classes="help-remediation-row hidden",
+                ):
+                    for (
+                        _action_id,
+                        btn_id,
+                        label,
+                        default_tip,
+                    ) in self._REMEDIATION_ACTION_SPECS:
+                        rem_btn = Button(
+                            label,
+                            id=btn_id,
+                            variant="warning",
+                            classes="help-remediation-btn hidden",
+                        )
+                        rem_btn.tooltip = default_tip
+                        yield rem_btn
+
             with Vertical(classes="modal-body"):
                 from textual.widgets import Markdown
 
@@ -599,10 +728,179 @@ class TroubleshootingHelpModal(ResponsiveModalScreen[None]):
                 yield btn_close
 
     def on_mount(self) -> None:
-        """Focus close button on mount and emit screen reader announcement."""
+        """Focus close or health refresh button on mount, announce, and run live checks asynchronously."""
         super().on_mount()
-        self.query_one("#btn-close", Button).focus()
-        self.announce(f"Opened troubleshooting help: {self.section_title}.")
+        if self._focus_health:
+            self.query_one("#btn-refresh-health", Button).focus()
+            self.announce(
+                "Opened troubleshooting help with Live System Health focused."
+            )
+        else:
+            self.query_one("#btn-close", Button).focus()
+            self.announce(f"Opened troubleshooting help: {self.section_title}.")
+        self._start_health_check(announce_result=self._focus_health)
+
+    def _start_health_check(self, *, announce_result: bool = False) -> None:
+        """Run ``collect_doctor_report`` off the UI thread via a Textual worker."""
+        self.run_worker(
+            self._load_doctor_health(announce_result=announce_result),
+            exclusive=True,
+            group="help-doctor-health",
+        )
+
+    @staticmethod
+    def _format_health_summary_and_details(
+        report: dict[str, Any],
+    ) -> tuple[str, str, dict[str, str]]:
+        """Build summary line, compact status line, and active remediation tips from a doctor report."""
+        overall = str(report.get("status", "unknown")).upper()
+        checks = report.get("checks")
+        if not isinstance(checks, dict):
+            checks = {}
+
+        check_labels: tuple[tuple[str, str], ...] = (
+            ("log", "Log"),
+            ("config", "Config"),
+            ("database", "DB"),
+            ("model", "ONNX"),
+            ("generative_naming", "GGUF"),
+            ("easyocr", "EasyOCR"),
+            ("whisper", "Whisper"),
+        )
+        segments: list[str] = []
+        action_tips: dict[str, str] = {}
+        non_ok_count = 0
+        for key, label in check_labels:
+            check = checks.get(key)
+            if not isinstance(check, dict):
+                continue
+            status = str(check.get("status", "unknown"))
+            segments.append(f"{label}: {status}")
+            if status != "ok":
+                non_ok_count += 1
+                remediation = check.get("remediation")
+                if isinstance(remediation, dict):
+                    action_id = remediation.get("tui_action")
+                    tip = str(remediation.get("summary") or "").strip()
+                    if isinstance(action_id, str) and action_id not in action_tips:
+                        action_tips[action_id] = tip
+
+        if overall == "OK" and non_ok_count == 0:
+            summary = "Live System Health: OK (all core and AI checks ready)"
+        elif overall == "OK":
+            summary = (
+                f"Live System Health: OK (core ready; {non_ok_count} optional/missing)"
+            )
+        else:
+            summary = (
+                f"Live System Health: DEGRADED ({non_ok_count} check(s) need attention)"
+            )
+
+        details = " · ".join(segments) if segments else "No diagnostic checks returned."
+        return summary, details, action_tips
+
+    def _apply_doctor_report(self, report: dict[str, Any]) -> None:
+        """Render doctor report statuses and remediation buttons into the Live System Health panel."""
+        if not self.is_mounted:
+            return
+        self.last_doctor_report = report
+        summary, details, action_tips = self._format_health_summary_and_details(report)
+        self.query_one("#help-health-summary", Label).update(literal_content(summary))
+        self.query_one("#help-health-details", Static).update(literal_content(details))
+
+        remediation_row = self.query_one("#help-remediation-row", Horizontal)
+        any_visible = False
+        for action_id, btn_id, _label, default_tip in self._REMEDIATION_ACTION_SPECS:
+            btn = self.query_one(f"#{btn_id}", Button)
+            if action_id in action_tips:
+                btn.remove_class("hidden")
+                btn.tooltip = action_tips[action_id] or default_tip
+                any_visible = True
+            else:
+                btn.add_class("hidden")
+                btn.tooltip = default_tip
+        if any_visible:
+            remediation_row.remove_class("hidden")
+        else:
+            remediation_row.add_class("hidden")
+
+    async def _load_doctor_health(self, *, announce_result: bool = False) -> None:
+        """Execute offline doctor checks in a background thread and update panel widgets."""
+        if self._health_check_in_flight:
+            return
+        self._health_check_in_flight = True
+        try:
+            from app.core.diagnostics import collect_doctor_report
+
+            app_obj = self._resolve_app_instance()
+            settings_obj = getattr(app_obj, "settings", None)
+            report = await asyncio.to_thread(
+                collect_doctor_report, settings=settings_obj
+            )
+            if not self.is_mounted:
+                return
+            self._apply_doctor_report(report)
+            if announce_result:
+                status_str = str(report.get("status", "unknown"))
+                self.announce(
+                    f"Live System Health updated: {status_str}.",
+                    priority="polite",
+                )
+        except (ImportError, OSError, RuntimeError, ValueError, TypeError) as exc:
+            if self.is_mounted:
+                self.query_one("#help-health-summary", Label).update(
+                    literal_content("Live System Health: Unavailable")
+                )
+                self.query_one("#help-health-details", Static).update(
+                    literal_content(f"Health probe error: {exc}")
+                )
+                if announce_result:
+                    self.announce(
+                        f"Live System Health check failed: {exc}",
+                        priority="assertive",
+                    )
+        finally:
+            self._health_check_in_flight = False
+
+    @on(Button.Pressed, "#btn-refresh-health")
+    def action_refresh_health(self) -> None:
+        """Re-run offline live system health checks."""
+        if self.is_mounted:
+            self.query_one("#help-health-summary", Label).update(
+                literal_content("Live System Health: Checking...")
+            )
+        self._start_health_check(announce_result=True)
+
+    def _trigger_remediation_action(self, action_id: str) -> None:
+        """Dismiss help modal cleanly and open the target remediation modal on the app."""
+        method_name = self._REMEDIATION_TUI_METHODS.get(action_id)
+        if not method_name:
+            return
+        app_obj = self._resolve_app_instance()
+        action_fn = getattr(app_obj, method_name, None)
+        self.announce(f"Opening remediation dialog: {action_id.replace('_', ' ')}.")
+        self.dismiss(None)
+        if callable(action_fn):
+            call_after = getattr(app_obj, "call_after_refresh", None)
+            if callable(call_after):
+                call_after(action_fn)
+            else:
+                action_fn()
+
+    @on(Button.Pressed, "#btn-remediate-model-manager")
+    def _on_remediate_model_manager(self) -> None:
+        """Jump from troubleshooting help to ModelManagerModal."""
+        self._trigger_remediation_action("open_model_manager")
+
+    @on(Button.Pressed, "#btn-remediate-settings")
+    def _on_remediate_settings(self) -> None:
+        """Jump from troubleshooting help to SettingsModal."""
+        self._trigger_remediation_action("open_settings")
+
+    @on(Button.Pressed, "#btn-remediate-active-rules")
+    def _on_remediate_active_rules(self) -> None:
+        """Jump from troubleshooting help to ActiveRuleManagerModal."""
+        self._trigger_remediation_action("open_active_rules")
 
     def _build_online_doc_url(self, target_path: Path, anchor: str) -> str:
         """Build a GitHub docs URL for a bundled Markdown file when available."""

@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "e2097d423888ad5e45d22ce19bf83d2b18fb7eb07b9c3689e9c37da203fbc497"
+    "checksum": "ad5ab5a171fc1bd70ed30ebaa701c7e917f1e0abf36d31ccd95b400dec15f190"
   },
   "classes": [
     {
@@ -79,6 +79,11 @@
           "annotation": "str | None",
           "default": "None",
           "name": "home_dir"
+        },
+        {
+          "annotation": "bool",
+          "default": "False",
+          "name": "strict"
         }
       ],
       "returns": "dict[str, Any]"
