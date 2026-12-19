@@ -992,6 +992,7 @@ class AutoSorterTUI(
         self._daemon_announced_alert_keys: set[tuple[str, str, str, str]] = set()
         self._daemon_is_moving: bool = False
         self._daemon_poll_in_flight: bool = False
+        self._diagnostics_export_in_flight: bool = False
         self._pending_flush_trash: bool = False
         self._pending_ai_active_rescan: bool = False
         self._last_ai_badge: str | None = None
@@ -3672,18 +3673,30 @@ class AutoSorterTUI(
 
         self.push_screen(TroubleshootingHelpModal(anchor=anchor))
 
-    def action_export_diagnostics(self) -> str:
+    async def action_export_diagnostics(self) -> str | None:
         """Export scrubbed diagnostic logs to a secure ``0o600`` file."""
-        from app.core.diagnostics import export_scrubbed_diagnostics
+        if getattr(self, "_diagnostics_export_in_flight", False):
+            return None
+        self._diagnostics_export_in_flight = True
+        try:
+            from app.core.diagnostics import export_scrubbed_diagnostics
 
-        extra_context: dict[str, Any] = {}
-        if getattr(self, "base_dir", None):
-            extra_context["base_dir"] = str(self.base_dir)
-        result = export_scrubbed_diagnostics(
-            settings=self.settings,
-            event_title="TUI Diagnostics Export",
-            extra_context=extra_context or None,
-        )
+            extra_context: dict[str, Any] = {}
+            if getattr(self, "base_dir", None):
+                extra_context["base_dir"] = str(self.base_dir)
+            result = await asyncio.to_thread(
+                export_scrubbed_diagnostics,
+                settings=self.settings,
+                event_title="TUI Diagnostics Export",
+                extra_context=extra_context or None,
+            )
+        except OSError as exc:
+            err_msg = f"Failed to export diagnostics: {exc}"
+            self.notify(err_msg, severity="error")
+            self.announce(err_msg, priority="assertive")
+            return None
+        finally:
+            self._diagnostics_export_in_flight = False
         msg = f"Exported scrubbed diagnostics: {result.output_path}"
         self.notify(msg, severity="information")
         self.announce(msg)

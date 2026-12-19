@@ -7,16 +7,34 @@ prompts, notifications, and accessibility announcements.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import logging
 from collections.abc import Callable
 from typing import Any
 
 from app.core.consent import (
     disable_ai_consent_settings,
-    get_model_cache_footprint_mb,
     get_vector_count,
     scrub_and_purge_ai_artifacts,
 )
+from app.core.consent import (
+    get_model_cache_footprint_mb as get_model_cache_footprint_mb,
+)
+
+logger = logging.getLogger(__name__)
+
+
+async def _inspect_model_cache_footprint_mb() -> float:
+    """Return tracked ONNX model cache size in MB off the UI event loop."""
+    try:
+        from app.ui.ai_runtime import get_model_inspection_coordinator
+
+        bundle = await get_model_inspection_coordinator().inspect_local_model_bundle()
+        return float(bundle.get("size_bytes", 0) or 0) / (1024 * 1024)
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
+        logger.debug("Could not inspect model cache footprint", exc_info=True)
+    return 0.0
 
 
 def prompt_consent_revocation(
@@ -26,19 +44,23 @@ def prompt_consent_revocation(
     on_cancel: Callable[[], None],
     db: Any = None,
 ) -> bool:
-    """Push ``ConsentRevocationModal`` with live vector count and cache footprint.
+    """Schedule off-thread inspection and push ``ConsentRevocationModal`` when ready.
 
-    Returns ``True`` when the confirmation screen was pushed, ``False`` otherwise.
+    Returns ``True`` when the inspection worker was scheduled, ``False`` otherwise.
     """
     app = getattr(screen, "app", None)
-    if app is None or not getattr(screen, "is_current", True):
+    if (
+        app is None
+        or not getattr(app, "is_running", True)
+        or not getattr(screen, "is_current", True)
+    ):
         return False
 
-    from app.ui.modals.settings import ConsentRevocationModal
+    run_worker = getattr(screen, "run_worker", None)
+    if not callable(run_worker):
+        return False
 
     db_inst = db if db is not None else getattr(app, "db", None)
-    v_count = get_vector_count(db_inst)
-    footprint_mb = get_model_cache_footprint_mb()
 
     def _on_modal_result(confirmed: bool | None) -> None:
         if confirmed:
@@ -46,10 +68,32 @@ def prompt_consent_revocation(
         else:
             on_cancel()
 
-    app.push_screen(
-        ConsentRevocationModal(v_count, footprint_mb),
-        _on_modal_result,
-    )
+    async def _inspect_and_push() -> None:
+        v_count, footprint_mb = await asyncio.gather(
+            asyncio.to_thread(get_vector_count, db_inst),
+            _inspect_model_cache_footprint_mb(),
+        )
+        if not getattr(app, "is_running", True) or not getattr(
+            screen, "is_current", True
+        ):
+            return
+
+        from app.ui.modals.settings import ConsentRevocationModal
+
+        app.push_screen(
+            ConsentRevocationModal(v_count, footprint_mb),
+            _on_modal_result,
+        )
+
+    try:
+        run_worker(
+            _inspect_and_push,
+            name="consent_revocation_inspect",
+            group="consent_revocation_inspect",
+            exclusive=True,
+        )
+    except (RuntimeError, LookupError, AttributeError):
+        return False
     return True
 
 
