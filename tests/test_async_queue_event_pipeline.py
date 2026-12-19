@@ -462,3 +462,334 @@ async def test_schedule_quiescence_requeue_cancels_pending_tasks_on_stop(tmp_pat
 
     assert tracked_task.cancelled() or tracked_task.done()
     assert len(daemon._deferred_requeue_tasks) == 0
+
+
+@pytest.mark.anyio
+async def test_observer_on_any_event_offloads_jev_classification_and_preserves_priority(
+    tmp_path,
+):
+    """DaemonFolderHandler.on_any_event returns immediately on observer thread and preserves JEV priority."""
+    import threading
+    from types import SimpleNamespace
+
+    from app.config import AppSettings
+
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    settings.DEDUP_WINDOW = 0.0
+    settings.MAX_QUEUE_CAPACITY = 16
+    daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
+    daemon.state = DaemonState.RUNNING
+    loop = asyncio.get_running_loop()
+    loop_thread_id = threading.get_ident()
+    daemon._event_loop = loop
+    daemon._event_queue = asyncio.PriorityQueue(maxsize=16)
+
+    low_file = tmp_path / "notes.txt"
+    high_file = tmp_path / "urgent_invoice.pdf"
+    low_file.write_text("general notes", encoding="utf-8")
+    high_file.write_text("urgent invoice", encoding="utf-8")
+
+    classify_started = threading.Event()
+    release_classify = threading.Event()
+    classify_threads: list[int] = []
+
+    class _BlockingJev:
+        def classify(self, path: str) -> SimpleNamespace:
+            classify_threads.append(threading.get_ident())
+            classify_started.set()
+            assert release_classify.wait(timeout=5.0)
+            if os.path.basename(path) == "urgent_invoice.pdf":
+                return SimpleNamespace(
+                    archival_priority=1, archival_priority_score=0.95
+                )
+            return SimpleNamespace(archival_priority=5, archival_priority_score=0.2)
+
+    handler = DaemonFolderHandler(daemon)
+    observer_thread_ids: list[int] = []
+    observer_done = threading.Event()
+    observer_release = threading.Event()
+
+    def _observer_emit() -> None:
+        observer_thread_ids.append(threading.get_ident())
+        handler.on_any_event(FileCreatedEvent(str(low_file)))
+        handler.on_any_event(FileCreatedEvent(str(high_file)))
+        observer_done.set()
+        observer_release.wait(timeout=5.0)
+
+    with mock.patch.object(daemon, "_load_jev_classifier", return_value=_BlockingJev()):
+        observer_thread = threading.Thread(target=_observer_emit)
+        observer_thread.start()
+        try:
+            # Observer thread returns immediately even while classification is blocked
+            assert await asyncio.to_thread(observer_done.wait, 2.0)
+
+            # Let event loop spawn tasks and enter blocked JEV classification
+            deadline = time.monotonic() + 2.0
+            while not classify_started.is_set() and time.monotonic() < deadline:
+                await asyncio.sleep(0.01)
+            assert classify_started.is_set()
+
+            release_classify.set()
+            deadline = time.monotonic() + 5.0
+            while (
+                daemon._event_queue.qsize() < 2 or daemon._observer_enqueue_tasks
+            ) and time.monotonic() < deadline:
+                await asyncio.sleep(0.01)
+        finally:
+            observer_release.set()
+            await asyncio.to_thread(observer_thread.join, 2.0)
+
+    assert daemon._event_queue.qsize() == 2
+    assert len(daemon._observer_enqueue_tasks) == 0
+    assert len(daemon._in_flight_enqueue_paths) == 0
+    assert len(classify_threads) == 2
+    assert observer_thread_ids[0] not in classify_threads
+    assert loop_thread_id not in classify_threads
+
+    prio1, _seq1, first_event = daemon._event_queue.get_nowait()
+    prio2, _seq2, second_event = daemon._event_queue.get_nowait()
+    assert first_event.file_path == str(high_file)
+    assert prio1 == (1, -0.95)
+    assert second_event.file_path == str(low_file)
+    assert prio2 == (5, -0.2)
+
+
+@pytest.mark.anyio
+async def test_observer_on_any_event_deduplicates_in_flight_paths(tmp_path):
+    """Duplicate observer events for an in-flight path do not spawn redundant classifications."""
+    from app.config import AppSettings
+
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    settings.DEDUP_WINDOW = 0.0
+    settings.MAX_QUEUE_CAPACITY = 16
+    daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
+    daemon.state = DaemonState.RUNNING
+    daemon._event_loop = asyncio.get_running_loop()
+    daemon._event_queue = asyncio.PriorityQueue(maxsize=16)
+
+    target = tmp_path / "burst_same.txt"
+    target.write_text("payload", encoding="utf-8")
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+    enqueue_calls: list[str] = []
+    real_enqueue_async = daemon._enqueue_event_async
+
+    async def _gated_enqueue(
+        event: FileChangeEvent, *, skip_ignore_check: bool = False
+    ) -> bool:
+        enqueue_calls.append(event.file_path)
+        started.set()
+        await release.wait()
+        return await real_enqueue_async(event, skip_ignore_check=skip_ignore_check)
+
+    handler = DaemonFolderHandler(daemon)
+    with (
+        mock.patch.object(daemon, "_enqueue_event_async", side_effect=_gated_enqueue),
+        mock.patch.object(daemon, "_load_jev_classifier", return_value=None),
+    ):
+        handler.on_any_event(FileCreatedEvent(str(target)))
+        handler.on_any_event(FileCreatedEvent(str(target)))
+        handler.on_any_event(FileCreatedEvent(str(target)))
+
+        await asyncio.wait_for(started.wait(), timeout=2.0)
+        assert len(daemon._observer_enqueue_tasks) == 1
+        assert len(daemon._in_flight_enqueue_paths) == 1
+
+        release.set()
+        deadline = time.monotonic() + 2.0
+        while daemon._observer_enqueue_tasks and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+
+    assert len(enqueue_calls) == 1
+    assert daemon._event_queue.qsize() == 1
+    assert len(daemon._in_flight_enqueue_paths) == 0
+    outcomes = [e["outcome"] for e in daemon.get_recent_events()["events"]]
+    assert outcomes.count("skipped") == 2
+
+
+@pytest.mark.anyio
+async def test_observer_on_any_event_enforces_overflow_capacity_cap(tmp_path):
+    """Pending observer enqueue tasks are capped at max_queue_capacity and overflow is dropped."""
+    from app.config import AppSettings
+
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    settings.DEDUP_WINDOW = 0.0
+    settings.MAX_QUEUE_CAPACITY = 2
+    daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
+    daemon.state = DaemonState.RUNNING
+    daemon._event_loop = asyncio.get_running_loop()
+    daemon._event_queue = asyncio.PriorityQueue(maxsize=2)
+
+    files = []
+    for idx in range(5):
+        fp = tmp_path / f"burst_{idx}.txt"
+        fp.write_text(f"payload {idx}", encoding="utf-8")
+        files.append(fp)
+
+    release = asyncio.Event()
+    started_count = 0
+    both_started = asyncio.Event()
+    real_enqueue_async = daemon._enqueue_event_async
+
+    async def _gated_enqueue(
+        event: FileChangeEvent, *, skip_ignore_check: bool = False
+    ) -> bool:
+        nonlocal started_count
+        started_count += 1
+        if started_count >= 2:
+            both_started.set()
+        await release.wait()
+        return await real_enqueue_async(event, skip_ignore_check=skip_ignore_check)
+
+    handler = DaemonFolderHandler(daemon)
+    with (
+        mock.patch.object(daemon, "_enqueue_event_async", side_effect=_gated_enqueue),
+        mock.patch.object(daemon, "_load_jev_classifier", return_value=None),
+    ):
+        for fp in files:
+            handler.on_any_event(FileCreatedEvent(str(fp)))
+
+        await asyncio.wait_for(both_started.wait(), timeout=2.0)
+        assert len(daemon._observer_enqueue_tasks) == 2
+        assert len(daemon._in_flight_enqueue_paths) == 2
+
+        release.set()
+        deadline = time.monotonic() + 2.0
+        while daemon._observer_enqueue_tasks and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+
+    assert started_count == 2
+    assert daemon._event_queue.qsize() == 2
+    assert len(daemon._in_flight_enqueue_paths) == 0
+    outcomes = [e["outcome"] for e in daemon.get_recent_events()["events"]]
+    assert outcomes.count("dropped") == 3
+
+
+def test_observer_on_any_event_falls_back_synchronously_without_running_loop(tmp_path):
+    """When _event_loop is None or not running, on_any_event falls back synchronously to enqueue_event."""
+    from types import SimpleNamespace
+
+    from app.config import AppSettings
+
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    settings.DEDUP_WINDOW = 0.0
+    daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
+    daemon.state = DaemonState.RUNNING
+    daemon._event_queue = asyncio.PriorityQueue(maxsize=10)
+
+    f1 = tmp_path / "sync_none.txt"
+    f2 = tmp_path / "sync_stopped.txt"
+    f1.write_text("one", encoding="utf-8")
+    f2.write_text("two", encoding="utf-8")
+
+    fake_jev = mock.MagicMock()
+    fake_jev.classify.return_value = SimpleNamespace(
+        archival_priority=2, archival_priority_score=0.75
+    )
+
+    handler = DaemonFolderHandler(daemon)
+    with mock.patch.object(daemon, "_load_jev_classifier", return_value=fake_jev):
+        # Case 1: _event_loop is None
+        daemon._event_loop = None
+        handler.on_any_event(FileCreatedEvent(str(f1)))
+        assert daemon._event_queue.qsize() == 1
+
+        # Case 2: _event_loop exists but is not running
+        stopped_loop = asyncio.new_event_loop()
+        try:
+            daemon._event_loop = stopped_loop
+            handler.on_any_event(FileCreatedEvent(str(f2)))
+            assert daemon._event_queue.qsize() == 2
+        finally:
+            stopped_loop.close()
+
+    prio1, _seq1, ev1 = daemon._event_queue.get_nowait()
+    prio2, _seq2, ev2 = daemon._event_queue.get_nowait()
+    assert prio1 == (2, -0.75)
+    assert prio2 == (2, -0.75)
+    assert {ev1.file_path, ev2.file_path} == {str(f1), str(f2)}
+
+
+def test_observer_enqueue_tasks_cancelled_on_stop_and_closed_loop_suppressed(
+    tmp_path,
+):
+    """stop() cancels pending observer enqueue tasks and concurrent loop close suppresses RuntimeError."""
+    import threading
+
+    from app.config import AppSettings
+
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
+    daemon.state = DaemonState.RUNNING
+
+    bg_loop = asyncio.new_event_loop()
+    loop_ready = threading.Event()
+    started = threading.Event()
+
+    def _run_bg_loop() -> None:
+        asyncio.set_event_loop(bg_loop)
+        daemon._event_loop = bg_loop
+        daemon._event_queue = asyncio.PriorityQueue(maxsize=10)
+        bg_loop.call_soon(loop_ready.set)
+        try:
+            bg_loop.run_forever()
+        finally:
+            pending = [t for t in asyncio.all_tasks(bg_loop) if not t.done()]
+            for t in pending:
+                t.cancel()
+            if pending:
+                bg_loop.run_until_complete(
+                    asyncio.gather(*pending, return_exceptions=True)
+                )
+            bg_loop.close()
+
+    bg_thread = threading.Thread(target=_run_bg_loop, daemon=True)
+    bg_thread.start()
+    assert loop_ready.wait(timeout=2.0)
+
+    target = tmp_path / "cancel_me.txt"
+    target.write_text("pending", encoding="utf-8")
+
+    async def _slow_enqueue(_event: FileChangeEvent, **_kwargs: object) -> bool:
+        started.set()
+        await asyncio.sleep(30.0)
+        return True
+
+    handler = DaemonFolderHandler(daemon)
+    try:
+        with mock.patch.object(
+            daemon, "_enqueue_event_async", side_effect=_slow_enqueue
+        ):
+            handler.on_any_event(FileCreatedEvent(str(target)))
+            assert started.wait(timeout=2.0)
+            with daemon._lock:
+                assert len(daemon._observer_enqueue_tasks) == 1
+                assert len(daemon._in_flight_enqueue_paths) == 1
+                tracked_task = next(iter(daemon._observer_enqueue_tasks))
+
+            daemon.stop()
+    finally:
+        if bg_loop.is_running():
+            bg_loop.call_soon_threadsafe(bg_loop.stop)
+        bg_thread.join(timeout=3.0)
+
+    assert tracked_task.cancelled() or tracked_task.done()
+    assert len(daemon._observer_enqueue_tasks) == 0
+    assert len(daemon._in_flight_enqueue_paths) == 0
+
+    # Concurrent loop close during call_soon_threadsafe suppresses RuntimeError cleanly
+    daemon.state = DaemonState.RUNNING
+    closing_loop = mock.MagicMock()
+    closing_loop.is_closed.return_value = False
+    closing_loop.is_running.return_value = True
+    closing_loop.call_soon_threadsafe.side_effect = RuntimeError("Event loop is closed")
+    daemon._event_loop = closing_loop
+
+    assert (
+        daemon._schedule_observer_enqueue(
+            FileChangeEvent(event_type="created", file_path=str(target))
+        )
+        is False
+    )
+    assert len(daemon._in_flight_enqueue_paths) == 0
