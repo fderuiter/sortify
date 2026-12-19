@@ -2715,6 +2715,11 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
 
         logger.info(f"Starting continuous watchdog daemon for: {self.base_dir}")
 
+        # Warm up heavy fast-path office/PDF parser imports off the startup critical path
+        from app.core.sensitivity_evaluator import warmup_fast_snippet_parsers
+
+        warmup_fast_snippet_parsers(background=True)
+
         # Launch background asyncio event loop & worker pool
         self._start_pipeline_event_loop()
 

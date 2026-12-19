@@ -992,8 +992,10 @@ class SharedModelRegistry:
                 return self._models[model_id]
 
             from app.core.jev_classifier import JevClassifierEngine
+            from app.core.sensitivity_evaluator import warmup_fast_snippet_parsers
 
             engine = JevClassifierEngine()
+            warmup_fast_snippet_parsers(background=True)
             with self._lock:
                 self._models[model_id] = engine
             return engine

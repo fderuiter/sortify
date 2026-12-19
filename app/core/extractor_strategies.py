@@ -580,13 +580,27 @@ class _BoundedTextAccumulator:
         return self.separator.join(self.lines)
 
 
-def _extract_docx_table_lines(table: Any) -> list[str]:
+def _extract_docx_table_lines(
+    table: Any,
+    *,
+    max_chars: int | None = None,
+    deadline: float | None = None,
+) -> list[str]:
     """Extract non-empty row lines from a Word table including nested tables."""
     row_lines: list[str] = []
     seen_tc_ids: set[int] = set()
     seen_tc_refs: list[Any] = []
+    total_chars = 0
 
-    for row in getattr(table, "rows", ()):
+    for row_idx, row in enumerate(getattr(table, "rows", ())):
+        if (
+            deadline is not None
+            and (row_idx & 15) == 0
+            and time.perf_counter() >= deadline
+        ):
+            break
+        if max_chars is not None and total_chars >= max_chars:
+            break
         cell_parts: list[str] = []
         for cell in getattr(row, "cells", ()):
             tc = getattr(cell, "_tc", None)
@@ -610,85 +624,253 @@ def _extract_docx_table_lines(table: Any) -> list[str]:
 
             nested_lines: list[str] = []
             for nested in nested_tables:
-                nested_lines.extend(_extract_docx_table_lines(nested))
+                remaining = (
+                    max(0, max_chars - total_chars) if max_chars is not None else None
+                )
+                if remaining == 0:
+                    break
+                nested_lines.extend(
+                    _extract_docx_table_lines(
+                        nested,
+                        max_chars=remaining,
+                        deadline=deadline,
+                    )
+                )
 
             combined_cell = " ".join([*para_texts, *nested_lines]).strip()
             if combined_cell:
                 cell_parts.append(combined_cell)
 
         if cell_parts:
-            row_lines.append(" ".join(cell_parts))
+            line = " ".join(cell_parts)
+            row_lines.append(line)
+            total_chars += len(line) + 1
 
     return row_lines
 
 
-def _extract_docx_hf_block(hf_container: Any) -> str:
+def _extract_docx_hf_block(
+    hf_container: Any,
+    *,
+    max_chars: int | None = None,
+    deadline: float | None = None,
+) -> str:
     """Extract text from a Word section header or footer container."""
-    parts = [
-        p.text.strip()
-        for p in getattr(hf_container, "paragraphs", ())
-        if isinstance(getattr(p, "text", None), str) and p.text.strip()
-    ]
-    for tbl in getattr(hf_container, "tables", ()):
-        parts.extend(_extract_docx_table_lines(tbl))
+    parts: list[str] = []
+    total_chars = 0
+    for p in getattr(hf_container, "paragraphs", ()):
+        if deadline is not None and time.perf_counter() >= deadline:
+            break
+        text = getattr(p, "text", None)
+        if isinstance(text, str):
+            stripped = text.strip()
+            if stripped:
+                parts.append(stripped)
+                total_chars += len(stripped) + 1
+                if max_chars is not None and total_chars >= max_chars:
+                    break
+    if max_chars is None or total_chars < max_chars:
+        for tbl in getattr(hf_container, "tables", ()):
+            if deadline is not None and time.perf_counter() >= deadline:
+                break
+            remaining = (
+                max(0, max_chars - total_chars) if max_chars is not None else None
+            )
+            if remaining == 0:
+                break
+            tbl_lines = _extract_docx_table_lines(
+                tbl, max_chars=remaining, deadline=deadline
+            )
+            for line in tbl_lines:
+                parts.append(line)
+                total_chars += len(line) + 1
+                if max_chars is not None and total_chars >= max_chars:
+                    break
+            if max_chars is not None and total_chars >= max_chars:
+                break
     return "\n".join(parts).strip()
 
 
-def _extract_docx_text(source: Any, max_chars: int | None = None) -> str:
+def _extract_docx_text(
+    source: Any,
+    max_chars: int | None = None,
+    *,
+    deadline: float | None = None,
+) -> str:
     """Extract headers, body paragraphs, nested tables, and footers from a DOCX source."""
+    if deadline is not None and time.perf_counter() >= deadline:
+        return ""
+
     from docx import Document
 
     doc = Document(source)
 
-    header_blocks: list[str] = []
-    footer_blocks: list[str] = []
-    seen_headers: set[str] = set()
-    seen_footers: set[str] = set()
+    if max_chars is None and deadline is None:
+        header_blocks: list[str] = []
+        footer_blocks: list[str] = []
+        seen_headers: set[str] = set()
+        seen_footers: set[str] = set()
 
-    for sec_idx, section in enumerate(getattr(doc, "sections", ())):
+        for sec_idx, section in enumerate(getattr(doc, "sections", ())):
+            diff_first = (
+                getattr(section, "different_first_page_header_footer", False) is True
+            )
+            for kind, blocks, seen in (
+                ("header", header_blocks, seen_headers),
+                ("footer", footer_blocks, seen_footers),
+            ):
+                attrs = (
+                    (kind, f"first_page_{kind}", f"even_page_{kind}")
+                    if diff_first
+                    else (kind, f"even_page_{kind}")
+                )
+                for attr in attrs:
+                    hf = getattr(section, attr, None)
+                    if hf is None or (
+                        sec_idx > 0
+                        and getattr(hf, "is_linked_to_previous", False) is True
+                    ):
+                        continue
+                    block = _extract_docx_hf_block(hf)
+                    if block and block not in seen:
+                        seen.add(block)
+                        blocks.append(block)
+
+        raw_paragraphs = [
+            p.text
+            for p in getattr(doc, "paragraphs", ())
+            if isinstance(getattr(p, "text", None), str)
+        ]
+
+        table_lines: list[str] = []
+        for tbl in getattr(doc, "tables", ()):
+            table_lines.extend(_extract_docx_table_lines(tbl))
+
+        if not header_blocks and not table_lines and not footer_blocks:
+            return "\n".join(raw_paragraphs)
+        body_paragraphs = [t for t in raw_paragraphs if t.strip()]
+        return "\n".join(
+            [*header_blocks, *body_paragraphs, *table_lines, *footer_blocks]
+        )
+
+    # Bounded / deadline-aware extraction: headers -> body paragraphs -> tables -> footers
+    parts: list[str] = []
+    total_chars = 0
+    budget = max_chars
+
+    def _reached_limit() -> bool:
+        if budget is not None and total_chars >= budget:
+            return True
+        return deadline is not None and time.perf_counter() >= deadline
+
+    def _append_piece(piece: str) -> bool:
+        nonlocal total_chars
+        if not piece:
+            return not _reached_limit()
+        sep_len = 1 if parts else 0
+        if budget is not None and total_chars + sep_len + len(piece) >= budget:
+            remaining = budget - total_chars - sep_len
+            if remaining > 0:
+                parts.append(piece[:remaining])
+            total_chars = budget
+            return False
+        parts.append(piece)
+        total_chars += sep_len + len(piece)
+        return not _reached_limit()
+
+    def _remaining_budget() -> int | None:
+        return max(0, budget - total_chars) if budget is not None else None
+
+    sections = list(getattr(doc, "sections", ()))
+
+    # 1. Headers
+    seen_headers: set[str] = set()
+    for sec_idx, section in enumerate(sections):
+        if _reached_limit():
+            break
         diff_first = (
             getattr(section, "different_first_page_header_footer", False) is True
         )
-        for kind, blocks, seen in (
-            ("header", header_blocks, seen_headers),
-            ("footer", footer_blocks, seen_footers),
-        ):
+        attrs = (
+            ("header", "first_page_header", "even_page_header")
+            if diff_first
+            else ("header", "even_page_header")
+        )
+        for attr in attrs:
+            if _reached_limit():
+                break
+            hf = getattr(section, attr, None)
+            if hf is None or (
+                sec_idx > 0 and getattr(hf, "is_linked_to_previous", False) is True
+            ):
+                continue
+            block = _extract_docx_hf_block(
+                hf, max_chars=_remaining_budget(), deadline=deadline
+            )
+            if block and block not in seen_headers:
+                seen_headers.add(block)
+                if not _append_piece(block):
+                    break
+
+    # 2. Body paragraphs
+    if not _reached_limit():
+        for idx, p in enumerate(getattr(doc, "paragraphs", ())):
+            if (
+                deadline is not None
+                and (idx & 31) == 0
+                and time.perf_counter() >= deadline
+            ):
+                break
+            text = getattr(p, "text", None)
+            if isinstance(text, str) and text.strip():
+                if not _append_piece(text):
+                    break
+
+    # 3. Tables
+    if not _reached_limit():
+        for tbl in getattr(doc, "tables", ()):
+            if _reached_limit():
+                break
+            tbl_lines = _extract_docx_table_lines(
+                tbl, max_chars=_remaining_budget(), deadline=deadline
+            )
+            for line in tbl_lines:
+                if not _append_piece(line):
+                    break
+
+    # 4. Footers
+    if not _reached_limit():
+        seen_footers: set[str] = set()
+        for sec_idx, section in enumerate(sections):
+            if _reached_limit():
+                break
+            diff_first = (
+                getattr(section, "different_first_page_header_footer", False) is True
+            )
             attrs = (
-                (kind, f"first_page_{kind}", f"even_page_{kind}")
+                ("footer", "first_page_footer", "even_page_footer")
                 if diff_first
-                else (kind, f"even_page_{kind}")
+                else ("footer", "even_page_footer")
             )
             for attr in attrs:
+                if _reached_limit():
+                    break
                 hf = getattr(section, attr, None)
                 if hf is None or (
                     sec_idx > 0 and getattr(hf, "is_linked_to_previous", False) is True
                 ):
                     continue
-                block = _extract_docx_hf_block(hf)
-                if block and block not in seen:
-                    seen.add(block)
-                    blocks.append(block)
+                block = _extract_docx_hf_block(
+                    hf, max_chars=_remaining_budget(), deadline=deadline
+                )
+                if block and block not in seen_footers:
+                    seen_footers.add(block)
+                    if not _append_piece(block):
+                        break
 
-    raw_paragraphs = [
-        p.text
-        for p in getattr(doc, "paragraphs", ())
-        if isinstance(getattr(p, "text", None), str)
-    ]
-
-    table_lines: list[str] = []
-    for tbl in getattr(doc, "tables", ()):
-        table_lines.extend(_extract_docx_table_lines(tbl))
-
-    if not header_blocks and not table_lines and not footer_blocks:
-        combined = "\n".join(raw_paragraphs)
-    else:
-        body_paragraphs = [t for t in raw_paragraphs if t.strip()]
-        combined = "\n".join(
-            [*header_blocks, *body_paragraphs, *table_lines, *footer_blocks]
-        )
-
-    if max_chars is not None and len(combined) > max_chars:
-        return combined[:max_chars]
+    combined = "\n".join(parts)
+    if budget is not None and len(combined) > budget:
+        return combined[:budget]
     return combined
 
 
@@ -910,16 +1092,27 @@ def _stream_openpyxl_workbook(
     max_chars: int = 50000,
     skip_empty_rows: bool = False,
     separator: str = "\n",
+    max_scanned_rows: int | None = None,
+    deadline: float | None = None,
 ) -> tuple[str, _BoundedTextAccumulator]:
     """Stream openpyxl worksheet rows in binary read-only mode within sheet, row, and character budgets."""
     import openpyxl
 
+    effective_scan_limit = (
+        max_scanned_rows if max_scanned_rows is not None else max_rows
+    )
+    extra_bounds: dict[str, Any] = {"max_sheets": max_sheets}
+    if max_scanned_rows is not None:
+        extra_bounds["max_scanned_rows"] = max_scanned_rows
     acc = _BoundedTextAccumulator(
         max_rows=max_rows,
         max_chars=max_chars,
         separator=separator,
-        extra_bounds={"max_sheets": max_sheets},
+        extra_bounds=extra_bounds,
     )
+    if deadline is not None and time.perf_counter() >= deadline:
+        acc._mark_truncated("SLA_BUDGET_EXCEEDED")
+        return acc.render(), acc
     with open(file_path, "rb") as f:
         wb = openpyxl.load_workbook(f, read_only=True, data_only=True)
         try:
@@ -927,12 +1120,30 @@ def _stream_openpyxl_workbook(
             if len(all_sheets) > max_sheets:
                 acc._mark_truncated("MAX_SHEETS_EXCEEDED")
             for sheet_name in all_sheets[:max_sheets]:
+                if deadline is not None and time.perf_counter() >= deadline:
+                    acc._mark_truncated("SLA_BUDGET_EXCEEDED")
+                    break
                 if acc.total_chars >= acc.max_chars:
                     acc._mark_truncated("MAX_CHARACTERS_EXCEEDED")
                     break
                 sheet = wb[sheet_name]
                 acc.reset_rows()
+                scanned_rows = 0
                 for row in sheet.iter_rows(values_only=True):
+                    if (
+                        deadline is not None
+                        and (scanned_rows & 31) == 0
+                        and time.perf_counter() >= deadline
+                    ):
+                        acc._mark_truncated("SLA_BUDGET_EXCEEDED")
+                        break
+                    if (
+                        effective_scan_limit is not None
+                        and scanned_rows >= effective_scan_limit
+                    ):
+                        acc._mark_truncated("MAX_ROWS_EXCEEDED")
+                        break
+                    scanned_rows += 1
                     row_str = " ".join(
                         str(cell) for cell in row if cell is not None
                     ).strip()
