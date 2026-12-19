@@ -41,6 +41,7 @@ from app.core.migrations import (
 )
 from app.core.moves import (
     _migrate_moves_dst_index,
+    _migrate_moves_path_fts,
     _migrate_moves_pending_state_index,
     _migrate_moves_retry_dead_letter,
     _migrate_session_summary_meta,
@@ -206,6 +207,11 @@ STORE_MIGRATIONS = (
         12,
         "moves_retry_dead_letter",
         _migrate_moves_retry_dead_letter,
+    ),
+    Migration(
+        13,
+        "moves_path_fts",
+        _migrate_moves_path_fts,
     ),
 )
 

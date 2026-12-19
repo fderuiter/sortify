@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "a68de4f1d60f853bb6eadc1a9fc05fa429051194606d6666b81468e20457c564"
+    "checksum": "7865a6cbac6eef0bc616278b2b295652e8764913f226488ccca515ccc3948c07"
   },
   "classes": [
     {
@@ -36,6 +36,34 @@
         }
       ],
       "returns": "bool"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "count_session_moves",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "query"
+        },
+        {
+          "annotation": "Any",
+          "default": "None",
+          "name": "store"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "history_db_path"
+        },
+        {
+          "annotation": "Collection[str] | None",
+          "default": "None",
+          "name": "session_ids"
+        }
+      ],
+      "returns": "dict[str, int]"
     },
     {
       "async": false,

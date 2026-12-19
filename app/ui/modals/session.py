@@ -2570,7 +2570,7 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
         self._rollback_pipeline: Any = None
         self._search_query: str = ""
         self._status_filter: str = "ALL"
-        self._search_matches_by_session: dict[str, list[dict[str, Any]]] | None = None
+        self._search_match_counts_by_session: dict[str, int] | None = None
         self._session_moves_cache: dict[str, list[dict[str, Any]]] = {}
         self._search_debounce_timer: Any = None
         self._search_generation: int = 0
@@ -2836,13 +2836,13 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
         except (QueryError, AppError, ScreenError):
             return
 
-        matches_map = self._search_matches_by_session
+        match_counts = self._search_match_counts_by_session
         visible: list[dict[str, Any]] = []
         for s in self.sessions:
             if not self._session_matches_status_filter(s):
                 continue
             sid = str(s.get("session_id") or "")
-            if matches_map is not None and sid not in matches_map:
+            if match_counts is not None and match_counts.get(sid, 0) <= 0:
                 continue
             visible.append(s)
         self.filtered_sessions = visible
@@ -2966,7 +2966,7 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
         generation = self._search_generation
 
         if not query:
-            self._search_matches_by_session = None
+            self._search_match_counts_by_session = None
             self._rebuild_sessions_table(preferred_sid=self.selected_session_id)
             return
 
@@ -2984,22 +2984,23 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
         db_paths: tuple[str, ...],
         session_ids: tuple[str, ...],
     ) -> None:
-        """Query canonical ``moves`` (with legacy fallback) off the UI thread."""
-        from app.core.session_catalog import search_session_moves
+        """Count matching canonical ``moves`` (with legacy fallback) off the UI thread."""
+        from app.core.session_catalog import count_session_moves
 
-        combined: dict[str, list[dict[str, Any]]] = {}
+        combined: dict[str, int] = {}
         try:
             if db_paths:
                 for db_p in db_paths:
-                    part = search_session_moves(
+                    part = count_session_moves(
                         query,
                         history_db_path=db_p,
                         session_ids=session_ids,
                     )
-                    for sid, rows in part.items():
-                        combined.setdefault(sid, []).extend(rows)
+                    for sid, count in part.items():
+                        if count > 0:
+                            combined[sid] = combined.get(sid, 0) + count
             else:
-                combined = search_session_moves(
+                combined = count_session_moves(
                     query,
                     session_ids=session_ids if session_ids else None,
                 )
@@ -3026,23 +3027,22 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
         self,
         generation: int,
         query: str,
-        matches_by_session: dict[str, list[dict[str, Any]]],
+        match_counts_by_session: dict[str, int],
     ) -> None:
-        """Apply background move search results on the UI thread."""
+        """Apply background move search counts on the UI thread."""
         if (
             not (self.is_mounted and self.is_attached)
             or generation != self._search_generation
         ):
             return
-        self._search_matches_by_session = matches_by_session
+        self._search_match_counts_by_session = match_counts_by_session
         self._rebuild_sessions_table(preferred_sid=self.selected_session_id)
         match_sessions = len(self.filtered_sessions)
+        visible_sids = {str(s.get("session_id") or "") for s in self.filtered_sessions}
         total_moves = sum(
-            len(matches_map_rows)
-            for sid, matches_map_rows in matches_by_session.items()
-            if any(
-                str(s.get("session_id") or "") == sid for s in self.filtered_sessions
-            )
+            count
+            for sid, count in match_counts_by_session.items()
+            if sid in visible_sids
         )
         self.announce(
             f"Search '{query}' matched {total_moves} move(s) across {match_sessions} session(s)."
@@ -3234,22 +3234,14 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
             (target or {}).get("base_dir") or self.base_dir or ""
         ).strip()
         query = self._search_query.strip()
-        query_lower = query.lower()
+        query_norm = query.replace("\\", "/").lower()
 
         matched_step_ids: set[str] = set()
-        if query:
-            if (
-                self._search_matches_by_session is not None
-                and session_id in self._search_matches_by_session
-            ):
-                matched_step_ids = {
-                    str(m.get("step_id"))
-                    for m in self._search_matches_by_session[session_id]
-                }
+        if query_norm:
             for item in moves:
-                src_s = str(item.get("source_path") or "")
-                dst_s = str(item.get("target_path") or "")
-                if query_lower in src_s.lower() or query_lower in dst_s.lower():
+                src_s = str(item.get("source_path") or "").replace("\\", "/").lower()
+                dst_s = str(item.get("target_path") or "").replace("\\", "/").lower()
+                if query_norm in src_s or query_norm in dst_s:
                     matched_step_ids.add(str(item.get("step_id")))
 
         if query:

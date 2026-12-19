@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "39fd4a37d637be5567906479274bc80371c63bde7b1a1d89ef02479f0ba2c07b"
+    "checksum": "0c810b0c3213f46b7d74655961caa52d1bc2f17ef4ea3d5cc77017e60a078ed0"
   },
   "classes": [
     {
@@ -597,6 +597,34 @@
     }
   ],
   "functions": [
+    {
+      "async": false,
+      "decorators": [],
+      "name": "count_moves_by_path",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "db_path"
+        },
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "query"
+        },
+        {
+          "annotation": "Iterable[str] | None",
+          "default": "None",
+          "name": "session_ids"
+        },
+        {
+          "annotation": "bool",
+          "default": "True",
+          "name": "exclude_snapshot_sessions"
+        }
+      ],
+      "returns": "dict[str, int]"
+    },
     {
       "async": false,
       "decorators": [],
