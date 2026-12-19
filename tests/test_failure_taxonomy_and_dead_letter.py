@@ -504,7 +504,7 @@ def test_persisted_failed_audit_report_and_modal_surface_dead_letter_and_remedia
 def test_rollback_outcome_populates_failure_classification():
     """RollbackOutcome classifies failed SortResult and exceptions with remediation guidance."""
     result = SortResult(
-        moved=[("a.txt", "a.txt")],
+        moved=["a.txt"],
         failed=[("b.txt", "Target file missing at sorted path")],
         summary={
             "restored": 1,
