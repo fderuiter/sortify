@@ -39,11 +39,35 @@ def register_subparser(subparsers: argparse._SubParsersAction) -> None:
         help="Optional explicit destination file path for the scrubbed diagnostics report",
     )
 
-    diag_subparsers.add_parser(
+    p_doctor = diag_subparsers.add_parser(
         "doctor",
         parents=[build_global_subparser_parent()],
-        help="Check local log, config, database, and AI model status without leaking secrets",
+        help="Check local log, config, database, and AI runtime status without leaking secrets",
     )
+    p_doctor.add_argument(
+        "--strict",
+        action="store_true",
+        default=False,
+        help="Treat missing or fallback optional AI runtimes as degraded (exit code 1)",
+    )
+
+
+def _format_remediation_hint(check: dict[str, object]) -> str | None:
+    """Format a concise one-line remediation hint for non-ok checks."""
+    if check.get("status") == "ok":
+        return None
+    remediation = check.get("remediation")
+    if not isinstance(remediation, dict):
+        return None
+    summary = str(remediation.get("summary") or "").strip()
+    cli_command = str(remediation.get("cli_command") or "").strip()
+    if summary and cli_command:
+        return f"    Hint: {summary} (run: {cli_command})"
+    if summary:
+        return f"    Hint: {summary}"
+    if cli_command:
+        return f"    Hint: run `{cli_command}`"
+    return None
 
 
 def handle_diagnostics_command(args: argparse.Namespace, settings: AppSettings) -> bool:
@@ -89,7 +113,8 @@ def handle_diagnostics_command(args: argparse.Namespace, settings: AppSettings) 
     if action == "doctor":
         from app.core.diagnostics import collect_doctor_report
 
-        report = collect_doctor_report(settings=settings)
+        strict = bool(getattr(args, "strict", False))
+        report = collect_doctor_report(settings=settings, strict=strict)
         if is_json:
             print(json.dumps(report, indent=2))
         elif not quiet:
@@ -98,22 +123,41 @@ def handle_diagnostics_command(args: argparse.Namespace, settings: AppSettings) 
             cfg_c = checks.get("config", {})
             db_c = checks.get("database", {})
             mdl_c = checks.get("model", {})
+            gen_c = checks.get("generative_naming", {})
+            ocr_c = checks.get("easyocr", {})
+            wh_c = checks.get("whisper", {})
             print(f"Diagnostics Doctor Status: {report.get('status', 'unknown')}")
-            print(
-                f"  Log:      {log_c.get('status', 'unknown')} ({log_c.get('path', '')})"
-            )
-            print(
-                f"  Config:   {cfg_c.get('status', 'unknown')} "
-                f"(path={cfg_c.get('path', '')})"
-            )
-            print(
-                f"  Database: {db_c.get('status', 'unknown')} ({db_c.get('path', '')})"
-            )
-            print(
-                f"  Model:    {mdl_c.get('status', 'unknown')} "
-                f"({mdl_c.get('ai_state', 'unknown')}, verified={mdl_c.get('verified', False)})"
-            )
-        sys.exit(0)
+            rows: list[tuple[str, dict[str, object], str]] = [
+                ("Log:       ", log_c, f"({log_c.get('path', '')})"),
+                ("Config:    ", cfg_c, f"(path={cfg_c.get('path', '')})"),
+                ("Database:  ", db_c, f"({db_c.get('path', '')})"),
+                (
+                    "Model:     ",
+                    mdl_c,
+                    f"({mdl_c.get('ai_state', 'unknown')}, verified={mdl_c.get('verified', False)})",
+                ),
+                (
+                    "Generative:",
+                    gen_c,
+                    f"({gen_c.get('runtime_status', 'unknown')}, llama_cpp={gen_c.get('llama_cpp_available', False)})",
+                ),
+                (
+                    "EasyOCR:   ",
+                    ocr_c,
+                    f"({ocr_c.get('runtime_status', 'unknown')}, weights={ocr_c.get('weights_present', False)})",
+                ),
+                (
+                    "Whisper:   ",
+                    wh_c,
+                    f"({wh_c.get('runtime_status', 'unknown')}, ffmpeg={wh_c.get('ffmpeg_available', False)})",
+                ),
+            ]
+            for label, check_data, suffix in rows:
+                print(f"  {label} {check_data.get('status', 'unknown')} {suffix}")
+                hint = _format_remediation_hint(check_data)
+                if hint:
+                    print(hint)
+        sys.exit(1 if report.get("status") == "degraded" else 0)
 
     emit_cli_error(
         "Missing diagnostics action. Use 'diagnostics export' or 'diagnostics doctor'.",

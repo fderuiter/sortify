@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "eaf141fb8a87bb8f3f3790a0e5c162e7da52a15dbda0d2ad4bc219dcc38b33d2"
+    "checksum": "1bb3fe1b9dd063981c1b916e7c6e278fea35c85948c282c6dc10c8be3573683d"
   },
   "classes": [],
   "cli": [
@@ -45,10 +45,22 @@
       ],
       "caller": "diag_subparsers",
       "keywords": {
-        "help": "Check local log, config, database, and AI model status without leaking secrets",
+        "help": "Check local log, config, database, and AI runtime status without leaking secrets",
         "parents": "[build_global_subparser_parent()]"
       },
       "method": "add_parser"
+    },
+    {
+      "args": [
+        "--strict"
+      ],
+      "caller": "p_doctor",
+      "keywords": {
+        "action": "store_true",
+        "default": false,
+        "help": "Treat missing or fallback optional AI runtimes as degraded (exit code 1)"
+      },
+      "method": "add_argument"
     }
   ],
   "functions": [

@@ -2191,8 +2191,8 @@ usage: sortify diagnostics [-h]
 positional arguments:
   {export,doctor}       Diagnostics actions
     export              Export a redacted 0o600 diagnostic log report
-    doctor              Check local log, config, database, and AI model status
-                        without leaking secrets
+    doctor              Check local log, config, database, and AI runtime
+                        status without leaking secrets
 
 options:
   -h, --help            show this help message and exit
@@ -2273,7 +2273,7 @@ usage: sortify diagnostics doctor [-h]
                                   [--accept-ai-consent | --decline-ai-consent]
                                   [--defer-model-download]
                                   [--prefetch-without-runtime] [--skip-wizard]
-                                  [--non-interactive]
+                                  [--non-interactive] [--strict]
 
 options:
   -h, --help            show this help message and exit
@@ -2301,6 +2301,8 @@ options:
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
+  --strict              Treat missing or fallback optional AI runtimes as
+                        degraded (exit code 1)
 ```
 
 ##### `ledger`

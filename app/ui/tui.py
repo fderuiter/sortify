@@ -3673,6 +3673,19 @@ class AutoSorterTUI(
 
         self.push_screen(TroubleshootingHelpModal(anchor=anchor))
 
+    def action_run_diagnostics_doctor(self) -> None:
+        """Open troubleshooting help with the Live System Health panel focused."""
+        if _is_screen_instance(
+            self.screen, "app.ui.modals.help", "TroubleshootingHelpModal"
+        ):
+            refresh_fn = getattr(self.screen, "action_refresh_health", None)
+            if callable(refresh_fn):
+                refresh_fn()
+            return
+        from app.ui.modals.help import TroubleshootingHelpModal
+
+        self.push_screen(TroubleshootingHelpModal(focus_health=True))
+
     async def action_export_diagnostics(self) -> str | None:
         """Export scrubbed diagnostic logs to a secure ``0o600`` file."""
         if getattr(self, "_diagnostics_export_in_flight", False):

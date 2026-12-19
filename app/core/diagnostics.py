@@ -348,12 +348,389 @@ def _inspect_file_check(path_value: str | Path | None) -> dict[str, Any]:
         }
 
 
+def _build_remediation(
+    summary: str,
+    *,
+    cli_command: str | None = None,
+    tui_action: str | None = None,
+    anchor: str = "model-download-failures",
+) -> dict[str, str | None]:
+    """Build a structured remediation entry for a doctor check."""
+    return {
+        "summary": summary,
+        "cli_command": cli_command,
+        "tui_action": tui_action,
+        "anchor": anchor,
+    }
+
+
+def _remediation_for_file_check(
+    kind: str,
+    status: str,
+) -> dict[str, str | None]:
+    """Build remediation guidance for local log, config, or database file checks."""
+    if kind == "log":
+        if status == "ok":
+            return _build_remediation(
+                "Application log is readable.",
+                cli_command="smart-autosorter diagnostics export",
+                tui_action=None,
+                anchor="session-recovery",
+            )
+        if status == "missing":
+            return _build_remediation(
+                "Log file has not been created yet; run a sort or verify LOG_FILE in Settings.",
+                cli_command="smart-autosorter diagnostics export",
+                tui_action="open_settings",
+                anchor="settings-configuration",
+            )
+        return _build_remediation(
+            "Application log is unreadable; check file permissions or update LOG_FILE in Settings.",
+            cli_command="smart-autosorter diagnostics export",
+            tui_action="open_settings",
+            anchor="settings-configuration",
+        )
+
+    if kind == "config":
+        if status == "ok":
+            return _build_remediation(
+                "Configuration file is readable.",
+                cli_command=None,
+                tui_action="open_settings",
+                anchor="settings-configuration",
+            )
+        if status == "missing":
+            return _build_remediation(
+                "Using default settings; open Settings to customize and save configuration.",
+                cli_command=None,
+                tui_action="open_settings",
+                anchor="settings-configuration",
+            )
+        return _build_remediation(
+            "Configuration file cannot be read; check permissions or update Settings.",
+            cli_command=None,
+            tui_action="open_settings",
+            anchor="settings-configuration",
+        )
+
+    if status == "ok":
+        return _build_remediation(
+            "Local history and rules database is readable.",
+            cli_command="smart-autosorter undo --list",
+            tui_action="open_active_rules",
+            anchor="session-recovery",
+        )
+    if status == "missing":
+        return _build_remediation(
+            "Database will be created on first scan or rule save; open Active Rules to manage rules.",
+            cli_command="smart-autosorter undo --list",
+            tui_action="open_active_rules",
+            anchor="session-recovery",
+        )
+    return _build_remediation(
+        "Database is unreadable; verify disk permissions and review session recovery steps.",
+        cli_command="smart-autosorter undo --list",
+        tui_action="open_active_rules",
+        anchor="session-recovery",
+    )
+
+
+def _probe_onnx_model_check(settings: Any) -> dict[str, Any]:
+    """Probe ONNX embedding runtime readiness offline."""
+    try:
+        from app.core.downloader import get_ai_runtime_state
+
+        runtime = get_ai_runtime_state(settings=settings)
+        onnx_ready = bool(runtime.get("onnxruntime_available", False))
+        verified = bool(runtime.get("verified", False))
+        ai_state = str(runtime.get("state", "unknown"))
+        status = "ok" if (verified and onnx_ready) else "fallback"
+        if status == "ok":
+            remediation = _build_remediation(
+                "ONNX embedding runtime and model weights are ready.",
+                cli_command="smart-autosorter model status",
+                tui_action="open_model_manager",
+                anchor="model-download-failures",
+            )
+        elif verified and not onnx_ready:
+            remediation = _build_remediation(
+                "ONNX weights are verified, but onnxruntime is missing; install the ml extra.",
+                cli_command="uv sync --extra ml",
+                tui_action="open_model_manager",
+                anchor="model-download-failures",
+            )
+        else:
+            anchor = (
+                "granting-consent-and-retrying-the-download"
+                if ai_state == "consent_required"
+                else "model-download-failures"
+            )
+            remediation = _build_remediation(
+                "Semantic embeddings fell back to deterministic sorting; open Model Manager to verify or download weights.",
+                cli_command="smart-autosorter model download",
+                tui_action="open_model_manager",
+                anchor=anchor,
+            )
+        return {
+            "status": status,
+            "ai_state": ai_state,
+            "badge": str(runtime.get("badge", "")),
+            "verified": verified,
+            "bundle_status": str(runtime.get("bundle_status", "unknown")),
+            "onnxruntime_available": onnx_ready,
+            "model_dir": str(runtime.get("model_dir", "")),
+            "size_bytes": int(runtime.get("size_bytes", 0) or 0),
+            "detail": str(runtime.get("detail", "")),
+            "remediation": remediation,
+        }
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError) as exc:
+        return {
+            "status": "error",
+            "ai_state": "unavailable",
+            "verified": False,
+            "onnxruntime_available": False,
+            "detail": str(exc),
+            "remediation": _build_remediation(
+                "Failed to inspect ONNX embedding runtime; open Model Manager or check logs.",
+                cli_command="smart-autosorter model status",
+                tui_action="open_model_manager",
+                anchor="model-download-failures",
+            ),
+        }
+
+
+def _probe_generative_naming_check(settings: Any) -> dict[str, Any]:
+    """Probe offline GGUF generative naming runtime readiness."""
+    try:
+        from app.core.downloader import inspect_generative_runtime_state
+
+        runtime = inspect_generative_runtime_state(settings=settings)
+        ready = bool(runtime.get("ready", False))
+        runtime_status = str(runtime.get("status", "UNKNOWN"))
+        if ready:
+            status = "ok"
+            remediation = _build_remediation(
+                "GGUF generative naming runtime is ready.",
+                cli_command="smart-autosorter model status",
+                tui_action="open_model_manager",
+                anchor="model-download-failures",
+            )
+        elif runtime_status == "NOT_CONFIGURED":
+            status = "missing"
+            remediation = _build_remediation(
+                "Configure a local .gguf model path in Model Manager to enable generative folder naming.",
+                cli_command="smart-autosorter model status",
+                tui_action="open_model_manager",
+                anchor="model-download-failures",
+            )
+        elif runtime_status == "MISSING_ML_EXTRA":
+            status = "fallback"
+            remediation = _build_remediation(
+                "GGUF weights verified, but llama-cpp-python is missing; install the ml extra.",
+                cli_command="uv sync --extra ml",
+                tui_action="open_model_manager",
+                anchor="model-download-failures",
+            )
+        else:
+            status = "fallback"
+            remediation = _build_remediation(
+                "GGUF generative weights are invalid or unavailable; update the model path in Model Manager.",
+                cli_command="smart-autosorter model status",
+                tui_action="open_model_manager",
+                anchor="model-download-failures",
+            )
+        return {
+            "status": status,
+            "ready": ready,
+            "runtime_status": runtime_status,
+            "gguf_valid": bool(runtime.get("gguf_valid", False)),
+            "llama_cpp_available": bool(runtime.get("llama_cpp_available", False)),
+            "source": str(runtime.get("source", "unconfigured")),
+            "model_path": str(runtime.get("model_path", "") or ""),
+            "configured_path": str(runtime.get("configured_path", "") or ""),
+            "gguf_file": runtime.get("gguf_file"),
+            "size_bytes": int(runtime.get("size_bytes", 0) or 0),
+            "recovery_action": runtime.get("recovery_action"),
+            "detail": str(runtime.get("detail", "")),
+            "remediation": remediation,
+        }
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError) as exc:
+        return {
+            "status": "error",
+            "ready": False,
+            "runtime_status": "UNAVAILABLE",
+            "gguf_valid": False,
+            "llama_cpp_available": False,
+            "detail": str(exc),
+            "remediation": _build_remediation(
+                "Failed to inspect GGUF generative runtime; open Model Manager to verify configuration.",
+                cli_command="smart-autosorter model status",
+                tui_action="open_model_manager",
+                anchor="model-download-failures",
+            ),
+        }
+
+
+def _probe_easyocr_check(settings: Any) -> dict[str, Any]:
+    """Probe offline EasyOCR package and local weights readiness."""
+    try:
+        from app.core.model_registry import inspect_easyocr_runtime_state
+
+        runtime = inspect_easyocr_runtime_state(settings=settings)
+        ready = bool(runtime.get("ready", False))
+        runtime_status = str(runtime.get("status", "UNKNOWN"))
+        package_available = bool(runtime.get("package_available", False))
+        weights_present = bool(runtime.get("weights_present", False))
+        if ready:
+            status = "ok"
+            remediation = _build_remediation(
+                "Offline EasyOCR runtime and weights are ready.",
+                cli_command="smart-autosorter model status",
+                tui_action="open_model_manager",
+                anchor="model-download-failures",
+            )
+        elif runtime_status == "WEIGHTS_MISSING":
+            status = "missing"
+            remediation = _build_remediation(
+                "Place offline EasyOCR .pth weights in the configured directory via Model Manager.",
+                cli_command="smart-autosorter model status",
+                tui_action="open_model_manager",
+                anchor="model-download-failures",
+            )
+        else:
+            status = "fallback"
+            remediation = _build_remediation(
+                "Install the ml extra and provision offline EasyOCR .pth weights to enable OCR.",
+                cli_command="uv sync --extra ml",
+                tui_action="open_model_manager",
+                anchor="model-download-failures",
+            )
+        return {
+            "status": status,
+            "ready": ready,
+            "runtime_status": runtime_status,
+            "package_available": package_available,
+            "weights_present": weights_present,
+            "model_dir": str(
+                runtime.get("display_dir") or runtime.get("model_dir") or ""
+            ),
+            "configured_dir": str(runtime.get("configured_dir", "") or ""),
+            "source": str(runtime.get("source", "default")),
+            "languages": list(runtime.get("languages") or []),
+            "detail": str(runtime.get("detail", "")),
+            "remediation": remediation,
+        }
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError) as exc:
+        return {
+            "status": "error",
+            "ready": False,
+            "runtime_status": "UNAVAILABLE",
+            "package_available": False,
+            "weights_present": False,
+            "detail": str(exc),
+            "remediation": _build_remediation(
+                "Failed to inspect EasyOCR runtime; open Model Manager to check OCR settings.",
+                cli_command="smart-autosorter model status",
+                tui_action="open_model_manager",
+                anchor="model-download-failures",
+            ),
+        }
+
+
+def _probe_whisper_check(settings: Any) -> dict[str, Any]:
+    """Probe offline Whisper CLI and FFmpeg binary readiness without subprocesses."""
+    try:
+        from app.core.model_registry import inspect_whisper_runtime_state
+
+        runtime = inspect_whisper_runtime_state(settings=settings)
+        ready = bool(runtime.get("ready", False))
+        runtime_status = str(runtime.get("status", "UNKNOWN"))
+        whisper_available = bool(runtime.get("whisper_available", False))
+        ffmpeg_available = bool(runtime.get("ffmpeg_available", False))
+        if ready:
+            status = "ok"
+            remediation = _build_remediation(
+                "Whisper CLI and FFmpeg are ready for offline audio transcription.",
+                cli_command="smart-autosorter model status",
+                tui_action="open_model_manager",
+                anchor="settings-configuration",
+            )
+        elif not whisper_available:
+            status = "missing"
+            remediation = _build_remediation(
+                "Install openai-whisper (ml extra) and configure whisper/ffmpeg paths in Model Manager.",
+                cli_command="uv sync --extra ml",
+                tui_action="open_model_manager",
+                anchor="settings-configuration",
+            )
+        else:
+            status = "missing"
+            remediation = _build_remediation(
+                "Install FFmpeg via your OS package manager or configure FFMPEG_PATH in Model Manager.",
+                cli_command="smart-autosorter model status",
+                tui_action="open_model_manager",
+                anchor="settings-configuration",
+            )
+        return {
+            "status": status,
+            "ready": ready,
+            "runtime_status": runtime_status,
+            "whisper_available": whisper_available,
+            "ffmpeg_available": ffmpeg_available,
+            "whisper_path": runtime.get("whisper_path"),
+            "configured_whisper_cmd": str(
+                runtime.get("configured_whisper_cmd", "") or ""
+            ),
+            "ffmpeg_path": runtime.get("ffmpeg_path"),
+            "configured_ffmpeg_path": str(
+                runtime.get("configured_ffmpeg_path", "") or ""
+            ),
+            "detail": str(runtime.get("detail", "")),
+            "remediation": remediation,
+        }
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError) as exc:
+        return {
+            "status": "error",
+            "ready": False,
+            "runtime_status": "UNAVAILABLE",
+            "whisper_available": False,
+            "ffmpeg_available": False,
+            "detail": str(exc),
+            "remediation": _build_remediation(
+                "Failed to inspect Whisper/FFmpeg runtime; open Model Manager to verify paths.",
+                cli_command="smart-autosorter model status",
+                tui_action="open_model_manager",
+                anchor="settings-configuration",
+            ),
+        }
+
+
+_AI_RUNTIME_CHECK_KEYS: tuple[str, ...] = (
+    "model",
+    "generative_naming",
+    "easyocr",
+    "whisper",
+)
+
+
 def collect_doctor_report(
     settings: Any = None,
     *,
     home_dir: str | None = None,
+    strict: bool = False,
 ) -> dict[str, Any]:
-    """Collect local environment health checks with home paths and secrets scrubbed."""
+    """Collect local environment health checks with home paths and secrets scrubbed.
+
+    Parameters
+    ----------
+    settings : Any, optional
+        Active ``AppSettings`` instance used to locate logs, config, and AI runtime paths.
+    home_dir : str | None, optional
+        Explicit home directory override for path redaction.
+    strict : bool, optional
+        When ``True``, optional AI runtimes in ``fallback`` or ``missing`` state mark
+        the overall report status as ``"degraded"``.
+    """
     try:
         resolved_app_dir = Path(get_app_dir())
     except (OSError, ValueError, RuntimeError):
@@ -363,6 +740,9 @@ def collect_doctor_report(
         resolved_app_dir / "autosorter.log"
     )
     log_check = _inspect_file_check(log_path)
+    log_check["remediation"] = _remediation_for_file_check(
+        "log", str(log_check.get("status", "missing"))
+    )
 
     config_path = getattr(settings, "_filepath", None) or str(
         resolved_app_dir / "settings.json"
@@ -372,6 +752,9 @@ def collect_doctor_report(
     config_check["proxy_configured"] = bool(
         str(getattr(settings, "PROXY", "") or "").strip()
     )
+    config_check["remediation"] = _remediation_for_file_check(
+        "config", str(config_check.get("status", "missing"))
+    )
 
     primary_db = resolved_app_dir / "sortify.db"
     legacy_db = resolved_app_dir / "autosorter.db"
@@ -379,41 +762,29 @@ def collect_doctor_report(
         primary_db if primary_db.is_file() or not legacy_db.is_file() else legacy_db
     )
     db_check = _inspect_file_check(db_path)
+    db_check["remediation"] = _remediation_for_file_check(
+        "database", str(db_check.get("status", "missing"))
+    )
 
-    try:
-        from app.core.downloader import get_ai_runtime_state
+    model_check = _probe_onnx_model_check(settings)
+    generative_check = _probe_generative_naming_check(settings)
+    easyocr_check = _probe_easyocr_check(settings)
+    whisper_check = _probe_whisper_check(settings)
 
-        runtime = get_ai_runtime_state(settings=settings)
-        onnx_ready = bool(runtime.get("onnxruntime_available", False))
-        verified = bool(runtime.get("verified", False))
-        model_check: dict[str, Any] = {
-            "status": "ok" if (verified and onnx_ready) else "fallback",
-            "ai_state": str(runtime.get("state", "unknown")),
-            "badge": str(runtime.get("badge", "")),
-            "verified": verified,
-            "bundle_status": str(runtime.get("bundle_status", "unknown")),
-            "onnxruntime_available": onnx_ready,
-            "model_dir": str(runtime.get("model_dir", "")),
-            "size_bytes": int(runtime.get("size_bytes", 0) or 0),
-            "detail": str(runtime.get("detail", "")),
-        }
-    except (ImportError, OSError, RuntimeError, ValueError, TypeError) as exc:
-        model_check = {
-            "status": "error",
-            "ai_state": "unavailable",
-            "verified": False,
-            "onnxruntime_available": False,
-            "detail": str(exc),
-        }
-
-    checks = {
+    checks: dict[str, dict[str, Any]] = {
         "log": log_check,
         "config": config_check,
         "database": db_check,
         "model": model_check,
+        "generative_naming": generative_check,
+        "easyocr": easyocr_check,
+        "whisper": whisper_check,
     }
     has_error = any(c.get("status") == "error" for c in checks.values())
-    overall_status = "degraded" if has_error else "ok"
+    has_strict_ai_gap = strict and any(
+        checks[key].get("status") != "ok" for key in _AI_RUNTIME_CHECK_KEYS
+    )
+    overall_status = "degraded" if (has_error or has_strict_ai_gap) else "ok"
 
     report: dict[str, Any] = {
         "status": overall_status,
