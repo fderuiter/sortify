@@ -1,5 +1,6 @@
 """Plan tree rendering, search filtering and the inspector panel for the TUI."""
 
+import contextlib
 import logging
 import os
 import posixpath
@@ -10,14 +11,18 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from rich.text import Text
+from textual import work
+from textual.app import ScreenStackError
 from textual.widgets import Input, Static, Tree
 from textual.widgets.tree import TreeNode
+from textual.worker import get_current_worker
 
 from app.core.path_utils import _is_absolute_path
 from app.ui.markup_utils import (
     escape_textual_markup,
     format_file_inspector_lines,
     format_folder_inspector_lines,
+    format_routing_explanation_lines,
 )
 from app.ui.protocols import TUIHostProtocol
 from app.ui.widgets.path_diff import (
@@ -2069,6 +2074,7 @@ class TreeViewMixin:
         _precollected_files: list[dict[str, Any]] | None = None,
     ) -> str:
         """Update and return formatted metadata text for the inspector panel and path comparison pane."""
+        TreeViewMixin._cancel_pending_file_explanation(self)
         update_cta = getattr(self, "_update_onboarding_cta_visibility", None)
         if callable(update_cta):
             try:
@@ -2729,3 +2735,213 @@ class TreeViewMixin:
         """Expand all destination folders in ``#plan-tree``."""
         count = TreeViewMixin._set_all_folders_expanded(self, expanded=True)
         self.announce(f"Expanded {count} folder(s) in sorting plan.")
+
+    def _cancel_pending_file_explanation(self: TUIHostProtocol) -> int:
+        """Cancel any in-flight inline routing explanation worker and bump generation."""
+        next_gen = int(getattr(self, "_explain_generation", 0)) + 1
+        self._explain_generation = next_gen
+        self._explain_target_key = None
+        workers_mgr = getattr(self, "workers", None)
+        if workers_mgr is not None:
+            with contextlib.suppress(
+                ScreenStackError, RuntimeError, LookupError, AttributeError
+            ):
+                workers_mgr.cancel_group(self, "plan-tree-explain")
+        return next_gen
+
+    def _resolve_focused_file_explain_context(
+        self: TUIHostProtocol,
+    ) -> dict[str, Any] | None:
+        """Resolve focused file node metadata and paths for explanation or rule handoff."""
+        active_node = self._get_active_node()
+        if active_node is None:
+            return None
+        raw_data = getattr(active_node, "data", None)
+        if not isinstance(raw_data, dict):
+            return None
+        data: dict[str, Any] = raw_data
+        if not data.get("is_file"):
+            return None
+        key = str(data.get("key") or "")
+        folder = str(data.get("folder") or "(Root)")
+        target_folder = folder if folder != "(Root)" else ""
+        raw_info = data.get("info")
+        info: dict[str, Any] = dict(raw_info) if isinstance(raw_info, dict) else {}
+        src_filepath = (
+            str(data["filepath"])
+            if data.get("filepath")
+            else TreeViewMixin._resolve_file_source_path(self, info, key, target_folder)
+        )
+        source_root = str(
+            info.get("source_root") or getattr(self, "base_dir", "") or ""
+        )
+        raw_sp = str(info.get("source_path") or key or "")
+        if "::" in raw_sp:
+            sp_root, rel_path = raw_sp.split("::", 1)
+            source_root = sp_root or source_root
+        else:
+            rel_path = raw_sp
+        abs_path: str | None = None
+        if src_filepath and os.path.isabs(src_filepath):
+            abs_path = os.path.abspath(src_filepath)
+        elif source_root and rel_path:
+            abs_path = os.path.abspath(os.path.join(source_root, rel_path))
+        elif src_filepath:
+            abs_path = os.path.abspath(src_filepath)
+        return {
+            "data": dict(data),
+            "key": key,
+            "folder": folder,
+            "info": info,
+            "src_filepath": src_filepath,
+            "source_root": source_root,
+            "rel_path": rel_path,
+            "abs_path": abs_path,
+            "target_key": src_filepath or key,
+        }
+
+    def action_explain_focused_file(
+        self: TUIHostProtocol, from_character: bool = False
+    ) -> None:
+        """Run an asynchronous offline routing explanation for the focused plan file."""
+        if from_character:
+            if not self._tree_has_focus() or not self._character_shortcuts_enabled():
+                return
+        if self._is_text_control_focused(allow_tree_search=True):
+            return
+        ctx = TreeViewMixin._resolve_focused_file_explain_context(self)
+        if ctx is None:
+            self.notify(
+                "Focus a file in the plan tree to explain its routing.",
+                severity="information",
+            )
+            return
+
+        generation = TreeViewMixin._cancel_pending_file_explanation(self)
+        target_key = str(ctx["target_key"])
+        self._explain_target_key = target_key
+
+        data = ctx["data"]
+        info = ctx["info"]
+        lock_err = TreeViewMixin._get_invalid_lock_error(
+            self, ctx["src_filepath"], ctx["key"]
+        )
+        base_lines = format_file_inspector_lines(
+            key=ctx["key"],
+            path_display=ctx["src_filepath"] or data.get("filepath"),
+            folder=ctx["folder"],
+            locked="Yes [LOCKED]" if data.get("is_locked") else "No",
+            rating=data.get("rating") or "None",
+            info=info,
+            lock_error=lock_err,
+            is_collision=bool(data.get("is_collision")),
+            conflict_policy=(
+                data.get("conflict_policy")
+                or getattr(self.settings, "CONFLICT_POLICY", "rename")
+            ),
+        )
+        base_lines.extend(["", "[dim]Running offline routing explanation...[/dim]"])
+        with contextlib.suppress(Exception):
+            meta_widget = self.query_one("#meta-details", Static)
+            meta_widget.update("\n".join(base_lines))
+
+        get_active_settings = getattr(self, "get_active_settings", None)
+        eff_settings = (
+            get_active_settings() if callable(get_active_settings) else self.settings
+        )
+        TreeViewMixin._run_focused_file_explain_worker(
+            self,
+            ctx,
+            eff_settings,
+            getattr(self, "db", None),
+            generation,
+        )
+
+    @work(thread=True, exclusive=True, group="plan-tree-explain")
+    def _run_focused_file_explain_worker(
+        self: TUIHostProtocol,
+        ctx: dict[str, Any],
+        eff_settings: Any,
+        eff_db: Any,
+        generation: int,
+    ) -> None:
+        """Execute ``explain_file_routing`` off the UI thread for the focused tree node."""
+        from app.core.metadata import explain_file_routing
+
+        worker = get_current_worker()
+        if worker.is_cancelled or generation != getattr(self, "_explain_generation", 0):
+            return
+        exp = explain_file_routing(
+            str(ctx["rel_path"] or ctx["key"]),
+            eff_settings,
+            abs_file_path=ctx["abs_path"],
+            db=eff_db,
+            base_dir=ctx["source_root"] or getattr(self, "base_dir", None),
+            plan_node_info=ctx["info"],
+        )
+        if worker.is_cancelled or generation != getattr(self, "_explain_generation", 0):
+            return
+        with contextlib.suppress(RuntimeError, ScreenStackError):
+            self.call_from_thread(
+                TreeViewMixin._apply_focused_file_explanation,
+                self,
+                ctx,
+                exp,
+                generation,
+            )
+
+    def _apply_focused_file_explanation(
+        self: TUIHostProtocol,
+        ctx: dict[str, Any],
+        exp: Any,
+        generation: int,
+    ) -> None:
+        """Render the completed routing trace inline in ``#meta-details`` on the UI thread."""
+        if generation != getattr(self, "_explain_generation", 0):
+            return
+        if ctx["target_key"] != getattr(self, "_explain_target_key", None):
+            return
+
+        data = ctx["data"]
+        info = ctx["info"]
+        lock_err = TreeViewMixin._get_invalid_lock_error(
+            self, ctx["src_filepath"], ctx["key"]
+        )
+        lines = format_file_inspector_lines(
+            key=ctx["key"],
+            path_display=ctx["src_filepath"] or data.get("filepath"),
+            folder=ctx["folder"],
+            locked="Yes [LOCKED]" if data.get("is_locked") else "No",
+            rating=data.get("rating") or "None",
+            info=info,
+            lock_error=lock_err,
+            is_collision=bool(data.get("is_collision")),
+            conflict_policy=(
+                data.get("conflict_policy")
+                or getattr(self.settings, "CONFLICT_POLICY", "rename")
+            ),
+        )
+        lines.extend(format_routing_explanation_lines(exp))
+        text = "\n".join(lines)
+        with contextlib.suppress(Exception):
+            meta_widget = self.query_one("#meta-details", Static)
+            meta_widget.update(text)
+        if getattr(exp, "matched", False) and getattr(exp, "winning_rule", None):
+            winner = exp.winning_rule
+            self.announce(
+                f"Routing trace for '{ctx['key']}': matched [{winner.tier}] '{winner.rule_label}'."
+            )
+        elif getattr(exp, "halted", False):
+            self.announce(
+                f"Routing trace for '{ctx['key']}': halted by '{exp.halted_by}'."
+            )
+        else:
+            non_rule = getattr(exp, "non_rule_summary", None)
+            if non_rule and getattr(non_rule, "routed_by", None):
+                self.announce(
+                    f"Routing trace for '{ctx['key']}': non-rule placement ({non_rule.routed_by})."
+                )
+            else:
+                self.announce(
+                    f"Routing trace for '{ctx['key']}': no static rule matched."
+                )

@@ -2029,18 +2029,58 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
         return ", ".join(terms)
 
     def _populate_cluster_leaf_nodes(
-        self, target: dict, filenames: list, documents: list
+        self,
+        target: dict,
+        filenames: list,
+        documents: list,
+        *,
+        clustering_backend: str | None = None,
+        fallback_reason: str | None = None,
     ) -> None:
-        """Populate leaf file entries in ``target`` with cluster TF-IDF metadata."""
+        """Populate leaf file entries in ``target`` with cluster TF-IDF metadata and provenance."""
         cluster_terms = self._get_cluster_top_terms(documents)
+        vector_map = getattr(self, "_vector_map", None) or {}
+        if clustering_backend:
+            backend = clustering_backend
+        elif vector_map and any(vector_map.get(f) is not None for f in filenames):
+            backend = "onnx_embeddings"
+        else:
+            backend = "tfidf_fallback"
+
+        base_reason = str(fallback_reason).strip() if fallback_reason else None
+        degraded_reason = (
+            str(getattr(self, "degradation_reason", None) or "").strip() or None
+        )
+        missing_vec_msg = "Missing embedding vector for file; zero-vector padded during ONNX clustering"
+
         for f in filenames:
-            target[f] = {
+            leaf_reason = base_reason
+            if (
+                backend == "onnx_embeddings"
+                and vector_map
+                and vector_map.get(f) is None
+            ):
+                if leaf_reason and missing_vec_msg not in leaf_reason:
+                    leaf_reason = f"{leaf_reason}; {missing_vec_msg}"
+                elif not leaf_reason:
+                    leaf_reason = missing_vec_msg
+            if degraded_reason:
+                if leaf_reason and degraded_reason not in leaf_reason:
+                    leaf_reason = f"{leaf_reason}; {degraded_reason}"
+                elif not leaf_reason:
+                    leaf_reason = degraded_reason
+
+            leaf: dict[str, Any] = {
                 "__type__": "file",
                 "relative_source": f,
                 "source_path": f,
                 "routed_by": "clustering",
                 "match": cluster_terms or "none",
+                "clustering_backend": backend,
             }
+            if leaf_reason:
+                leaf["fallback_reason"] = leaf_reason
+            target[f] = leaf
 
     MIN_RECURSIVE_SPLIT_DOCS: int = 6
 
@@ -2123,27 +2163,55 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
         depth: int,
         *,
         _doc_indices: list[int] | None = None,
+        _clustering_backend: str | None = None,
+        _fallback_reason: str | None = None,
     ) -> dict:
         cancel_check = getattr(self, "_cancel_check", None)
         if cancel_check is not None and cancel_check():
             raise _InlineClusteringCancelled()
 
         plan = {}
+        vector_map = getattr(self, "_vector_map", None)
 
         min_split_size = 3 if depth == 1 else self.MIN_RECURSIVE_SPLIT_DOCS
         if depth >= self.max_depth or len(documents) < min_split_size:
-            self._populate_cluster_leaf_nodes(plan, filenames, documents)
+            base_backend = _clustering_backend
+            base_reason = _fallback_reason
+            if base_backend is None:
+                if vector_map:
+                    if any(vector_map.get(f) is not None for f in filenames):
+                        base_backend = "onnx_embeddings"
+                    else:
+                        base_backend = "tfidf_fallback"
+                        base_reason = (
+                            base_reason
+                            or "All documents in partition lacked embedding vectors; used TF-IDF fallback"
+                        )
+                else:
+                    base_backend = "tfidf_fallback"
+                    base_reason = (
+                        base_reason
+                        or "No ONNX embedding vectors available; used TF-IDF fallback"
+                    )
+            self._populate_cluster_leaf_nodes(
+                plan,
+                filenames,
+                documents,
+                clustering_backend=base_backend,
+                fallback_reason=base_reason,
+            )
             return {"Miscellaneous": plan} if depth == 1 else plan
 
         use_dense_vectors = False
-        if getattr(self, "_vector_map", None):
+        step_fallback_reason: str | None = _fallback_reason
+        if vector_map:
             try:
                 import numpy as np
 
                 # Filter valid vectors (non-None elements)
                 valid_vectors = [
                     vec
-                    for vec in (self._vector_map.get(f) for f in filenames)
+                    for vec in (vector_map.get(f) for f in filenames)
                     if vec is not None
                 ]
 
@@ -2152,7 +2220,7 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
                     dimension = len(valid_vectors[0])
                     X_list = []
                     for f in filenames:
-                        v = self._vector_map.get(f)
+                        v = vector_map.get(f)
                         if v is not None:
                             if isinstance(v, VectorBuffer):
                                 float_vec = v.to_list()
@@ -2166,11 +2234,25 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
 
                     X = np.array(X_list)
                     use_dense_vectors = True
+                    step_fallback_reason = None
+                else:
+                    step_fallback_reason = (
+                        step_fallback_reason
+                        or "All documents in partition lacked embedding vectors; used TF-IDF fallback"
+                    )
             except Exception as e:
                 logging.error(
                     f"Failed to prepare dense vectors for clustering step: {e}"
                 )
                 use_dense_vectors = False
+                step_fallback_reason = f"Failed to prepare dense vectors: {e}"
+        else:
+            step_fallback_reason = (
+                step_fallback_reason
+                or "No ONNX embedding vectors available; used TF-IDF fallback"
+            )
+
+        step_backend = "onnx_embeddings" if use_dense_vectors else "tfidf_fallback"
 
         use_numpy_fast_path = not use_dense_vectors and bool(
             getattr(self, "_use_numpy_fast_path", False)
@@ -2209,8 +2291,16 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
                         fallback_index.clear()
             except _InlineClusteringCancelled:
                 raise
-            except Exception:
-                self._populate_cluster_leaf_nodes(plan, filenames, documents)
+            except Exception as exc:
+                self._populate_cluster_leaf_nodes(
+                    plan,
+                    filenames,
+                    documents,
+                    clustering_backend="tfidf_fallback",
+                    fallback_reason=(
+                        step_fallback_reason or f"TF-IDF vectorization failed: {exc}"
+                    ),
+                )
                 return {"Miscellaneous": plan} if depth == 1 else plan
 
         actual_k = min(self.max_folders, len(documents) // 2)
@@ -2259,7 +2349,13 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
                 # level the caller already named this folder, so add the
                 # files directly instead of nesting a same-named folder.
                 target = plan.setdefault(folder_name, {}) if depth == 1 else plan
-                self._populate_cluster_leaf_nodes(target, sub_filenames, sub_documents)
+                self._populate_cluster_leaf_nodes(
+                    target,
+                    sub_filenames,
+                    sub_documents,
+                    clustering_backend=step_backend,
+                    fallback_reason=step_fallback_reason,
+                )
             else:
                 if cancel_check is not None and cancel_check():
                     raise _InlineClusteringCancelled()
@@ -2268,6 +2364,8 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
                     sub_documents,
                     depth + 1,
                     _doc_indices=sub_indices,
+                    _clustering_backend=step_backend,
+                    _fallback_reason=step_fallback_reason,
                 )
 
                 def deep_update(d, u):
@@ -2846,6 +2944,51 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                 low_confidence_files.update(lc_sub)
 
             # 2. Process files in current folder node
+            sim_backend = "onnx_embeddings" if use_dense else "tfidf_fallback"
+            sim_fallback_reason = (
+                None
+                if use_dense
+                else "No ONNX embedding vectors available; used TF-IDF fallback"
+            )
+            degraded_reason = (
+                str(getattr(self, "degradation_reason", None) or "").strip() or None
+            )
+
+            def _enrich_cluster_leaf(fname: str, raw_val: Any) -> dict[str, Any]:
+                if isinstance(raw_val, dict) and raw_val.get("__type__") == "file":
+                    leaf_data = dict(raw_val)
+                elif hasattr(raw_val, "model_dump"):
+                    leaf_data = dict(
+                        raw_val.model_dump(by_alias=True, exclude_none=True)
+                    )
+                    leaf_data.setdefault("__type__", "file")
+                else:
+                    leaf_data = {
+                        "__type__": "file",
+                        "relative_source": fname,
+                        "source_path": fname,
+                        "routed_by": "clustering",
+                    }
+                if not leaf_data.get("clustering_backend"):
+                    leaf_data["clustering_backend"] = sim_backend
+                if (
+                    leaf_data.get("clustering_backend") == "tfidf_fallback"
+                    and not leaf_data.get("fallback_reason")
+                    and sim_fallback_reason
+                ):
+                    leaf_data["fallback_reason"] = sim_fallback_reason
+                if degraded_reason:
+                    existing_reason = str(
+                        leaf_data.get("fallback_reason") or ""
+                    ).strip()
+                    if existing_reason and degraded_reason not in existing_reason:
+                        leaf_data["fallback_reason"] = (
+                            f"{existing_reason}; {degraded_reason}"
+                        )
+                    elif not existing_reason:
+                        leaf_data["fallback_reason"] = degraded_reason
+                return leaf_data
+
             if files:
                 all_recursive_files = get_recursive_files(node)
                 vectors = [
@@ -2859,17 +3002,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                     )
                     centroid_norm = float(np.linalg.norm(centroid))
                     for f, f_val in files:
-                        leaf_info = (
-                            f_val
-                            if isinstance(f_val, dict)
-                            and f_val.get("__type__") == "file"
-                            else {
-                                "__type__": "file",
-                                "relative_source": f,
-                                "source_path": f,
-                                "routed_by": "clustering",
-                            }
-                        )
+                        leaf_info = _enrich_cluster_leaf(f, f_val)
                         f_vec = vector_dict.get(f)
                         if f_vec is not None:
                             if centroid_norm == 0:
@@ -2905,17 +3038,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                             new_node[f] = leaf_info
                 else:
                     for f, f_val in files:
-                        leaf_info = (
-                            f_val
-                            if isinstance(f_val, dict)
-                            and f_val.get("__type__") == "file"
-                            else {
-                                "__type__": "file",
-                                "relative_source": f,
-                                "source_path": f,
-                                "routed_by": "clustering",
-                            }
-                        )
+                        leaf_info = _enrich_cluster_leaf(f, f_val)
                         new_node[f] = leaf_info
 
             return new_node, low_confidence_files

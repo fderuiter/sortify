@@ -64,6 +64,8 @@ class TUIHostProtocol(Protocol):
     _pending_scan_operation_kind: str | None
     _last_failed_operation: dict[str, Any] | None
     _runtime_error_message: str | None
+    _explain_generation: int
+    _explain_target_key: str | None
 
     @overload
     def query_one(self, selector: str) -> Widget: ...
@@ -525,4 +527,20 @@ class TUIHostProtocol(Protocol):
 
     def action_expand_all(self) -> None:
         """Expand all destination folder nodes in the plan tree."""
+        ...
+
+    def _tree_has_focus(self) -> bool:
+        """Return True if the plan tree widget currently holds active focus."""
+        ...
+
+    def _character_shortcuts_enabled(self) -> bool:
+        """Return True if single-character keyboard shortcuts are enabled."""
+        ...
+
+    def _cancel_pending_file_explanation(self) -> int:
+        """Cancel any in-flight inline routing explanation worker and bump generation."""
+        ...
+
+    def action_explain_focused_file(self, from_character: bool = False) -> None:
+        """Run an async offline routing explanation for the focused plan file inline."""
         ...

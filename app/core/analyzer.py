@@ -3628,15 +3628,20 @@ class IncrementalAnalyzer:
                             if (
                                 is_review_required_bucket or is_misc_bucket
                             ) and _is_file_leaf(info):
-                                node_dict: dict[str, Any] = (
-                                    dict(info)
-                                    if isinstance(info, dict)
-                                    else {
+                                if isinstance(info, dict):
+                                    node_dict: dict[str, Any] = dict(info)
+                                elif hasattr(info, "model_dump"):
+                                    node_dict = dict(
+                                        info.model_dump(
+                                            by_alias=True, exclude_none=True
+                                        )
+                                    )
+                                else:
+                                    node_dict = {
                                         "__type__": "file",
                                         "relative_source": f,
                                         "routed_by": "fallback",
                                     }
-                                )
                                 is_explicit = bool(
                                     node_dict.get("is_locked")
                                     or node_dict.get("is_overridden")
@@ -3881,7 +3886,10 @@ class IncrementalAnalyzer:
                         if leaf_date:
                             leaf_dict["file_date"] = leaf_date
                         node[k] = leaf_dict
-                    elif isinstance(v, dict):
+                    elif isinstance(v, dict) or hasattr(v, "model_dump"):
+                        if not isinstance(v, dict) and hasattr(v, "model_dump"):
+                            v = dict(v.model_dump(by_alias=True, exclude_none=True))
+                            node[k] = v
                         if v.get("__type__") == "file":
                             if not v.get("routed_by"):
                                 v["routed_by"] = "clustering"

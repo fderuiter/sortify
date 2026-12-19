@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "db347711b6737bedee7f75f7f2f5153433243a557b292a8ce41e9484fedf49e4"
+    "checksum": "f06611164aec4d6a9c00189182127a04bfea7d012e7e5ffb33b4e0437af51c9c"
   },
   "classes": [
     {
@@ -82,6 +82,27 @@
             }
           ],
           "returns": "list"
+        }
+      ]
+    },
+    {
+      "class_name": "NonRulePlacementSummary",
+      "decorators": [
+        "@dataclass"
+      ],
+      "methods": [
+        {
+          "async": false,
+          "decorators": [],
+          "name": "to_dict",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "dict[str, Any]"
         }
       ]
     },
@@ -233,6 +254,11 @@
           "annotation": "bool",
           "default": "False",
           "name": "is_duplicate"
+        },
+        {
+          "annotation": "Any",
+          "default": "None",
+          "name": "plan_node_info"
         }
       ],
       "returns": "FileRoutingExplanation"

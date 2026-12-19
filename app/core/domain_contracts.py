@@ -337,6 +337,8 @@ class SortingPlanNodeModel(DictCompatMixin, BaseModel):
     ambiguity_reason: str | None = None
     suggested_folder: str | None = None
     held_in_place: bool | None = None
+    clustering_backend: str | None = None
+    fallback_reason: str | None = None
 
     model_config = ConfigDict(populate_by_name=True, extra="allow")
 

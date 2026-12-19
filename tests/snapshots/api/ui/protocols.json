@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "a1bc18567f821c78a77ef4f8feccbadda2c7bc32fc172c28e9de3e32f71fffdd"
+    "checksum": "5ac992a0b3e2497595efd26fc7d7e6bba2dd53a9d1bfad198f0d714f9b0f177a"
   },
   "classes": [
     {
@@ -81,6 +81,24 @@
               "annotation": null,
               "default": null,
               "name": "self"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "action_explain_focused_file",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "from_character"
             }
           ],
           "returns": "None"
@@ -988,6 +1006,19 @@
         {
           "async": false,
           "decorators": [],
+          "name": "_cancel_pending_file_explanation",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "int"
+        },
+        {
+          "async": false,
+          "decorators": [],
           "name": "_capture_tree_state",
           "parameters": [
             {
@@ -1007,6 +1038,19 @@
             }
           ],
           "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "_character_shortcuts_enabled",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "bool"
         },
         {
           "async": false,
@@ -1620,6 +1664,19 @@
         {
           "async": false,
           "decorators": [],
+          "name": "_tree_has_focus",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "bool"
+        },
+        {
+          "async": false,
+          "decorators": [],
           "name": "_update_inspector",
           "parameters": [
             {
@@ -1758,6 +1815,24 @@
               "annotation": null,
               "default": null,
               "name": "self"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "action_explain_focused_file",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "from_character"
             }
           ],
           "returns": "None"

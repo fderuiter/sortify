@@ -293,6 +293,20 @@ COMMAND_REGISTRY: tuple[CommandSpec, ...] = (
         cheat_sheet_section="Navigation & Tree Controls",
         cheat_sheet_description="Open active rule manager",
     ),
+    CommandSpec(
+        id="explain_focused_file",
+        title="Explain Focused File Routing",
+        category="Rules",
+        description="Run an offline routing explanation for the focused plan file inline",
+        action_name="action_explain_focused_file",
+        bindings=(
+            KeyBindingSpec(
+                "e", "explain_focused_file(True)", "Explain Routing", show=False
+            ),
+        ),
+        cheat_sheet_section="Navigation & Tree Controls",
+        cheat_sheet_description="Explain routing trace for focused file",
+    ),
     # --- Rules ---
     CommandSpec(
         id="open_template_gallery",
