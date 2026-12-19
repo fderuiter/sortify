@@ -4,7 +4,7 @@ import logging
 import traceback
 
 from app.core.path_utils import scrub_user_home_paths
-from app.core.text_utils import sanitize_secret_patterns
+from app.core.text_utils import _redact_secret_patterns
 
 
 def scrub_diagnostic_text(text: str, home_dir: str | None = None) -> str:
@@ -14,8 +14,8 @@ def scrub_diagnostic_text(text: str, home_dir: str | None = None) -> str:
 
     text = scrub_user_home_paths(text, home_dir=home_dir)
 
-    # Delegate secret credential scrubbing directly to app.core.text_utils
-    text = sanitize_secret_patterns(text)
+    # Delegate secret credential redaction directly to app.core.text_utils
+    text = _redact_secret_patterns(text)
 
     return text
 

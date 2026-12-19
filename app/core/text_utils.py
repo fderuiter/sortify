@@ -239,13 +239,8 @@ _SECRET_CANDIDATE_RE = re.compile(
 )
 
 
-def sanitize_secret_patterns(text: str, replacement: str = "") -> str:
-    """Scrub or replace secret tokens and API credentials from string text.
-
-    Scrubs API keys (sk_live_, ghp_, AKIA), Bearer tokens, JWT strings,
-    private keys, SSNs, credit card numbers, key=value secrets, enc: payloads,
-    and high-entropy secret tokens.
-    """
+def _redact_secret_patterns(text: str, replacement: str = "") -> str:
+    """Redact secret tokens and API credentials from string text."""
     if not isinstance(text, str) or not text:
         return text if text is not None else ""
 
@@ -403,6 +398,16 @@ def sanitize_secret_patterns(text: str, replacement: str = "") -> str:
         result = " ".join(result.split())
 
     return result
+
+
+def sanitize_secret_patterns(text: str, replacement: str = "") -> str:
+    """Scrub or replace secret tokens and API credentials from string text.
+
+    Scrubs API keys (sk_live_, ghp_, AKIA), Bearer tokens, JWT strings,
+    private keys, SSNs, credit card numbers, key=value secrets, enc: payloads,
+    and high-entropy secret tokens.
+    """
+    return _redact_secret_patterns(text, replacement=replacement)
 
 
 def sanitize_text(text: str) -> str:
