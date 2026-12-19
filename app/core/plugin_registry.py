@@ -104,6 +104,10 @@ class PluginRegistry:
         if callable(hook_fn) and hook_fn not in self._quarantine_scan_hooks:
             self._quarantine_scan_hooks.append(hook_fn)
 
+    def has_quarantine_scan_hooks(self) -> bool:
+        """Return True when at least one quarantine scan hook is registered."""
+        return bool(self._quarantine_scan_hooks)
+
     def trigger_quarantine_scan(
         self, orig_rel_path: str, extracted_text: str, base_dir: str
     ) -> None:

@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "1025ee8844ce40dc8c4cd90527153fa6d4bf060bc64a588ac8a3cc0184650c5e"
+    "checksum": "91c1ccc71a4b433d6a9438f8f65d0e61aa23328d15e871046bff6098818aa794"
   },
   "classes": [
     {
@@ -96,6 +96,19 @@
             }
           ],
           "returns": "Any | None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "has_quarantine_scan_hooks",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "bool"
         },
         {
           "async": false,

@@ -1401,6 +1401,33 @@ class QuarantineInterceptorService:
                     f"Forensic scanning job exceeded timeout of {effective_timeout}s"
                 )
 
+            # Resolve active policies, auto-quarantine ratings, and plugin scan hooks
+            # before Step 2 so Phase 0 only extracts text when a consumer needs it.
+            active_policies = self._resolve_policies_for_base_dir(base_dir)
+            auto_ratings = [
+                str(r).upper()
+                for r in (getattr(self, "auto_quarantine_ratings", None) or [])
+                if str(r).strip()
+            ]
+            has_scan_hooks = False
+            plugin_registry = None
+            try:
+                from app.core.plugin_registry import PluginRegistry
+
+                plugin_registry = PluginRegistry.get_instance()
+                has_scan_hooks = bool(plugin_registry.has_quarantine_scan_hooks())
+            except Exception as e:
+                logger.warning(
+                    f"Plugin quarantine scan lookup warning: {e}", exc_info=True
+                )
+
+            needs_text_extraction = (not phase0_only) or bool(
+                cache_released_document
+                or auto_ratings
+                or has_scan_hooks
+                or any(PolicyEngine.rule_inspects_content(p) for p in active_policies)
+            )
+
             # 2. Deep Forensic Scanning & Extraction
             extracted_text = ""
             did_extract_direct_file = False
@@ -1416,16 +1443,17 @@ class QuarantineInterceptorService:
                         for ef in extracted_files:
                             if os.path.isfile(ef):
                                 _set_posix_mode(ef, 0o600)
-                                raw_ef_text = (
-                                    extract_file_text(
-                                        ef, settings=self._runtime_settings
+                                if needs_text_extraction:
+                                    raw_ef_text = (
+                                        extract_file_text(
+                                            ef, settings=self._runtime_settings
+                                        )
+                                        if self._runtime_settings is not None
+                                        else extract_file_text(ef)
                                     )
-                                    if self._runtime_settings is not None
-                                    else extract_file_text(ef)
-                                )
-                                t = str(raw_ef_text or "")
-                                if t:
-                                    extracted_texts.append(t)
+                                    t = str(raw_ef_text or "")
+                                    if t:
+                                        extracted_texts.append(t)
                         extracted_text = "\n".join(extracted_texts)
                     except ArchiveSafetyError as ase:
                         logger.warning(
@@ -1437,7 +1465,7 @@ class QuarantineInterceptorService:
                             audit_details=f"Archive safety limit exceeded: {ase}",
                             ensure_inspection=_ensure_in_inspection,
                         )
-                else:
+                elif needs_text_extraction:
                     raw_staged_text = (
                         extract_file_text(staged_path, settings=self._runtime_settings)
                         if self._runtime_settings is not None
@@ -1456,18 +1484,17 @@ class QuarantineInterceptorService:
                 )
 
             # 3. Dynamic Plugin Lifecycle Scan Hooks
-            try:
-                from app.core.plugin_registry import PluginRegistry
-
-                PluginRegistry.get_instance().trigger_quarantine_scan(
-                    orig_rel_path=orig_rel_path,
-                    extracted_text=extracted_text,
-                    base_dir=base_dir,
-                )
-            except Exception as e:
-                logger.warning(
-                    f"Plugin quarantine scan execution warning: {e}", exc_info=True
-                )
+            if has_scan_hooks and plugin_registry is not None:
+                try:
+                    plugin_registry.trigger_quarantine_scan(
+                        orig_rel_path=orig_rel_path,
+                        extracted_text=extracted_text,
+                        base_dir=base_dir,
+                    )
+                except Exception as e:
+                    logger.warning(
+                        f"Plugin quarantine scan execution warning: {e}", exc_info=True
+                    )
 
             # 4. Extended Policy Engine Evaluation
             orig_full_for_eval = (
@@ -1480,7 +1507,6 @@ class QuarantineInterceptorService:
                 if (orig_full_for_eval and os.path.isfile(orig_full_for_eval))
                 else staged_path
             )
-            active_policies = self._resolve_policies_for_base_dir(base_dir)
             matched_rule = PolicyEngine.evaluate_policies(
                 file_path=orig_rel_path,
                 doc_text=extracted_text,
@@ -1606,7 +1632,8 @@ class QuarantineInterceptorService:
 
             # 4b. Upstream Barrier: Dedicated Content-Based Sensitivity Evaluation for unguided / default documents
             if (
-                not is_approved_release
+                auto_ratings
+                and not is_approved_release
                 and action
                 not in ("redact", "archive", "quarantine", "retain", "unarchive")
                 and self.sensitivity_evaluator is not None
@@ -1660,9 +1687,6 @@ class QuarantineInterceptorService:
                         or ""
                     )
 
-                    auto_ratings = [
-                        r.upper() for r in getattr(self, "auto_quarantine_ratings", [])
-                    ]
                     if sens_rating in auto_ratings:
                         rules_preview = ", ".join(matched_rules[:5]) or "none"
                         logger.info(
