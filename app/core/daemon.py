@@ -280,9 +280,11 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
 
         self._state: DaemonState = DaemonState.STOPPED
         self._lock = threading.RLock()
-        # Lock hierarchy: _settings_reload_lock is strictly outer to _lock.
-        # Never acquire _settings_reload_lock while holding _lock.
+        # Lock hierarchy: _settings_reload_lock and _session_init_lock are
+        # strictly outer to _lock. Never acquire either while holding _lock,
+        # and never nest them with each other.
         self._settings_reload_lock = threading.Lock()
+        self._session_init_lock = threading.Lock()
         self._debounce_timer = None
         self._cancel_event = threading.Event()
         self._shutdown_event = threading.Event()
@@ -1295,10 +1297,48 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         """Thread-safe lazy initialization of the daemon AppSession."""
         with self._lock:
             session = getattr(self, "_app_session", None)
-            if session is None:
-                session = AppSession(self.settings, self.base_dir)
-                self._app_session = session
-            return session
+            if session is not None:
+                return session
+            was_running = self._state != DaemonState.STOPPED
+
+        with self._session_init_lock:
+            with self._lock:
+                session = getattr(self, "_app_session", None)
+                if session is not None:
+                    return session
+                if self._shutdown_event.is_set() or (
+                    was_running and self._state == DaemonState.STOPPED
+                ):
+                    raise RuntimeError(
+                        "Daemon stopped before AppSession initialization completed"
+                    )
+
+            new_session = AppSession(self.settings, self.base_dir)
+            session_to_close: AppSession | None = None
+            stopped_during_init = False
+            with self._lock:
+                existing = getattr(self, "_app_session", None)
+                if self._shutdown_event.is_set() or (
+                    was_running and self._state == DaemonState.STOPPED
+                ):
+                    stopped_during_init = True
+                    session_to_close = new_session
+                elif existing is not None:
+                    session_to_close = new_session
+                else:
+                    self._app_session = new_session
+
+            if session_to_close is not None:
+                try:
+                    session_to_close.close()
+                except (OSError, RuntimeError, ValueError, AttributeError):
+                    logger.debug(
+                        "Failed to close discarded daemon app session",
+                        exc_info=True,
+                    )
+            if stopped_during_init:
+                raise RuntimeError("Daemon stopped during AppSession initialization")
+            return existing if existing is not None else new_session
 
     def _start_pipeline_event_loop(self):
         """Initialize and launch the background asyncio event loop thread for streaming event processing."""
@@ -1993,10 +2033,24 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         else:
             rel_path = os.path.basename(abs_path)
 
-        app_session = self._get_or_create_session()
-
         def cancel_check():
             return self._is_cancelled(cancel_token)
+
+        with self._lock:
+            app_session = getattr(self, "_app_session", None)
+        if app_session is None:
+            if cancel_check() or self._shutdown_event.is_set():
+                return
+            try:
+                app_session = await self._in_sort_thread(self._get_or_create_session)
+            except RuntimeError:
+                if (
+                    self._shutdown_event.is_set()
+                    or not self.is_running
+                    or cancel_check()
+                ):
+                    return
+                raise
 
         await asyncio.to_thread(self._reload_settings_if_needed)
 
@@ -2025,7 +2079,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         )
         shared_jev_classifier = None
         try:
-            shared_jev_classifier = self._load_jev_classifier()
+            shared_jev_classifier = await asyncio.to_thread(self._load_jev_classifier)
         except (ImportError, RuntimeError, OSError, ValueError):
             shared_jev_classifier = None
 
@@ -2192,7 +2246,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             jev_engine = (
                 shared_jev_classifier
                 if shared_jev_classifier is not None
-                else self._load_jev_classifier()
+                else await asyncio.to_thread(self._load_jev_classifier)
             )
             jev_res = (
                 await asyncio.to_thread(jev_engine.classify, abs_path)
