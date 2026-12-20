@@ -290,7 +290,8 @@ def _cross_volume_atomic_move(src: str, dst: str) -> None:
                     resilient_remove(stage_path)
             except (OSError, RuntimeError) as cleanup_err:
                 logging.debug(
-                    "Failed to clean up staging path %s: %s", stage_path, cleanup_err
+                    "Failed to clean up staging path (%s)",
+                    type(cleanup_err).__name__,
                 )
         # Files rmtree already removed from src exist only in dst now, so keep it.
         if removing_source_tree:
@@ -307,7 +308,8 @@ def _cross_volume_atomic_move(src: str, dst: str) -> None:
                     resilient_remove(dst)
             except (OSError, RuntimeError) as cleanup_err:
                 logging.debug(
-                    "Failed to clean up unverified target %s: %s", dst, cleanup_err
+                    "Failed to clean up unverified target (%s)",
+                    type(cleanup_err).__name__,
                 )
         raise
 
@@ -979,9 +981,8 @@ def resilient_file_hash(
             RuntimeError,
         ) as parse_err:
             logging.debug(
-                "Media/archive header parsing failed for %s (%s); falling back to whole-file hash.",
-                file_path,
-                parse_err,
+                "Media/archive header parsing failed (%s); falling back to whole-file hash.",
+                type(parse_err).__name__,
             )
             # Fallback to standard whole-file hashing if parsing fails
             try:
