@@ -5264,10 +5264,10 @@ def test_repo_metadata_workflow_contracts_pinning_and_triage_fallbacks(
     assert "GITHUB_STEP_SUMMARY" in audit_dump
     assert "metadata-drift-triage-report" in audit_dump
 
-    # 2. metadata-sync: main-only guard, scoped push trigger, contents: read, App secrets + --apply --require-app-token
+    # 2. metadata-sync: main-only guard, scoped push trigger, contents: read + issues: write, App secrets, log capture, OpenGraph reminder, and triage fallback
     sync_job = jobs["metadata-sync"]
     assert sync_job.get("needs") == ["detect-sync-targets"]
-    assert sync_job.get("permissions") == {"contents": "read"}
+    assert sync_job.get("permissions") == {"contents": "read", "issues": "write"}
     sync_if = str(sync_job.get("if") or "")
     assert "!cancelled()" in sync_if
     assert "refs/heads/main" in sync_if
@@ -5277,6 +5277,36 @@ def test_repo_metadata_workflow_contracts_pinning_and_triage_fallbacks(
     assert "METADATA_SYNC_APP_ID" in sync_dump
     assert "METADATA_SYNC_APP_PRIVATE_KEY" in sync_dump
     assert "scripts/validate_repo_metadata.py --apply --require-app-token" in sync_dump
+    assert "metadata_sync.log" in sync_dump
+    assert "core.setFailed" in sync_dump
+    assert "has_issues" in sync_dump
+    assert "GITHUB_STEP_SUMMARY" in sync_dump
+    assert "metadata-sync-triage-report" in sync_dump
+
+    sync_steps = sync_job.get("steps") or []
+    apply_step = next(
+        s for s in sync_steps if s.get("name") == "Apply and Verify Repository Metadata"
+    )
+    assert apply_step.get("id") == "apply-metadata"
+    assert apply_step.get("continue-on-error") is True
+    apply_run = str(apply_step.get("run") or "")
+    assert "set -o pipefail" in apply_run
+    assert 'tee "$RUNNER_TEMP/metadata_sync.log"' in apply_run
+
+    og_step = next(
+        s
+        for s in sync_steps
+        if s.get("name") == "Check Post-Apply OpenGraph Social Preview"
+    )
+    assert og_step.get("if") == "steps.apply-metadata.outcome == 'success'"
+    og_env = og_step.get("env") or {}
+    assert "METADATA_SYNC_APP_ID" not in og_env
+    assert "RULESET_SYNC_APP_ID" not in og_env
+    og_run = str(og_step.get("run") or "")
+    assert "inspect_custom_opengraph_status" in og_run
+    assert "DEFAULT_OG_IMAGE_HOST" in og_run
+    assert "GITHUB_STEP_SUMMARY" in og_run
+    assert "Settings > General > Social preview" in og_run
 
     # 3. refresh-readme-assets: step summary reminds maintainers to upload social-preview.png
     refresh_runs = "\n".join(
@@ -5444,6 +5474,144 @@ def test_repo_metadata_workflow_contracts_pinning_and_triage_fallbacks(
     )
     assert [a["op"] for a in actions_close] == ["comment", "update"]
     assert actions_close[1]["state"] == "closed"
+
+    # 6. Execute metadata-sync github-script in Node for failure (has_issues true/false/410) and recovery auto-close
+    sync_script_step = next(
+        s for s in sync_job["steps"] if "actions/github-script@" in s.get("uses", "")
+    )
+    sync_script = sync_script_step["with"]["script"]
+    assert "${{" not in sync_script
+
+    def _run_metadata_sync_script(
+        work_dir: Path,
+        *,
+        outcome: str,
+        has_issues: bool,
+        issues_410: bool = False,
+        initial_issues: list[dict[str, Any]] | None = None,
+        workflow_ref: str = "refs/heads/main",
+    ) -> tuple[list[dict[str, Any]], str, Path]:
+        work_dir.mkdir(parents=True, exist_ok=True)
+        runner_temp = work_dir / "runner_temp"
+        runner_temp.mkdir(parents=True, exist_ok=True)
+        (runner_temp / "metadata_sync.log").write_text(
+            "ERROR: apply metadata (fderuiter/sortify): METADATA_SYNC_APP_ID/METADATA_SYNC_APP_PRIVATE_KEY are required when --require-app-token is set.\n",
+            encoding="utf-8",
+        )
+        summary_file = work_dir / "step_summary.md"
+        harness = (
+            f"const state = {{ issues: {json.dumps(initial_issues or [])}, actions: [] }};\n"
+            "const core = {\n"
+            "  info: () => {},\n"
+            "  warning: (m) => { state.actions.push({op: 'warning', m}); },\n"
+            "  error: (m) => { state.actions.push({op: 'error', m}); },\n"
+            "  setFailed: (m) => { state.actions.push({op: 'fail', m}); },\n"
+            "};\n"
+            "const context = { serverUrl: 'https://github.com', repo: { owner: 'fderuiter', repo: 'sortify' }, runId: 888 };\n"
+            f"const hasIssues = {json.dumps(has_issues)};\n"
+            f"const issues410 = {json.dumps(issues_410)};\n"
+            "const err410 = () => { const e = new Error('Issues are disabled for this repo'); e.status = 410; return e; };\n"
+            "const github = {\n"
+            "  paginate: async () => { if (issues410) throw err410(); return state.issues; },\n"
+            "  rest: {\n"
+            "    repos: { get: async () => ({ data: { has_issues: hasIssues } }) },\n"
+            "    issues: {\n"
+            "      listForRepo: async () => { if (issues410) throw err410(); return { data: state.issues }; },\n"
+            "      create: async (p) => { if (issues410) throw err410(); state.actions.push({op: 'create', ...p}); return { data: { number: 303 } }; },\n"
+            "      update: async (p) => { if (issues410) throw err410(); state.actions.push({op: 'update', ...p}); return { data: p }; },\n"
+            "      createComment: async (p) => { if (issues410) throw err410(); state.actions.push({op: 'comment', ...p}); return { data: p }; },\n"
+            "    },\n"
+            "  },\n"
+            "};\n"
+            "(async () => {\n"
+            "  await (async () => {\n"
+            f"{sync_script}\n"
+            "  })();\n"
+            "  console.log(JSON.stringify(state.actions));\n"
+            "})().catch((e) => { console.error(e); process.exit(1); });\n"
+        )
+        proc = subprocess.run(
+            [node, "-e", harness],
+            cwd=work_dir,
+            env={
+                **os.environ,
+                "RUNNER_TEMP": str(runner_temp),
+                "GITHUB_STEP_SUMMARY": str(summary_file),
+                "SYNC_OUTCOME": outcome,
+                "WORKFLOW_REF": workflow_ref,
+                "WORKFLOW_SHA": "abcdef123456",
+                "WORKFLOW_EVENT": "workflow_dispatch",
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        summary_text = (
+            summary_file.read_text(encoding="utf-8") if summary_file.exists() else ""
+        )
+        return (
+            json.loads(proc.stdout),
+            summary_text,
+            work_dir
+            / "metadata-sync-triage-reports"
+            / "metadata-sync-failure-triage.md",
+        )
+
+    # 6a. failure + has_issues: true writes step summary, creates deduplicated issue, and fails closed
+    sync_create, summary_sync_create, _ = _run_metadata_sync_script(
+        tmp_path / "sync_create", outcome="failure", has_issues=True
+    )
+    assert [a["op"] for a in sync_create] == ["create", "fail"]
+    assert "<!-- repo-metadata-sync-failure-triage -->" in sync_create[0]["body"]
+    assert "METADATA_SYNC_APP_ID" in sync_create[0]["body"]
+    assert "Repository Metadata Sync Failed" in summary_sync_create
+    assert "--preflight" in summary_sync_create
+
+    # 6b. failure + existing open issue updates in place instead of duplicating
+    existing_sync_issue = [
+        {
+            "number": 303,
+            "title": "[Metadata] Repository metadata sync failed",
+            "body": "<!-- repo-metadata-sync-failure-triage -->",
+        }
+    ]
+    sync_update, summary_sync_update, _ = _run_metadata_sync_script(
+        tmp_path / "sync_update",
+        outcome="failure",
+        has_issues=True,
+        initial_issues=existing_sync_issue,
+    )
+    assert [a["op"] for a in sync_update] == ["update", "fail"]
+    assert sync_update[0]["issue_number"] == 303
+    assert "Repository Metadata Sync Failed" in summary_sync_update
+
+    # 6c. failure + has_issues: false writes summary + report + error annotation and fails closed
+    sync_false, summary_sync_false, report_sync_false = _run_metadata_sync_script(
+        tmp_path / "sync_false", outcome="failure", has_issues=False
+    )
+    assert [a["op"] for a in sync_false] == ["error", "fail"]
+    assert "Repository Metadata Sync Failed" in summary_sync_false
+    assert "has_issues: false" in summary_sync_false
+    assert report_sync_false.is_file()
+
+    # 6d. failure + HTTP 410 falls back to summary + report + error annotation and fails closed
+    sync_410, summary_sync_410, report_sync_410 = _run_metadata_sync_script(
+        tmp_path / "sync_410", outcome="failure", has_issues=True, issues_410=True
+    )
+    assert [a["op"] for a in sync_410] == ["error", "fail"]
+    assert "Repository Metadata Sync Failed" in summary_sync_410
+    assert report_sync_410.is_file()
+
+    # 6e. success on main auto-closes existing open sync failure triage issue
+    sync_close, _, _ = _run_metadata_sync_script(
+        tmp_path / "sync_close",
+        outcome="success",
+        has_issues=True,
+        initial_issues=existing_sync_issue,
+    )
+    assert [a["op"] for a in sync_close] == ["comment", "update"]
+    assert sync_close[1]["state"] == "closed"
 
 
 def test_ci_lychee_runs_offline_for_deterministic_pr_link_and_anchor_checks():
