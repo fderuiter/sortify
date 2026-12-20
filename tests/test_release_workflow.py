@@ -1804,9 +1804,22 @@ def test_check_release_changes_skips_tool_only_pyproject_and_builds_packaging_ed
     )
 
     base_pyproject = Path("pyproject.toml").read_text(encoding="utf-8")
-    tui_ble_ceiling = tomllib.loads(base_pyproject)["tool"]["sortify"][
+    ruff_ceilings = tomllib.loads(base_pyproject)["tool"]["sortify"][
         "ruff-exception-ceilings"
-    ]["app/ui/tui.py"]["BLE001"]
+    ]
+    if ruff_ceilings:
+        sample_path, sample_rules = next(iter(ruff_ceilings.items()))
+        sample_rule, sample_ceiling = next(iter(sample_rules.items()))
+        ruff_ceiling_edit = base_pyproject.replace(
+            f'"{sample_path}" = {{ {sample_rule} = {sample_ceiling}',
+            f'"{sample_path}" = {{ {sample_rule} = {sample_ceiling + 1}',
+            1,
+        )
+    else:
+        ruff_ceiling_edit = base_pyproject.replace(
+            "[tool.sortify.ruff-exception-ceilings]\n",
+            '[tool.sortify.ruff-exception-ceilings]\n"app/ui/example.py" = { BLE001 = 1 }\n',
+        )
 
     # Tool-only edits in lint/type/test/coverage/ratchet tables do NOT affect packaging
     tool_only_edits = [
@@ -1832,10 +1845,7 @@ def test_check_release_changes_skips_tool_only_pyproject_and_builds_packaging_ed
             '[tool.sortify.broad-suppress-ceilings]\n"app/ui/example.py" = 1\n',
         ),
         base_pyproject.replace('"app/core/mover.py" = 74', '"app/core/mover.py" = 76'),
-        base_pyproject.replace(
-            f'"app/ui/tui.py" = {{ BLE001 = {tui_ble_ceiling},',
-            f'"app/ui/tui.py" = {{ BLE001 = {max(1, tui_ble_ceiling - 1)},',
-        ),
+        ruff_ceiling_edit,
         base_pyproject.replace('"scripts/test_cli.py" = { BLE001 = 1 }\n', "").replace(
             '"scripts/test_cli.py" = ["BLE001"]\n', ""
         ),
