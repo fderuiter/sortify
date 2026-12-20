@@ -462,7 +462,13 @@ def test_preflight_repository_metadata_reports_drift_has_issues_and_recovery_ste
     drift_formatted = format_metadata_preflight_report(drift_report)
     assert "drifted or incomplete" in drift_formatted
     assert "has_issues: false" in drift_formatted
-    assert "opengraph.githubassets.com" in drift_formatted
+    assert (
+        drift_report["opengraph_detail"]
+        == "https://opengraph.githubassets.com/abc/fderuiter/sortify"
+    )
+    assert (
+        f"default GitHub card ({drift_report['opengraph_detail']})" in drift_formatted
+    )
     assert "Admin Recovery Steps (`metadata-sync`)" in drift_formatted
 
     monkeypatch.setattr(
