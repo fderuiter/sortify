@@ -67,8 +67,8 @@
         <source media="(prefers-color-scheme: light)" srcset="docs/assets/feature-cli-daemon.svg" />
         <img alt="Textual TUI, scriptable CLI, and watchdog daemon diagram" src="docs/assets/feature-cli-daemon.svg" width="100%" />
       </picture>
-      <h3>TUI, 10-Command CLI, and Daemon</h3>
-      <p>Inspect and edit plans interactively in the Textual terminal UI, script headless pipelines with <code>--json</code> across 10 CLI subcommands, or leave <code>sortify daemon</code> watching an inbox folder in the background. Extracts text from PDF, Office, CSV, JSON, YAML, HTML, email, and plain text out of the box.</p>
+      <h3>TUI, 12-Command CLI, and Daemon</h3>
+      <p>Inspect and edit plans interactively in the Textual terminal UI, script headless pipelines with <code>--json</code> across 12 CLI subcommands, or leave <code>sortify daemon</code> watching an inbox folder in the background. Extracts text from PDF, Office, CSV, JSON, YAML, HTML, email, and plain text out of the box.</p>
     </td>
     <td width="50%" valign="top">
       <picture>
@@ -192,7 +192,7 @@ uv run sortify --help
 </details>
 
 <details>
-<summary>All 10 CLI subcommands</summary>
+<summary>All 12 CLI subcommands</summary>
 
 | Subcommand | What it does |
 |---|---|
@@ -201,8 +201,10 @@ uv run sortify --help
 | `undo` | Roll back a full session (`--latest`, `--session-id`) or specific files |
 | `rules` | Manage routing rules (`list`, `add`, `remove`, `enable`, `disable`, `import`, `export`, `templates`) |
 | `quarantine` | Inspect, process, release, or dismiss compliance-quarantined files |
+| `review` | Inspect and resolve held ambiguous files in the local review queue (`list`, `approve`, `move`, `dismiss`) |
 | `ledger` | Inspect, reconcile, retry, purge, or export move transaction records |
 | `daemon` | Start, stop, or run the background folder-watching daemon |
+| `diagnostics` | Export scrubbed diagnostic logs or inspect local environment health (`export`, `doctor`) |
 | `drop` | Stage files into the drop-zone workflow |
 | `model` | Check status, download, SHA-256 verify, or remove local ONNX model weights |
 | `config` | Inspect or update layered configuration values |
@@ -266,7 +268,7 @@ In headless or CI environments without a desktop keyring daemon, set `PYTHON_KEY
 | Path | Responsibility |
 |---|---|
 | `app/main.py` | CLI entry point, global flags, and subcommand dispatch |
-| `app/cli/` | Subcommand handlers (`rules`, `quarantine`, `ledger`, `undo`, `model`) |
+| `app/cli/` | Subcommand handlers (`rules`, `quarantine`, `ledger`, `undo`, `model`, `daemon`, `diagnostics`, `review`) |
 | `app/core/` | Pipeline composition root, scanning, extraction, clustering, verifier, mover, ledger, SQLCipher DB, crypto, daemon |
 | `app/ui/` | Textual terminal UI, modals, accessibility catalog, and notifications |
 | `app/plugins/` | Bundled compliance plugins (clinical TMF/ISF) |

@@ -162,6 +162,14 @@ def generate_ui_docs():
             "![UI Component Hierarchy](assets/diagrams/ui_component_hierarchy.svg)\n\n"
         )
 
+        f.write("## Terminal UI Snapshots\n\n")
+        f.write("### Populated Sorting Plan\n\n")
+        f.write("![Populated Sorting Plan TUI](assets/tui/tui_populated_plan.svg)\n\n")
+        f.write("### First-Run Setup Wizard Modal\n\n")
+        f.write("![First-Run Setup Wizard Modal](assets/tui/wizard_modal.svg)\n\n")
+        f.write("### Application Settings Modal\n\n")
+        f.write("![Application Settings Modal](assets/tui/settings_modal.svg)\n\n")
+
         py_files = glob.glob(os.path.join(app_dir, "**", "*.py"), recursive=True)
         py_files = [p for p in py_files if not p.endswith("__init__.py")]
         py_files.sort(key=lambda p: Path(p).parts)
@@ -1555,10 +1563,12 @@ def audit_user_guide_cli_scopes(
         "scan",
         "config",
         "daemon",
+        "diagnostics",
         "undo",
         "drop",
         "ledger",
         "quarantine",
+        "review",
         "model",
         "rules",
     }

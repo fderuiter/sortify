@@ -44,6 +44,12 @@ Standalone binaries for Windows, macOS, and Linux (with `.sha256` checksums, Cyc
 
 Launch the full-screen terminal interface to browse directories, inspect and customize proposed folder trees, manage rules, and execute verified moves:
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/tui-plan-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="assets/tui-plan-light.svg" />
+  <img alt="Sortify Textual terminal UI showing a proposed sorting plan and side-by-side path comparison" src="assets/tui-plan-light.svg" width="100%" />
+</picture>
+
 ```bash
 sortify
 sortify --tui
