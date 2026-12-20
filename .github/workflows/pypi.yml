@@ -14,6 +14,7 @@ on:
       - 'LICENSE'
       - 'README.md'
       - 'docs/releases/**'
+      - 'hatch_build.py'
       - 'scripts/validate_release_notes.py'
       - 'pyproject.toml'
       - 'uv.lock'
@@ -84,6 +85,129 @@ jobs:
         run: |
           rm -rf dist
           uv build
+
+      - name: Validate built package metadata README
+        shell: python
+        run: |
+          import email.parser
+          import re
+          import sys
+          import tarfile
+          import zipfile
+          from pathlib import Path
+
+          scheme_re = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+          fence_open_re = re.compile(r"^\s{0,3}(`{3,}|~{3,})(.*)$")
+          inline_code_re = re.compile(r"`+[^`\n]*?`+")
+          html_attr_re = re.compile(
+              r"""\b(?P<attr>src|srcset|href)\s*=\s*(?P<quote>["'])(?P<value>[^"']+)(?P=quote)""",
+              re.IGNORECASE,
+          )
+          md_link_re = re.compile(
+              r"!?\[(?:[^\[\]\n]|\[[^\]\n]*\])*\]\((?P<dest>[^)\n]+)\)"
+          )
+          alert_re = re.compile(
+              r"^\s*>\s*\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$",
+              re.IGNORECASE,
+          )
+          raw_svg_re = re.compile(
+              r"https://raw\.githubusercontent\.com/fderuiter/sortify/[^/\s\"')]+/docs/assets/[^/\s\"')]+\.svg"
+          )
+
+          def is_relative(target: str) -> bool:
+              t = target.strip()
+              if not t or t.startswith(("#", "//")):
+                  return False
+              return not scheme_re.match(t)
+
+          def strip_fenced(text: str) -> str:
+              out = []
+              fence_char = None
+              fence_len = 0
+              for line in text.splitlines():
+                  if fence_char is not None:
+                      if re.match(rf"^\s{{0,3}}{re.escape(fence_char)}{{{fence_len},}}\s*$", line):
+                          fence_char = None
+                          fence_len = 0
+                      continue
+                  m = fence_open_re.match(line)
+                  if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+                      fence_char = m.group(1)[0]
+                      fence_len = len(m.group(1))
+                      continue
+                  out.append(line)
+              return "\n".join(out)
+
+          def extract_description(raw_meta: str, label: str) -> str:
+              msg = email.parser.Parser().parsestr(raw_meta)
+              payload = msg.get_payload()
+              if not isinstance(payload, str) or not payload.strip():
+                  raise SystemExit(f"ERROR: Empty long description in {label}")
+              return payload
+
+          def validate_description(description: str, label: str) -> list[str]:
+              errors: list[str] = []
+              searchable = strip_fenced(description)
+              for line_no, line in enumerate(searchable.splitlines(), start=1):
+                  if alert_re.match(line):
+                      errors.append(f"{label}:{line_no}: unrewritten GitHub alert marker: {line.strip()!r}")
+                  non_code = inline_code_re.sub("", line)
+                  for m in html_attr_re.finditer(non_code):
+                      attr = m.group("attr").lower()
+                      val = m.group("value")
+                      targets = [part.strip().split(None, 1)[0] for part in val.split(",") if part.strip()] if attr == "srcset" else [val]
+                      for target in targets:
+                          if is_relative(target):
+                              errors.append(f"{label}:{line_no}: relative HTML {attr} link: {target!r}")
+                  for m in md_link_re.finditer(non_code):
+                      dest = m.group("dest").strip()
+                      url_token = dest.split(None, 1)[0]
+                      if url_token.startswith("<") and url_token.endswith(">"):
+                          url_token = url_token[1:-1]
+                      if is_relative(url_token):
+                          errors.append(f"{label}:{line_no}: relative Markdown link: {url_token!r}")
+
+              svg_urls = raw_svg_re.findall(searchable)
+              if not svg_urls:
+                  errors.append(f"{label}: missing rewritten absolute raw.githubusercontent.com SVG URLs")
+              return errors
+
+          dist_dir = Path("dist")
+          wheels = sorted(dist_dir.glob("*.whl"))
+          sdists = sorted(dist_dir.glob("*.tar.gz"))
+          if len(wheels) != 1 or len(sdists) != 1:
+              print(
+                  f"ERROR: Expected 1 wheel and 1 sdist in dist/, found {len(wheels)} wheel(s) and {len(sdists)} sdist(s)",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          all_errors: list[str] = []
+          with zipfile.ZipFile(wheels[0]) as zf:
+              meta_names = [n for n in zf.namelist() if n.endswith(".dist-info/METADATA")]
+              if len(meta_names) != 1:
+                  print(f"ERROR: Expected 1 METADATA file in {wheels[0].name}, found {meta_names}", file=sys.stderr)
+                  sys.exit(1)
+              wheel_desc = extract_description(zf.read(meta_names[0]).decode("utf-8"), f"{wheels[0].name}:{meta_names[0]}")
+              all_errors.extend(validate_description(wheel_desc, f"{wheels[0].name}:{meta_names[0]}"))
+
+          with tarfile.open(sdists[0], "r:gz") as tf:
+              pkg_info_members = [m for m in tf.getmembers() if m.isfile() and m.name.endswith("/PKG-INFO") and m.name.count("/") == 1]
+              if len(pkg_info_members) != 1:
+                  print(f"ERROR: Expected 1 top-level PKG-INFO in {sdists[0].name}, found {[m.name for m in pkg_info_members]}", file=sys.stderr)
+                  sys.exit(1)
+              fh = tf.extractfile(pkg_info_members[0])
+              if fh is None:
+                  print(f"ERROR: Unable to read {pkg_info_members[0].name} from {sdists[0].name}", file=sys.stderr)
+                  sys.exit(1)
+              sdist_desc = extract_description(fh.read().decode("utf-8"), f"{sdists[0].name}:{pkg_info_members[0].name}")
+              all_errors.extend(validate_description(sdist_desc, f"{sdists[0].name}:{pkg_info_members[0].name}"))
+
+          if all_errors:
+              for err in all_errors:
+                  print(f"ERROR: {err}", file=sys.stderr)
+              sys.exit(1)
+          print(f"Validated PyPI README metadata in {wheels[0].name} and {sdists[0].name}.")
 
       - name: Smoke-test wheel and sdist in clean virtual environments
         env:

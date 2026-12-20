@@ -2177,6 +2177,7 @@ def test_pypi_workflow_triggers_permissions_pinning_and_oidc_isolation():
     for required_path in (
         ".github/actions/setup-python-uv/**",
         ".github/workflows/pypi.yml",
+        "hatch_build.py",
         "pyproject.toml",
         "uv.lock",
     ):
@@ -2243,6 +2244,18 @@ def test_pypi_workflow_triggers_permissions_pinning_and_oidc_isolation():
     )
     assert build_step is not None
 
+    validate_metadata_step = next(
+        (
+            s
+            for s in build_steps
+            if "METADATA" in s.get("run", "") and "PKG-INFO" in s.get("run", "")
+        ),
+        None,
+    )
+    assert validate_metadata_step is not None
+    assert validate_metadata_step.get("shell") == "python"
+    assert "${{" not in validate_metadata_step.get("run", "")
+
     validate_notes_step = next(
         (
             s
@@ -2302,6 +2315,7 @@ def test_pypi_workflow_triggers_permissions_pinning_and_oidc_isolation():
         < build_steps.index(setup_steps[0])
         < build_steps.index(tag_step)
         < build_steps.index(build_step)
+        < build_steps.index(validate_metadata_step)
         < build_steps.index(smoke_step)
         < build_steps.index(upload_steps[0])
     )
@@ -2399,6 +2413,288 @@ def test_pypi_workflow_tag_version_validation_script(tmp_path):
             check=False,
         )
         assert res.returncode != 0, f"Expected failure for invalid tag {invalid_tag!r}"
+
+
+def _write_fake_dist_artifacts(
+    dist_dir,
+    *,
+    wheel_description: str,
+    sdist_description: str,
+) -> None:
+    import io
+    import tarfile
+    import zipfile
+
+    dist_dir.mkdir(parents=True, exist_ok=True)
+    header = (
+        "Metadata-Version: 2.4\n"
+        "Name: smart-autosorter\n"
+        "Version: 0.1.0\n"
+        "Description-Content-Type: text/markdown\n\n"
+    )
+    wheel_path = dist_dir / "smart_autosorter-0.1.0-py3-none-any.whl"
+    with zipfile.ZipFile(wheel_path, "w") as zf:
+        zf.writestr(
+            "smart_autosorter-0.1.0.dist-info/METADATA",
+            header + wheel_description,
+        )
+
+    sdist_path = dist_dir / "smart_autosorter-0.1.0.tar.gz"
+    pkg_info_bytes = (header + sdist_description).encode("utf-8")
+    with tarfile.open(sdist_path, "w:gz") as tf:
+        info = tarfile.TarInfo("smart_autosorter-0.1.0/PKG-INFO")
+        info.size = len(pkg_info_bytes)
+        tf.addfile(info, io.BytesIO(pkg_info_bytes))
+
+
+def test_pypi_workflow_metadata_readme_validation_script(tmp_path):
+    """Verify pypi.yml metadata validation accepts absolute PyPI READMEs and rejects relative links/images."""
+    import subprocess
+    import sys
+
+    workflow = _load_pypi_workflow()
+    build_steps = workflow["jobs"]["build-pypi"]["steps"]
+    validate_step = next(
+        s
+        for s in build_steps
+        if "METADATA" in s.get("run", "") and "PKG-INFO" in s.get("run", "")
+    )
+    script = validate_step["run"]
+
+    valid_description = (
+        "<picture>\n"
+        '  <source srcset="https://raw.githubusercontent.com/fderuiter/sortify/main/docs/assets/hero-banner.svg" />\n'
+        '  <img src="https://raw.githubusercontent.com/fderuiter/sortify/main/docs/assets/hero-banner.svg" />\n'
+        "</picture>\n"
+        '<a href="#features">Features</a>\n'
+        '<a href="mailto:security@example.com">Email</a>\n'
+        '<a href="https://github.com/fderuiter/sortify/blob/main/LICENSE">License</a>\n'
+        "[Docs](https://github.com/fderuiter/sortify/blob/main/docs/user_guide.md)\n"
+        "> **Tip:**\n"
+        "> Safe callout.\n"
+        "```html\n"
+        '<img src="docs/assets/ignored.svg" />\n'
+        "> [!TIP]\n"
+        "```\n"
+    )
+
+    good_dir = tmp_path / "good"
+    _write_fake_dist_artifacts(
+        good_dir / "dist",
+        wheel_description=valid_description,
+        sdist_description=valid_description,
+    )
+    res = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=good_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr or res.stdout
+
+    invalid_cases = {
+        "relative_src": valid_description + '\n<img src="docs/assets/a.svg" />\n',
+        "relative_srcset": valid_description
+        + '\n<source srcset="docs/assets/a.svg 1x" />\n',
+        "relative_href": valid_description + '\n<a href="PRIVACY.md">Privacy</a>\n',
+        "relative_markdown_link": valid_description
+        + "\nSee [Guide](docs/user_guide.md).\n",
+        "raw_github_alert": valid_description + "\n> [!NOTE]\n> Unrewritten.\n",
+        "missing_absolute_svg": (
+            '<a href="https://github.com/fderuiter/sortify/blob/main/LICENSE">License</a>\n'
+        ),
+    }
+
+    for case_name, bad_desc in invalid_cases.items():
+        case_dir = tmp_path / case_name
+        _write_fake_dist_artifacts(
+            case_dir / "dist",
+            wheel_description=bad_desc,
+            sdist_description=valid_description,
+        )
+        bad_res = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=case_dir,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert bad_res.returncode != 0, f"Expected failure for wheel case {case_name}"
+
+    sdist_bad_dir = tmp_path / "sdist_bad"
+    _write_fake_dist_artifacts(
+        sdist_bad_dir / "dist",
+        wheel_description=valid_description,
+        sdist_description=valid_description + "\n[Broken](LICENSE)\n",
+    )
+    sdist_res = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=sdist_bad_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert sdist_res.returncode != 0, (
+        "Expected failure when sdist PKG-INFO has relative link"
+    )
+
+
+def test_hatch_build_resolve_readme_ref():
+    """Verify hatch_build.resolve_readme_ref handles explicit overrides, tag builds, and default main."""
+    import hatch_build
+
+    assert hatch_build.resolve_readme_ref("0.1.0", {}) == "main"
+    assert (
+        hatch_build.resolve_readme_ref("0.1.0", {"GITHUB_REF_TYPE": "branch"}) == "main"
+    )
+    assert (
+        hatch_build.resolve_readme_ref("0.1.0", {"GITHUB_REF_TYPE": "tag"}) == "v0.1.0"
+    )
+    assert (
+        hatch_build.resolve_readme_ref("v0.2.0", {"GITHUB_REF_TYPE": "tag"}) == "v0.2.0"
+    )
+    assert hatch_build.resolve_readme_ref("", {"GITHUB_REF_TYPE": "tag"}) == "main"
+    assert (
+        hatch_build.resolve_readme_ref(
+            "0.1.0",
+            {
+                "GITHUB_REF_TYPE": "tag",
+                "SORTIFY_PYPI_README_REF": "release-custom",
+            },
+        )
+        == "release-custom"
+    )
+
+
+def test_hatch_build_rewrite_readme_edge_cases():
+    """Verify hatch_build.rewrite_readme_for_pypi rewrites relative assets/links and preserves anchors, mailto, and code fences."""
+    import hatch_build
+
+    sample = (
+        "<picture>\n"
+        '  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/tui-plan-dark.svg 1x, ./docs/assets/tui-plan-light.svg 2x" />\n'
+        '  <img alt="Banner" src="docs/assets/hero-banner.svg" width="960" />\n'
+        "</picture>\n"
+        '<a href="LICENSE">License</a>\n'
+        '<a href="CONTRIBUTING.md#5-minute-quickstart">Quickstart</a>\n'
+        '<a href="#features">Features</a>\n'
+        '<a href="mailto:test@example.com">Mail</a>\n'
+        '<a href="https://pypi.org/project/smart-autosorter/">PyPI</a>\n'
+        'See [Starter](examples/rules/downloads_starter.json "Starter Pack") and ![Hero](docs/assets/hero-banner.svg).\n'
+        "Linked badge: [![Badge](docs/assets/hero-banner.svg)](PRIVACY.md).\n"
+        'Inline code stays intact: `[Stay](LICENSE)` and `src="docs/assets/hero-banner.svg"`.\n'
+        "> [!TIP]\n"
+        "> Use `--dry-run` first.\n"
+        "> [!NOTE]\n"
+        "> Offline by default.\n"
+        "```markdown\n"
+        "![Keep](docs/assets/hero-banner.svg)\n"
+        '<a href="LICENSE">Keep</a>\n'
+        "> [!TIP]\n"
+        "```\n"
+        "~~~\n"
+        "[KeepTilde](PRIVACY.md)\n"
+        "~~~\n"
+    )
+
+    rewritten = hatch_build.rewrite_readme_for_pypi(sample, ref="v0.1.0")
+
+    assert (
+        'srcset="https://raw.githubusercontent.com/fderuiter/sortify/v0.1.0/docs/assets/tui-plan-dark.svg 1x, '
+        'https://raw.githubusercontent.com/fderuiter/sortify/v0.1.0/docs/assets/tui-plan-light.svg 2x"'
+        in rewritten
+    )
+    assert (
+        'src="https://raw.githubusercontent.com/fderuiter/sortify/v0.1.0/docs/assets/hero-banner.svg"'
+        in rewritten
+    )
+    assert (
+        'href="https://github.com/fderuiter/sortify/blob/v0.1.0/LICENSE"' in rewritten
+    )
+    assert (
+        'href="https://github.com/fderuiter/sortify/blob/v0.1.0/CONTRIBUTING.md#5-minute-quickstart"'
+        in rewritten
+    )
+    assert 'href="#features"' in rewritten
+    assert 'href="mailto:test@example.com"' in rewritten
+    assert 'href="https://pypi.org/project/smart-autosorter/"' in rewritten
+    assert (
+        '[Starter](https://github.com/fderuiter/sortify/blob/v0.1.0/examples/rules/downloads_starter.json "Starter Pack")'
+        in rewritten
+    )
+    assert (
+        "![Hero](https://raw.githubusercontent.com/fderuiter/sortify/v0.1.0/docs/assets/hero-banner.svg)"
+        in rewritten
+    )
+    assert (
+        "[![Badge](https://raw.githubusercontent.com/fderuiter/sortify/v0.1.0/docs/assets/hero-banner.svg)]"
+        "(https://github.com/fderuiter/sortify/blob/v0.1.0/PRIVACY.md)" in rewritten
+    )
+    assert "`[Stay](LICENSE)`" in rewritten
+    assert '`src="docs/assets/hero-banner.svg"`' in rewritten
+    assert "> **Tip:**\n> Use `--dry-run` first." in rewritten
+    assert "> **Note:**\n> Offline by default." in rewritten
+    assert (
+        '```markdown\n![Keep](docs/assets/hero-banner.svg)\n<a href="LICENSE">Keep</a>\n> [!TIP]\n```'
+        in rewritten
+    )
+    assert "~~~\n[KeepTilde](PRIVACY.md)\n~~~" in rewritten
+
+
+def test_hatch_build_metadata_hook_rewrites_repo_readme(monkeypatch):
+    """Verify CustomMetadataHook.update rewrites the real README.md cleanly for PyPI."""
+    from html.parser import HTMLParser
+    from pathlib import Path
+
+    import hatch_build
+
+    monkeypatch.delenv("SORTIFY_PYPI_README_REF", raising=False)
+    monkeypatch.setenv("GITHUB_REF_TYPE", "tag")
+
+    hook = hatch_build.CustomMetadataHook(root=str(Path.cwd()), config={})
+    metadata: dict[str, object] = {"version": "0.1.0"}
+    hook.update(metadata)
+
+    readme_meta = metadata["readme"]
+    assert isinstance(readme_meta, dict)
+    assert readme_meta["content-type"] == "text/markdown"
+    text = str(readme_meta["text"])
+
+    class _PictureImgParser(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__()
+            self._in_picture = False
+            self.picture_img_srcs: list[str] = []
+
+        def handle_starttag(
+            self, tag: str, attrs: list[tuple[str, str | None]]
+        ) -> None:
+            if tag == "picture":
+                self._in_picture = True
+            elif tag == "img" and self._in_picture:
+                src = dict(attrs).get("src") or ""
+                self.picture_img_srcs.append(src)
+
+        def handle_endtag(self, tag: str) -> None:
+            if tag == "picture":
+                self._in_picture = False
+
+    parser = _PictureImgParser()
+    parser.feed(text)
+    assert len(parser.picture_img_srcs) >= 7
+    for img_src in parser.picture_img_srcs:
+        assert img_src.startswith(
+            "https://raw.githubusercontent.com/fderuiter/sortify/v0.1.0/docs/assets/"
+        )
+
+    assert 'href="https://pypi.org/project/smart-autosorter/"' in text
+    assert 'href="https://github.com/fderuiter/sortify/releases"' in text
+    assert 'href="#features"' in text
+    assert "> **Tip:**" in text
+    assert "> **Note:**" in text
+    assert "> [!TIP]" not in text
+    assert "> [!NOTE]" not in text
 
 
 def _load_sync_release_notes_workflow():
