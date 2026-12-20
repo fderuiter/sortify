@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape as xml_escape
@@ -183,6 +184,29 @@ def _format_windows_args(args: Sequence[str]) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _render_launchd_plist(
+    command: Sequence[str],
+    *,
+    label: str,
+    working_dir: str,
+    log_dir: str,
+    log_prefix: str,
+    extra: dict[str, Any] | None = None,
+) -> bytes:
+    """Render a macOS user LaunchAgent XML plist with common defaults."""
+    payload: dict[str, Any] = {
+        "Label": label,
+        "ProgramArguments": list(command),
+        "WorkingDirectory": working_dir,
+        "StandardOutPath": os.path.join(log_dir, f"{log_prefix}.stdout.log"),
+        "StandardErrorPath": os.path.join(log_dir, f"{log_prefix}.stderr.log"),
+        "ProcessType": "Background",
+    }
+    if extra:
+        payload.update(extra)
+    return plistlib.dumps(payload, fmt=plistlib.FMT_XML, sort_keys=True)
+
+
 def render_launchd_autostart_plist(
     command: Sequence[str],
     *,
@@ -191,16 +215,14 @@ def render_launchd_autostart_plist(
     label: str = AUTOSTART_LABEL,
 ) -> bytes:
     """Render a macOS user LaunchAgent XML plist invoking daemon start --all."""
-    payload: dict[str, Any] = {
-        "Label": label,
-        "ProgramArguments": list(command),
-        "RunAtLoad": True,
-        "WorkingDirectory": working_dir,
-        "StandardOutPath": os.path.join(log_dir, "autostart.stdout.log"),
-        "StandardErrorPath": os.path.join(log_dir, "autostart.stderr.log"),
-        "ProcessType": "Background",
-    }
-    return plistlib.dumps(payload, fmt=plistlib.FMT_XML, sort_keys=True)
+    return _render_launchd_plist(
+        command,
+        label=label,
+        working_dir=working_dir,
+        log_dir=log_dir,
+        log_prefix="autostart",
+        extra={"RunAtLoad": True},
+    )
 
 
 def render_launchd_schedule_plist(
@@ -215,28 +237,51 @@ def render_launchd_schedule_plist(
     label: str = SCHEDULE_LABEL,
 ) -> bytes:
     """Render a macOS user LaunchAgent XML plist for scheduled daemon run-all sweeps."""
-    payload: dict[str, Any] = {
-        "Label": label,
-        "ProgramArguments": list(command),
-        "WorkingDirectory": working_dir,
-        "StandardOutPath": os.path.join(log_dir, "schedule.stdout.log"),
-        "StandardErrorPath": os.path.join(log_dir, "schedule.stderr.log"),
-        "ProcessType": "Background",
-    }
+    extra: dict[str, Any] = {}
     if interval == "every-30m":
-        payload["StartInterval"] = 1800
+        extra["StartInterval"] = 1800
     elif interval == "hourly":
-        payload["StartCalendarInterval"] = {"Minute": 0}
+        extra["StartCalendarInterval"] = {"Minute": 0}
     elif interval == "daily":
-        payload["StartCalendarInterval"] = {"Hour": hour, "Minute": minute}
+        extra["StartCalendarInterval"] = {"Hour": hour, "Minute": minute}
     elif interval == "weekly":
         weekday_num, _, _ = WEEKDAY_MAP[day]
-        payload["StartCalendarInterval"] = {
+        extra["StartCalendarInterval"] = {
             "Weekday": weekday_num,
             "Hour": hour,
             "Minute": minute,
         }
-    return plistlib.dumps(payload, fmt=plistlib.FMT_XML, sort_keys=True)
+    return _render_launchd_plist(
+        command,
+        label=label,
+        working_dir=working_dir,
+        log_dir=log_dir,
+        log_prefix="schedule",
+        extra=extra,
+    )
+
+
+def _render_systemd_service(
+    command: Sequence[str],
+    *,
+    description: str,
+    working_dir: str,
+    after: str | None = None,
+    remain_after_exit: bool | None = None,
+    wanted_by: str | None = None,
+) -> str:
+    """Render a Linux systemd --user oneshot service unit."""
+    exec_start = _format_exec_start(command)
+    lines = ["[Unit]", f"Description={description}"]
+    if after is not None:
+        lines.append(f"After={after}")
+    lines.extend(["", "[Service]", "Type=oneshot"])
+    if remain_after_exit is not None:
+        lines.append(f"RemainAfterExit={'yes' if remain_after_exit else 'no'}")
+    lines.extend([f"WorkingDirectory={working_dir}", f"ExecStart={exec_start}"])
+    if wanted_by is not None:
+        lines.extend(["", "[Install]", f"WantedBy={wanted_by}"])
+    return "\n".join(lines) + "\n"
 
 
 def render_systemd_autostart_service(
@@ -245,20 +290,13 @@ def render_systemd_autostart_service(
     working_dir: str,
 ) -> str:
     """Render a Linux systemd --user oneshot unit for login autostart."""
-    exec_start = _format_exec_start(command)
-    return (
-        "[Unit]\n"
-        "Description=Sortify Background Watchdog Autostart\n"
-        "After=default.target\n"
-        "\n"
-        "[Service]\n"
-        "Type=oneshot\n"
-        "RemainAfterExit=no\n"
-        f"WorkingDirectory={working_dir}\n"
-        f"ExecStart={exec_start}\n"
-        "\n"
-        "[Install]\n"
-        "WantedBy=default.target\n"
+    return _render_systemd_service(
+        command,
+        description="Sortify Background Watchdog Autostart",
+        working_dir=working_dir,
+        after="default.target",
+        remain_after_exit=False,
+        wanted_by="default.target",
     )
 
 
@@ -283,15 +321,10 @@ def render_systemd_schedule_service(
     working_dir: str,
 ) -> str:
     """Render a Linux systemd --user oneshot service for scheduled sweeps."""
-    exec_start = _format_exec_start(command)
-    return (
-        "[Unit]\n"
-        "Description=Sortify Scheduled Multi-Folder Sweep\n"
-        "\n"
-        "[Service]\n"
-        "Type=oneshot\n"
-        f"WorkingDirectory={working_dir}\n"
-        f"ExecStart={exec_start}\n"
+    return _render_systemd_service(
+        command,
+        description="Sortify Scheduled Multi-Folder Sweep",
+        working_dir=working_dir,
     )
 
 
@@ -328,25 +361,32 @@ def render_systemd_schedule_timer(
     )
 
 
-def render_windows_autostart_xml(
+def _render_windows_task_xml(
     command: Sequence[str],
     *,
+    description: str,
+    trigger_xml: str,
     working_dir: str,
+    execution_time_limit: str,
+    start_when_available: bool = False,
 ) -> str:
-    """Render a user-scope Windows Task Scheduler XML for login autostart."""
+    """Render a user-scope Windows Task Scheduler XML envelope."""
     exe = xml_escape(command[0]) if command else ""
     args = xml_escape(_format_windows_args(command[1:])) if len(command) > 1 else ""
     work_dir = xml_escape(working_dir)
+    start_when_avail_line = (
+        "    <StartWhenAvailable>true</StartWhenAvailable>\n"
+        if start_when_available
+        else ""
+    )
     return (
         '<?xml version="1.0" encoding="UTF-16"?>\n'
         f'<Task version="1.2" xmlns="{_WINDOWS_TASK_XMLNS}">\n'
         "  <RegistrationInfo>\n"
-        "    <Description>Start Sortify background watchdog daemons at user logon.</Description>\n"
+        f"    <Description>{description}</Description>\n"
         "  </RegistrationInfo>\n"
         "  <Triggers>\n"
-        "    <LogonTrigger>\n"
-        "      <Enabled>true</Enabled>\n"
-        "    </LogonTrigger>\n"
+        f"{trigger_xml}"
         "  </Triggers>\n"
         "  <Principals>\n"
         '    <Principal id="Author">\n'
@@ -358,7 +398,8 @@ def render_windows_autostart_xml(
         "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n"
         "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n"
         "    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n"
-        "    <ExecutionTimeLimit>PT10M</ExecutionTimeLimit>\n"
+        f"{start_when_avail_line}"
+        f"    <ExecutionTimeLimit>{execution_time_limit}</ExecutionTimeLimit>\n"
         "    <Enabled>true</Enabled>\n"
         "  </Settings>\n"
         '  <Actions Context="Author">\n'
@@ -372,6 +413,24 @@ def render_windows_autostart_xml(
     )
 
 
+def render_windows_autostart_xml(
+    command: Sequence[str],
+    *,
+    working_dir: str,
+) -> str:
+    """Render a user-scope Windows Task Scheduler XML for login autostart."""
+    trigger_xml = (
+        "    <LogonTrigger>\n      <Enabled>true</Enabled>\n    </LogonTrigger>\n"
+    )
+    return _render_windows_task_xml(
+        command,
+        description="Start Sortify background watchdog daemons at user logon.",
+        trigger_xml=trigger_xml,
+        working_dir=working_dir,
+        execution_time_limit="PT10M",
+    )
+
+
 def render_windows_schedule_xml(
     command: Sequence[str],
     *,
@@ -382,27 +441,14 @@ def render_windows_schedule_xml(
     working_dir: str,
 ) -> str:
     """Render a user-scope Windows Task Scheduler XML for scheduled daemon run-all sweeps."""
-    exe = xml_escape(command[0]) if command else ""
-    args = xml_escape(_format_windows_args(command[1:])) if len(command) > 1 else ""
-    work_dir = xml_escape(working_dir)
     start_boundary = f"2026-01-01T{hour:02d}:{minute:02d}:00"
 
-    if interval == "every-30m":
+    if interval in {"every-30m", "hourly"}:
+        rep_interval = "PT30M" if interval == "every-30m" else "PT1H"
         trigger_xml = (
             "    <TimeTrigger>\n"
             "      <Repetition>\n"
-            "        <Interval>PT30M</Interval>\n"
-            "        <StopAtDurationEnd>false</StopAtDurationEnd>\n"
-            "      </Repetition>\n"
-            "      <StartBoundary>2026-01-01T00:00:00</StartBoundary>\n"
-            "      <Enabled>true</Enabled>\n"
-            "    </TimeTrigger>\n"
-        )
-    elif interval == "hourly":
-        trigger_xml = (
-            "    <TimeTrigger>\n"
-            "      <Repetition>\n"
-            "        <Interval>PT1H</Interval>\n"
+            f"        <Interval>{rep_interval}</Interval>\n"
             "        <StopAtDurationEnd>false</StopAtDurationEnd>\n"
             "      </Repetition>\n"
             "      <StartBoundary>2026-01-01T00:00:00</StartBoundary>\n"
@@ -434,37 +480,15 @@ def render_windows_schedule_xml(
             "    </CalendarTrigger>\n"
         )
 
-    return (
-        '<?xml version="1.0" encoding="UTF-16"?>\n'
-        f'<Task version="1.2" xmlns="{_WINDOWS_TASK_XMLNS}">\n'
-        "  <RegistrationInfo>\n"
-        f"    <Description>Sortify scheduled sweep ({interval} {hour:02d}:{minute:02d} {day}).</Description>\n"
-        "  </RegistrationInfo>\n"
-        "  <Triggers>\n"
-        f"{trigger_xml}"
-        "  </Triggers>\n"
-        "  <Principals>\n"
-        '    <Principal id="Author">\n'
-        "      <LogonType>InteractiveToken</LogonType>\n"
-        "      <RunLevel>LeastPrivilege</RunLevel>\n"
-        "    </Principal>\n"
-        "  </Principals>\n"
-        "  <Settings>\n"
-        "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n"
-        "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n"
-        "    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n"
-        "    <StartWhenAvailable>true</StartWhenAvailable>\n"
-        "    <ExecutionTimeLimit>PT1H</ExecutionTimeLimit>\n"
-        "    <Enabled>true</Enabled>\n"
-        "  </Settings>\n"
-        '  <Actions Context="Author">\n'
-        "    <Exec>\n"
-        f"      <Command>{exe}</Command>\n"
-        f"      <Arguments>{args}</Arguments>\n"
-        f"      <WorkingDirectory>{work_dir}</WorkingDirectory>\n"
-        "    </Exec>\n"
-        "  </Actions>\n"
-        "</Task>\n"
+    return _render_windows_task_xml(
+        command,
+        description=(
+            f"Sortify scheduled sweep ({interval} {hour:02d}:{minute:02d} {day})."
+        ),
+        trigger_xml=trigger_xml,
+        working_dir=working_dir,
+        execution_time_limit="PT1H",
+        start_when_available=True,
     )
 
 
@@ -550,6 +574,326 @@ def _restore_files(snapshots: dict[Path, bytes | None]) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Shared cross-OS lifecycle helpers
+# ---------------------------------------------------------------------------
+
+_ScheduleTuple = tuple[str | None, str | None, str | None]
+
+
+@dataclass(frozen=True)
+class _FileWrite:
+    """Target file path and encoded/raw content for an OS scheduler artifact."""
+
+    path: Path
+    content: bytes | str
+    encoding: str | None = None
+
+
+@dataclass(frozen=True)
+class _TaskRegistrationSpec:
+    """Declarative specification for installing and rolling back an OS task."""
+
+    platform: str
+    backend: str
+    primary_path: Path
+    command: list[str]
+    writes: tuple[_FileWrite, ...]
+    register_commands: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    pre_overwrite_commands: tuple[tuple[str, ...], ...] = ()
+    success_status: str = "enabled"
+    extra_result: dict[str, Any] = field(default_factory=dict)
+    unload_before_overwrite: bool = False
+    reload_prior_on_failure: bool = False
+    recheck_status_on_failure: bool = False
+    status_checker: Callable[[], dict[str, Any]] | None = None
+    rollback_log_label: str = ""
+
+
+def _write_task_files(writes: Sequence[_FileWrite]) -> None:
+    """Ensure parent directories exist and write each task artifact."""
+    for item in writes:
+        item.path.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(item.content, bytes):
+            item.path.write_bytes(item.content)
+        else:
+            item.path.write_text(item.content, encoding=item.encoding or "utf-8")
+
+
+def _schtasks_create_cmd(task_name: str, xml_path: Path) -> tuple[str, ...]:
+    return ("schtasks", "/Create", "/TN", task_name, "/XML", str(xml_path), "/F")
+
+
+def _systemd_enable_cmds(*enable_args: str) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    return (
+        ("systemctl notice", ("systemctl", "--user", "daemon-reload")),
+        ("systemctl notice", ("systemctl", "--user", "enable", *enable_args)),
+    )
+
+
+def _install_task_registration(
+    spec: _TaskRegistrationSpec,
+    runner: CommandRunner,
+) -> dict[str, Any]:
+    """Install OS scheduler files, register them, and roll back on failure."""
+    warnings: list[str] = []
+    snapshots: dict[Path, bytes | None] = {}
+    had_prior = False
+    if spec.register_commands:
+        snapshots = _snapshot_files([item.path for item in spec.writes])
+        had_prior = any(data is not None for data in snapshots.values())
+        if spec.unload_before_overwrite and had_prior:
+            for pre_cmd in spec.pre_overwrite_commands:
+                _run_best_effort(runner, list(pre_cmd))
+
+    _write_task_files(spec.writes)
+
+    for notice_prefix, cmd in spec.register_commands:
+        warn = _run_best_effort(runner, list(cmd))
+        if warn:
+            warnings.append(f"{notice_prefix}: {warn}")
+
+    if warnings:
+        _restore_files(snapshots)
+        if spec.reload_prior_on_failure and had_prior:
+            for _, reload_cmd in spec.register_commands:
+                reload_warn = _run_best_effort(runner, list(reload_cmd))
+                if reload_warn:
+                    logger.debug(
+                        "Best-effort %s rollback reload failed: %s",
+                        spec.rollback_log_label or spec.backend,
+                        reload_warn,
+                    )
+        status = "failed"
+        enabled = (
+            bool(spec.status_checker().get("enabled", False))
+            if spec.recheck_status_on_failure and spec.status_checker is not None
+            else False
+        )
+        registered = False
+    else:
+        status = spec.success_status
+        enabled = True
+        registered = True
+
+    return {
+        "status": status,
+        "enabled": enabled,
+        "registered": registered,
+        **spec.extra_result,
+        "platform": spec.platform,
+        "backend": spec.backend,
+        "path": str(spec.primary_path),
+        "command": spec.command,
+        "warnings": warnings,
+    }
+
+
+def _teardown_task_registration(
+    *,
+    platform: str | None,
+    home_dir: Path | None,
+    xdg_config_home: Path | None,
+    runner: CommandRunner | None,
+    status_label: str,
+    launchd_idx: int,
+    windows_task_name: str,
+    systemd_primary_key: str,
+    systemd_disable_args: Sequence[str],
+    systemd_extra_keys: Sequence[str] = (),
+    xdg_desktop_key: str | None = None,
+) -> dict[str, Any]:
+    """Remove a user-level OS scheduler registration across macOS, Windows, or Linux."""
+    plat = _resolve_platform(platform)
+    home = _resolve_home(home_dir)
+    run_cmd = runner or _default_runner
+    removed: list[str] = []
+    warnings: list[str] = []
+    extra: dict[str, Any] = {}
+
+    if plat == "darwin":
+        backend = "launchd"
+        plist_path = _launchd_paths(home)[launchd_idx]
+        if plist_path.exists():
+            warn = _run_best_effort(
+                run_cmd, ["launchctl", "unload", "-w", str(plist_path)]
+            )
+            if warn:
+                warnings.append(f"launchctl unload notice: {warn}")
+            with contextlib.suppress(OSError):
+                plist_path.unlink()
+                removed.append(str(plist_path))
+    elif plat == "win32":
+        backend = "task_scheduler"
+        extra["task_name"] = windows_task_name
+        xml_path = _windows_xml_paths()[launchd_idx]
+        warn = _run_best_effort(
+            run_cmd, ["schtasks", "/Delete", "/TN", windows_task_name, "/F"]
+        )
+        if warn and xml_path.exists():
+            warnings.append(f"schtasks delete notice: {warn}")
+        if xml_path.exists():
+            with contextlib.suppress(OSError):
+                xml_path.unlink()
+                removed.append(str(xml_path))
+    else:
+        paths = _linux_paths(home, xdg_config_home)
+        primary = paths[systemd_primary_key]
+        had_systemd_action = False
+        if primary.exists():
+            warn = _run_best_effort(
+                run_cmd, ["systemctl", "--user", "disable", *systemd_disable_args]
+            )
+            if warn:
+                warnings.append(f"systemctl disable notice: {warn}")
+            with contextlib.suppress(OSError):
+                primary.unlink()
+                removed.append(str(primary))
+            had_systemd_action = True
+        for key in systemd_extra_keys:
+            extra_path = paths[key]
+            if extra_path.exists():
+                with contextlib.suppress(OSError):
+                    extra_path.unlink()
+                    removed.append(str(extra_path))
+                    had_systemd_action = True
+        if had_systemd_action:
+            _run_best_effort(run_cmd, ["systemctl", "--user", "daemon-reload"])
+        if xdg_desktop_key is not None and paths[xdg_desktop_key].exists():
+            with contextlib.suppress(OSError):
+                paths[xdg_desktop_key].unlink()
+                removed.append(str(paths[xdg_desktop_key]))
+        backend = (
+            "systemd"
+            if xdg_desktop_key is None or any("systemd" in p for p in removed)
+            else "xdg"
+        )
+
+    return {
+        "status": status_label,
+        "enabled": False,
+        "platform": plat,
+        "backend": backend,
+        **extra,
+        "removed": removed,
+        "warnings": warnings,
+    }
+
+
+def _status_dict(
+    enabled: bool,
+    platform: str,
+    backend: str,
+    path: Path,
+    command: list[str] | None = None,
+    schedule: _ScheduleTuple | None = None,
+    **extra: Any,
+) -> dict[str, Any]:
+    result: dict[str, Any] = {"enabled": enabled}
+    if schedule is not None:
+        result.update(
+            {"interval": schedule[0], "time": schedule[1], "day": schedule[2]}
+        )
+    result.update(
+        {
+            "platform": platform,
+            "backend": backend,
+            **extra,
+            "path": str(path),
+            "command": command,
+        }
+    )
+    return result
+
+
+def _inspect_launchd_status(
+    plist_path: Path,
+    plat: str,
+    schedule_parser: Callable[[dict[str, Any]], _ScheduleTuple] | None = None,
+) -> dict[str, Any]:
+    """Inspect a macOS LaunchAgent plist for status, command, and optional schedule."""
+    enabled = plist_path.exists()
+    command: list[str] | None = None
+    schedule: _ScheduleTuple | None = (None, None, None) if schedule_parser else None
+    if enabled:
+        with contextlib.suppress(OSError, ValueError, plistlib.InvalidFileException):
+            parsed = plistlib.loads(plist_path.read_bytes())
+            if isinstance(parsed, dict):
+                if isinstance(parsed.get("ProgramArguments"), list):
+                    command = [str(x) for x in parsed["ProgramArguments"]]
+                if schedule_parser is not None:
+                    schedule = schedule_parser(parsed)
+    return _status_dict(enabled, plat, "launchd", plist_path, command, schedule)
+
+
+def _inspect_windows_status(
+    xml_path: Path,
+    task_name: str,
+    plat: str,
+    runner: CommandRunner | None,
+    schedule_parser: Callable[[Path], _ScheduleTuple] | None = None,
+) -> dict[str, Any]:
+    """Inspect a Windows Task Scheduler XML/task for status and optional schedule."""
+    exists = xml_path.exists()
+    enabled = exists or (
+        runner is not None
+        and _run_best_effort(runner, ["schtasks", "/Query", "/TN", task_name]) is None
+    )
+    schedule = (
+        (schedule_parser(xml_path) if exists else (None, None, None))
+        if schedule_parser is not None
+        else None
+    )
+    return _status_dict(
+        enabled, plat, "task_scheduler", xml_path, None, schedule, task_name=task_name
+    )
+
+
+def _inspect_linux_status(
+    primary_path: Path,
+    plat: str,
+    *,
+    service_path: Path | None = None,
+    xdg_desktop_path: Path | None = None,
+    schedule_parser: Callable[[Path], _ScheduleTuple] | None = None,
+) -> dict[str, Any]:
+    """Inspect Linux systemd (and optional XDG) units for status and schedule."""
+    if primary_path.exists():
+        exec_source = service_path if service_path is not None else primary_path
+        exec_cmd = (
+            _extract_key_value(exec_source, "ExecStart=")
+            if exec_source.exists()
+            else None
+        )
+        extra = {"service_path": str(service_path)} if service_path is not None else {}
+        schedule = schedule_parser(primary_path) if schedule_parser else None
+        return _status_dict(
+            True,
+            plat,
+            "systemd",
+            primary_path,
+            shlex.split(exec_cmd) if exec_cmd else None,
+            schedule,
+            **extra,
+        )
+    if xdg_desktop_path is not None and xdg_desktop_path.exists():
+        exec_cmd = _extract_key_value(xdg_desktop_path, "Exec=")
+        return _status_dict(
+            True,
+            plat,
+            "xdg",
+            xdg_desktop_path,
+            shlex.split(exec_cmd) if exec_cmd else None,
+        )
+    backend = (
+        _select_linux_autostart_backend("auto")
+        if xdg_desktop_path is not None
+        else "systemd"
+    )
+    schedule = (None, None, None) if schedule_parser is not None else None
+    return _status_dict(False, plat, backend, primary_path, None, schedule)
+
+
+# ---------------------------------------------------------------------------
 # Autostart API: enable / disable / status
 # ---------------------------------------------------------------------------
 
@@ -569,148 +913,71 @@ def enable_autostart(
     """Install and enable a user-level OS login startup entry invoking daemon start --all."""
     plat = _resolve_platform(platform)
     home = _resolve_home(home_dir)
-    run_cmd = runner or _default_runner
-    resolved_settings_fp = _resolve_settings_file(settings, settings_file)
     command = build_cli_command(
         ["daemon", "start", "--all"],
-        settings_file=resolved_settings_fp,
+        settings_file=_resolve_settings_file(settings, settings_file),
         packaged=packaged,
         executable=executable,
     )
-    warnings: list[str] = []
 
     if plat == "darwin":
         plist_path, _ = _launchd_paths(home)
-        snapshots = _snapshot_files([plist_path])
-        plist_path.parent.mkdir(parents=True, exist_ok=True)
-        log_dir = get_daemons_dir(create=True)
         content = render_launchd_autostart_plist(
-            command, working_dir=str(home), log_dir=log_dir
+            command, working_dir=str(home), log_dir=get_daemons_dir(create=True)
         )
-        plist_path.write_bytes(content)
-        warn = _run_best_effort(run_cmd, ["launchctl", "load", "-w", str(plist_path)])
-        if warn:
-            warnings.append(f"launchctl load notice: {warn}")
-            _restore_files(snapshots)
-            return {
-                "status": "failed",
-                "enabled": False,
-                "registered": False,
-                "platform": plat,
-                "backend": "launchd",
-                "path": str(plist_path),
-                "command": command,
-                "warnings": warnings,
-            }
-        return {
-            "status": "enabled",
-            "enabled": True,
-            "registered": True,
-            "platform": plat,
-            "backend": "launchd",
-            "path": str(plist_path),
-            "command": command,
-            "warnings": warnings,
-        }
-
-    if plat == "win32":
+        spec = _TaskRegistrationSpec(
+            plat,
+            "launchd",
+            plist_path,
+            command,
+            (_FileWrite(plist_path, content),),
+            (("launchctl load notice", ("launchctl", "load", "-w", str(plist_path))),),
+        )
+    elif plat == "win32":
         xml_path, _ = _windows_xml_paths()
-        snapshots = _snapshot_files([xml_path])
-        xml_path.parent.mkdir(parents=True, exist_ok=True)
         xml_content = render_windows_autostart_xml(command, working_dir=str(home))
-        xml_path.write_text(xml_content, encoding="utf-16")
-        warn = _run_best_effort(
-            run_cmd,
-            [
-                "schtasks",
-                "/Create",
-                "/TN",
-                WINDOWS_AUTOSTART_TASK,
-                "/XML",
-                str(xml_path),
-                "/F",
-            ],
+        spec = _TaskRegistrationSpec(
+            plat,
+            "task_scheduler",
+            xml_path,
+            command,
+            (_FileWrite(xml_path, xml_content, "utf-16"),),
+            (
+                (
+                    "schtasks notice",
+                    _schtasks_create_cmd(WINDOWS_AUTOSTART_TASK, xml_path),
+                ),
+            ),
+            extra_result={"task_name": WINDOWS_AUTOSTART_TASK},
         )
-        if warn:
-            warnings.append(f"schtasks notice: {warn}")
-            _restore_files(snapshots)
-            return {
-                "status": "failed",
-                "enabled": False,
-                "registered": False,
-                "platform": plat,
-                "backend": "task_scheduler",
-                "task_name": WINDOWS_AUTOSTART_TASK,
-                "path": str(xml_path),
-                "command": command,
-                "warnings": warnings,
-            }
-        return {
-            "status": "enabled",
-            "enabled": True,
-            "registered": True,
-            "platform": plat,
-            "backend": "task_scheduler",
-            "task_name": WINDOWS_AUTOSTART_TASK,
-            "path": str(xml_path),
-            "command": command,
-            "warnings": warnings,
-        }
+    else:
+        paths = _linux_paths(home, xdg_config_home)
+        if _select_linux_autostart_backend(backend) == "systemd":
+            unit_path = paths["systemd_autostart"]
+            svc = render_systemd_autostart_service(command, working_dir=str(home))
+            spec = _TaskRegistrationSpec(
+                plat,
+                "systemd",
+                unit_path,
+                command,
+                (_FileWrite(unit_path, svc, "utf-8"),),
+                _systemd_enable_cmds(SYSTEMD_AUTOSTART_SERVICE),
+            )
+        else:
+            desktop_path = paths["xdg_autostart"]
+            spec = _TaskRegistrationSpec(
+                plat,
+                "xdg",
+                desktop_path,
+                command,
+                (
+                    _FileWrite(
+                        desktop_path, render_xdg_autostart_desktop(command), "utf-8"
+                    ),
+                ),
+            )
 
-    # Linux
-    paths = _linux_paths(home, xdg_config_home)
-    chosen = _select_linux_autostart_backend(backend)
-    if chosen == "systemd":
-        unit_path = paths["systemd_autostart"]
-        snapshots = _snapshot_files([unit_path])
-        unit_path.parent.mkdir(parents=True, exist_ok=True)
-        unit_path.write_text(
-            render_systemd_autostart_service(command, working_dir=str(home)),
-            encoding="utf-8",
-        )
-        for sysctl_args in (
-            ["systemctl", "--user", "daemon-reload"],
-            ["systemctl", "--user", "enable", SYSTEMD_AUTOSTART_SERVICE],
-        ):
-            warn = _run_best_effort(run_cmd, sysctl_args)
-            if warn:
-                warnings.append(f"systemctl notice: {warn}")
-        if warnings:
-            _restore_files(snapshots)
-            return {
-                "status": "failed",
-                "enabled": False,
-                "registered": False,
-                "platform": plat,
-                "backend": "systemd",
-                "path": str(unit_path),
-                "command": command,
-                "warnings": warnings,
-            }
-        return {
-            "status": "enabled",
-            "enabled": True,
-            "registered": True,
-            "platform": plat,
-            "backend": "systemd",
-            "path": str(unit_path),
-            "command": command,
-            "warnings": warnings,
-        }
-
-    desktop_path = paths["xdg_autostart"]
-    desktop_path.parent.mkdir(parents=True, exist_ok=True)
-    desktop_path.write_text(render_xdg_autostart_desktop(command), encoding="utf-8")
-    return {
-        "status": "enabled",
-        "enabled": True,
-        "registered": not warnings,
-        "platform": plat,
-        "backend": "xdg",
-        "path": str(desktop_path),
-        "command": command,
-        "warnings": warnings,
-    }
+    return _install_task_registration(spec, runner or _default_runner)
 
 
 def disable_autostart(
@@ -721,82 +988,18 @@ def disable_autostart(
     runner: CommandRunner | None = None,
 ) -> dict[str, Any]:
     """Remove any user-level OS login startup entry for Sortify."""
-    plat = _resolve_platform(platform)
-    home = _resolve_home(home_dir)
-    run_cmd = runner or _default_runner
-    removed: list[str] = []
-    warnings: list[str] = []
-
-    if plat == "darwin":
-        plist_path, _ = _launchd_paths(home)
-        if plist_path.exists():
-            warn = _run_best_effort(
-                run_cmd, ["launchctl", "unload", "-w", str(plist_path)]
-            )
-            if warn:
-                warnings.append(f"launchctl unload notice: {warn}")
-            with contextlib.suppress(OSError):
-                plist_path.unlink()
-                removed.append(str(plist_path))
-        return {
-            "status": "disabled",
-            "enabled": False,
-            "platform": plat,
-            "backend": "launchd",
-            "removed": removed,
-            "warnings": warnings,
-        }
-
-    if plat == "win32":
-        xml_path, _ = _windows_xml_paths()
-        warn = _run_best_effort(
-            run_cmd,
-            ["schtasks", "/Delete", "/TN", WINDOWS_AUTOSTART_TASK, "/F"],
-        )
-        if warn and xml_path.exists():
-            warnings.append(f"schtasks delete notice: {warn}")
-        if xml_path.exists():
-            with contextlib.suppress(OSError):
-                xml_path.unlink()
-                removed.append(str(xml_path))
-        return {
-            "status": "disabled",
-            "enabled": False,
-            "platform": plat,
-            "backend": "task_scheduler",
-            "task_name": WINDOWS_AUTOSTART_TASK,
-            "removed": removed,
-            "warnings": warnings,
-        }
-
-    # Linux: remove both systemd and XDG entries if present
-    paths = _linux_paths(home, xdg_config_home)
-    unit_path = paths["systemd_autostart"]
-    if unit_path.exists():
-        warn = _run_best_effort(
-            run_cmd, ["systemctl", "--user", "disable", SYSTEMD_AUTOSTART_SERVICE]
-        )
-        if warn:
-            warnings.append(f"systemctl disable notice: {warn}")
-        with contextlib.suppress(OSError):
-            unit_path.unlink()
-            removed.append(str(unit_path))
-        _run_best_effort(run_cmd, ["systemctl", "--user", "daemon-reload"])
-
-    desktop_path = paths["xdg_autostart"]
-    if desktop_path.exists():
-        with contextlib.suppress(OSError):
-            desktop_path.unlink()
-            removed.append(str(desktop_path))
-
-    return {
-        "status": "disabled",
-        "enabled": False,
-        "platform": plat,
-        "backend": "systemd" if any("systemd" in p for p in removed) else "xdg",
-        "removed": removed,
-        "warnings": warnings,
-    }
+    return _teardown_task_registration(
+        platform=platform,
+        home_dir=home_dir,
+        xdg_config_home=xdg_config_home,
+        runner=runner,
+        status_label="disabled",
+        launchd_idx=0,
+        windows_task_name=WINDOWS_AUTOSTART_TASK,
+        systemd_primary_key="systemd_autostart",
+        systemd_disable_args=(SYSTEMD_AUTOSTART_SERVICE,),
+        xdg_desktop_key="xdg_autostart",
+    )
 
 
 def get_autostart_status(
@@ -809,77 +1012,16 @@ def get_autostart_status(
     """Inspect whether a user-level OS login startup entry is currently installed."""
     plat = _resolve_platform(platform)
     home = _resolve_home(home_dir)
-
     if plat == "darwin":
-        plist_path, _ = _launchd_paths(home)
-        if not plist_path.exists():
-            return {
-                "enabled": False,
-                "platform": plat,
-                "backend": "launchd",
-                "path": str(plist_path),
-                "command": None,
-            }
-        command: list[str] | None = None
-        with contextlib.suppress(OSError, ValueError, plistlib.InvalidFileException):
-            parsed = plistlib.loads(plist_path.read_bytes())
-            if isinstance(parsed, dict) and isinstance(
-                parsed.get("ProgramArguments"), list
-            ):
-                command = [str(x) for x in parsed["ProgramArguments"]]
-        return {
-            "enabled": True,
-            "platform": plat,
-            "backend": "launchd",
-            "path": str(plist_path),
-            "command": command,
-        }
-
+        return _inspect_launchd_status(_launchd_paths(home)[0], plat)
     if plat == "win32":
-        xml_path, _ = _windows_xml_paths()
-        enabled = xml_path.exists()
-        if not enabled and runner is not None:
-            warn = _run_best_effort(
-                runner, ["schtasks", "/Query", "/TN", WINDOWS_AUTOSTART_TASK]
-            )
-            enabled = warn is None
-        return {
-            "enabled": enabled,
-            "platform": plat,
-            "backend": "task_scheduler",
-            "task_name": WINDOWS_AUTOSTART_TASK,
-            "path": str(xml_path),
-            "command": None,
-        }
-
+        return _inspect_windows_status(
+            _windows_xml_paths()[0], WINDOWS_AUTOSTART_TASK, plat, runner
+        )
     paths = _linux_paths(home, xdg_config_home)
-    unit_path = paths["systemd_autostart"]
-    if unit_path.exists():
-        exec_cmd = _extract_key_value(unit_path, "ExecStart=")
-        return {
-            "enabled": True,
-            "platform": plat,
-            "backend": "systemd",
-            "path": str(unit_path),
-            "command": shlex.split(exec_cmd) if exec_cmd else None,
-        }
-    desktop_path = paths["xdg_autostart"]
-    if desktop_path.exists():
-        exec_cmd = _extract_key_value(desktop_path, "Exec=")
-        return {
-            "enabled": True,
-            "platform": plat,
-            "backend": "xdg",
-            "path": str(desktop_path),
-            "command": shlex.split(exec_cmd) if exec_cmd else None,
-        }
-    return {
-        "enabled": False,
-        "platform": plat,
-        "backend": _select_linux_autostart_backend("auto"),
-        "path": str(unit_path),
-        "command": None,
-    }
+    return _inspect_linux_status(
+        paths["systemd_autostart"], plat, xdg_desktop_path=paths["xdg_autostart"]
+    )
 
 
 def _extract_key_value(path: Path, prefix: str) -> str | None:
@@ -916,27 +1058,23 @@ def set_schedule(
     norm_interval, hour, minute, norm_day = validate_schedule_spec(
         interval, time_str=time_str, day=day
     )
-    norm_time = f"{hour:02d}:{minute:02d}"
     plat = _resolve_platform(platform)
     home = _resolve_home(home_dir)
-    run_cmd = runner or _default_runner
-    resolved_settings_fp = _resolve_settings_file(settings, settings_file)
     command = build_cli_command(
         ["daemon", "run-all"],
-        settings_file=resolved_settings_fp,
+        settings_file=_resolve_settings_file(settings, settings_file),
         packaged=packaged,
         executable=executable,
     )
-    warnings: list[str] = []
+    schedule_extra: dict[str, Any] = {
+        "interval": norm_interval,
+        "time": f"{hour:02d}:{minute:02d}",
+        "day": norm_day,
+    }
+    pre_cmds: tuple[tuple[str, ...], ...] = ()
 
     if plat == "darwin":
-        _, plist_path = _launchd_paths(home)
-        snapshots = _snapshot_files([plist_path])
-        had_prior = snapshots[plist_path] is not None
-        plist_path.parent.mkdir(parents=True, exist_ok=True)
-        log_dir = get_daemons_dir(create=True)
-        if had_prior:
-            _run_best_effort(run_cmd, ["launchctl", "unload", "-w", str(plist_path)])
+        _, primary_path = _launchd_paths(home)
         content = render_launchd_schedule_plist(
             command,
             interval=norm_interval,
@@ -944,59 +1082,17 @@ def set_schedule(
             minute=minute,
             day=norm_day,
             working_dir=str(home),
-            log_dir=log_dir,
+            log_dir=get_daemons_dir(create=True),
         )
-        plist_path.write_bytes(content)
-        warn = _run_best_effort(run_cmd, ["launchctl", "load", "-w", str(plist_path)])
-        if warn:
-            warnings.append(f"launchctl load notice: {warn}")
-            _restore_files(snapshots)
-            if had_prior:
-                reload_warn = _run_best_effort(
-                    run_cmd, ["launchctl", "load", "-w", str(plist_path)]
-                )
-                if reload_warn:
-                    logger.debug(
-                        "Best-effort launchd schedule rollback reload failed: %s",
-                        reload_warn,
-                    )
-            actual_enabled = bool(
-                get_schedule_status(
-                    platform=plat, home_dir=home, xdg_config_home=xdg_config_home
-                ).get("enabled", False)
-            )
-            return {
-                "status": "failed",
-                "enabled": actual_enabled,
-                "registered": False,
-                "interval": norm_interval,
-                "time": norm_time,
-                "day": norm_day,
-                "platform": plat,
-                "backend": "launchd",
-                "path": str(plist_path),
-                "command": command,
-                "warnings": warnings,
-            }
-        return {
-            "status": "scheduled",
-            "enabled": True,
-            "registered": True,
-            "interval": norm_interval,
-            "time": norm_time,
-            "day": norm_day,
-            "platform": plat,
-            "backend": "launchd",
-            "path": str(plist_path),
-            "command": command,
-            "warnings": warnings,
-        }
-
-    if plat == "win32":
-        _, xml_path = _windows_xml_paths()
-        snapshots = _snapshot_files([xml_path])
-        had_prior = snapshots[xml_path] is not None
-        xml_path.parent.mkdir(parents=True, exist_ok=True)
+        backend_name, rollback_label = "launchd", "launchd schedule"
+        writes: tuple[_FileWrite, ...] = (_FileWrite(primary_path, content),)
+        reg_cmds: tuple[tuple[str, tuple[str, ...]], ...] = (
+            ("launchctl load notice", ("launchctl", "load", "-w", str(primary_path))),
+        )
+        pre_cmds = (("launchctl", "unload", "-w", str(primary_path)),)
+        extra_result = schedule_extra
+    elif plat == "win32":
+        _, primary_path = _windows_xml_paths()
         xml_content = render_windows_schedule_xml(
             command,
             interval=norm_interval,
@@ -1005,146 +1101,56 @@ def set_schedule(
             day=norm_day,
             working_dir=str(home),
         )
-        xml_path.write_text(xml_content, encoding="utf-16")
-        warn = _run_best_effort(
-            run_cmd,
-            [
-                "schtasks",
-                "/Create",
-                "/TN",
-                WINDOWS_SCHEDULE_TASK,
-                "/XML",
-                str(xml_path),
-                "/F",
-            ],
+        backend_name, rollback_label = "task_scheduler", "Task Scheduler"
+        writes = (_FileWrite(primary_path, xml_content, "utf-16"),)
+        reg_cmds = (
+            (
+                "schtasks notice",
+                _schtasks_create_cmd(WINDOWS_SCHEDULE_TASK, primary_path),
+            ),
         )
-        if warn:
-            warnings.append(f"schtasks notice: {warn}")
-            _restore_files(snapshots)
-            if had_prior:
-                reload_warn = _run_best_effort(
-                    run_cmd,
-                    [
-                        "schtasks",
-                        "/Create",
-                        "/TN",
-                        WINDOWS_SCHEDULE_TASK,
-                        "/XML",
-                        str(xml_path),
-                        "/F",
-                    ],
-                )
-                if reload_warn:
-                    logger.debug(
-                        "Best-effort Task Scheduler rollback reload failed: %s",
-                        reload_warn,
-                    )
-            actual_enabled = bool(
-                get_schedule_status(
-                    platform=plat, home_dir=home, xdg_config_home=xdg_config_home
-                ).get("enabled", False)
-            )
-            return {
-                "status": "failed",
-                "enabled": actual_enabled,
-                "registered": False,
-                "interval": norm_interval,
-                "time": norm_time,
-                "day": norm_day,
-                "platform": plat,
-                "backend": "task_scheduler",
-                "task_name": WINDOWS_SCHEDULE_TASK,
-                "path": str(xml_path),
-                "command": command,
-                "warnings": warnings,
-            }
-        return {
-            "status": "scheduled",
-            "enabled": True,
-            "registered": True,
-            "interval": norm_interval,
-            "time": norm_time,
-            "day": norm_day,
-            "platform": plat,
-            "backend": "task_scheduler",
-            "task_name": WINDOWS_SCHEDULE_TASK,
-            "path": str(xml_path),
-            "command": command,
-            "warnings": warnings,
-        }
+        extra_result = {**schedule_extra, "task_name": WINDOWS_SCHEDULE_TASK}
+    else:
+        paths = _linux_paths(home, xdg_config_home)
+        service_path = paths["systemd_schedule_service"]
+        primary_path = paths["systemd_schedule_timer"]
+        backend_name, rollback_label = "systemd", "systemd schedule"
+        writes = (
+            _FileWrite(
+                service_path,
+                render_systemd_schedule_service(command, working_dir=str(home)),
+                "utf-8",
+            ),
+            _FileWrite(
+                primary_path,
+                render_systemd_schedule_timer(
+                    interval=norm_interval, hour=hour, minute=minute, day=norm_day
+                ),
+                "utf-8",
+            ),
+        )
+        reg_cmds = _systemd_enable_cmds("--now", SYSTEMD_SCHEDULE_TIMER)
+        extra_result = {**schedule_extra, "service_path": str(service_path)}
 
-    # Linux systemd --user timer + service
-    paths = _linux_paths(home, xdg_config_home)
-    service_path = paths["systemd_schedule_service"]
-    timer_path = paths["systemd_schedule_timer"]
-    snapshots = _snapshot_files([service_path, timer_path])
-    had_prior = any(data is not None for data in snapshots.values())
-    service_path.parent.mkdir(parents=True, exist_ok=True)
-    service_path.write_text(
-        render_systemd_schedule_service(command, working_dir=str(home)),
-        encoding="utf-8",
-    )
-    timer_path.write_text(
-        render_systemd_schedule_timer(
-            interval=norm_interval, hour=hour, minute=minute, day=norm_day
+    spec = _TaskRegistrationSpec(
+        platform=plat,
+        backend=backend_name,
+        primary_path=primary_path,
+        command=command,
+        writes=writes,
+        register_commands=reg_cmds,
+        pre_overwrite_commands=pre_cmds,
+        success_status="scheduled",
+        extra_result=extra_result,
+        unload_before_overwrite=bool(pre_cmds),
+        reload_prior_on_failure=True,
+        recheck_status_on_failure=True,
+        status_checker=lambda: get_schedule_status(
+            platform=plat, home_dir=home, xdg_config_home=xdg_config_home
         ),
-        encoding="utf-8",
+        rollback_log_label=rollback_label,
     )
-    for sysctl_args in (
-        ["systemctl", "--user", "daemon-reload"],
-        ["systemctl", "--user", "enable", "--now", SYSTEMD_SCHEDULE_TIMER],
-    ):
-        warn = _run_best_effort(run_cmd, sysctl_args)
-        if warn:
-            warnings.append(f"systemctl notice: {warn}")
-
-    if warnings:
-        _restore_files(snapshots)
-        if had_prior:
-            for reload_args in (
-                ["systemctl", "--user", "daemon-reload"],
-                ["systemctl", "--user", "enable", "--now", SYSTEMD_SCHEDULE_TIMER],
-            ):
-                reload_warn = _run_best_effort(run_cmd, reload_args)
-                if reload_warn:
-                    logger.debug(
-                        "Best-effort systemd schedule rollback reload failed: %s",
-                        reload_warn,
-                    )
-        actual_enabled = bool(
-            get_schedule_status(
-                platform=plat, home_dir=home, xdg_config_home=xdg_config_home
-            ).get("enabled", False)
-        )
-        return {
-            "status": "failed",
-            "enabled": actual_enabled,
-            "registered": False,
-            "interval": norm_interval,
-            "time": norm_time,
-            "day": norm_day,
-            "platform": plat,
-            "backend": "systemd",
-            "path": str(timer_path),
-            "service_path": str(service_path),
-            "command": command,
-            "warnings": warnings,
-        }
-
-    return {
-        "status": "scheduled",
-        "enabled": True,
-        "registered": True,
-        "interval": norm_interval,
-        "time": norm_time,
-        "day": norm_day,
-        "platform": plat,
-        "backend": "systemd",
-        "path": str(timer_path),
-        "service_path": str(service_path),
-        "command": command,
-        "warnings": warnings,
-    }
+    return _install_task_registration(spec, runner or _default_runner)
 
 
 def clear_schedule(
@@ -1155,82 +1161,18 @@ def clear_schedule(
     runner: CommandRunner | None = None,
 ) -> dict[str, Any]:
     """Remove any user-level OS scheduled sweep timer for Sortify."""
-    plat = _resolve_platform(platform)
-    home = _resolve_home(home_dir)
-    run_cmd = runner or _default_runner
-    removed: list[str] = []
-    warnings: list[str] = []
-
-    if plat == "darwin":
-        _, plist_path = _launchd_paths(home)
-        if plist_path.exists():
-            warn = _run_best_effort(
-                run_cmd, ["launchctl", "unload", "-w", str(plist_path)]
-            )
-            if warn:
-                warnings.append(f"launchctl unload notice: {warn}")
-            with contextlib.suppress(OSError):
-                plist_path.unlink()
-                removed.append(str(plist_path))
-        return {
-            "status": "cleared",
-            "enabled": False,
-            "platform": plat,
-            "backend": "launchd",
-            "removed": removed,
-            "warnings": warnings,
-        }
-
-    if plat == "win32":
-        _, xml_path = _windows_xml_paths()
-        warn = _run_best_effort(
-            run_cmd,
-            ["schtasks", "/Delete", "/TN", WINDOWS_SCHEDULE_TASK, "/F"],
-        )
-        if warn and xml_path.exists():
-            warnings.append(f"schtasks delete notice: {warn}")
-        if xml_path.exists():
-            with contextlib.suppress(OSError):
-                xml_path.unlink()
-                removed.append(str(xml_path))
-        return {
-            "status": "cleared",
-            "enabled": False,
-            "platform": plat,
-            "backend": "task_scheduler",
-            "task_name": WINDOWS_SCHEDULE_TASK,
-            "removed": removed,
-            "warnings": warnings,
-        }
-
-    paths = _linux_paths(home, xdg_config_home)
-    timer_path = paths["systemd_schedule_timer"]
-    service_path = paths["systemd_schedule_service"]
-    if timer_path.exists():
-        warn = _run_best_effort(
-            run_cmd,
-            ["systemctl", "--user", "disable", "--now", SYSTEMD_SCHEDULE_TIMER],
-        )
-        if warn:
-            warnings.append(f"systemctl disable notice: {warn}")
-        with contextlib.suppress(OSError):
-            timer_path.unlink()
-            removed.append(str(timer_path))
-    if service_path.exists():
-        with contextlib.suppress(OSError):
-            service_path.unlink()
-            removed.append(str(service_path))
-    if removed:
-        _run_best_effort(run_cmd, ["systemctl", "--user", "daemon-reload"])
-
-    return {
-        "status": "cleared",
-        "enabled": False,
-        "platform": plat,
-        "backend": "systemd",
-        "removed": removed,
-        "warnings": warnings,
-    }
+    return _teardown_task_registration(
+        platform=platform,
+        home_dir=home_dir,
+        xdg_config_home=xdg_config_home,
+        runner=runner,
+        status_label="cleared",
+        launchd_idx=1,
+        windows_task_name=WINDOWS_SCHEDULE_TASK,
+        systemd_primary_key="systemd_schedule_timer",
+        systemd_disable_args=("--now", SYSTEMD_SCHEDULE_TIMER),
+        systemd_extra_keys=("systemd_schedule_service",),
+    )
 
 
 def _parse_schedule_from_launchd(
@@ -1338,99 +1280,23 @@ def get_schedule_status(
 
     if plat == "darwin":
         _, plist_path = _launchd_paths(home)
-        if not plist_path.exists():
-            return {
-                "enabled": False,
-                "interval": None,
-                "time": None,
-                "day": None,
-                "platform": plat,
-                "backend": "launchd",
-                "path": str(plist_path),
-                "command": None,
-            }
-        command: list[str] | None = None
-        interval: str | None = None
-        time_val: str | None = None
-        day_val: str | None = None
-        with contextlib.suppress(OSError, ValueError, plistlib.InvalidFileException):
-            parsed = plistlib.loads(plist_path.read_bytes())
-            if isinstance(parsed, dict):
-                if isinstance(parsed.get("ProgramArguments"), list):
-                    command = [str(x) for x in parsed["ProgramArguments"]]
-                interval, time_val, day_val = _parse_schedule_from_launchd(parsed)
-        return {
-            "enabled": True,
-            "interval": interval,
-            "time": time_val,
-            "day": day_val,
-            "platform": plat,
-            "backend": "launchd",
-            "path": str(plist_path),
-            "command": command,
-        }
-
+        return _inspect_launchd_status(
+            plist_path, plat, schedule_parser=_parse_schedule_from_launchd
+        )
     if plat == "win32":
         _, xml_path = _windows_xml_paths()
-        if not xml_path.exists():
-            enabled = False
-            if runner is not None:
-                warn = _run_best_effort(
-                    runner, ["schtasks", "/Query", "/TN", WINDOWS_SCHEDULE_TASK]
-                )
-                enabled = warn is None
-            return {
-                "enabled": enabled,
-                "interval": None,
-                "time": None,
-                "day": None,
-                "platform": plat,
-                "backend": "task_scheduler",
-                "task_name": WINDOWS_SCHEDULE_TASK,
-                "path": str(xml_path),
-                "command": None,
-            }
-        interval, time_val, day_val = _parse_schedule_from_windows_xml(xml_path)
-        return {
-            "enabled": True,
-            "interval": interval,
-            "time": time_val,
-            "day": day_val,
-            "platform": plat,
-            "backend": "task_scheduler",
-            "task_name": WINDOWS_SCHEDULE_TASK,
-            "path": str(xml_path),
-            "command": None,
-        }
+        return _inspect_windows_status(
+            xml_path,
+            WINDOWS_SCHEDULE_TASK,
+            plat,
+            runner,
+            schedule_parser=_parse_schedule_from_windows_xml,
+        )
 
     paths = _linux_paths(home, xdg_config_home)
-    timer_path = paths["systemd_schedule_timer"]
-    service_path = paths["systemd_schedule_service"]
-    if not timer_path.exists():
-        return {
-            "enabled": False,
-            "interval": None,
-            "time": None,
-            "day": None,
-            "platform": plat,
-            "backend": "systemd",
-            "path": str(timer_path),
-            "command": None,
-        }
-    interval, time_val, day_val = _parse_schedule_from_systemd_timer(timer_path)
-    exec_cmd = (
-        _extract_key_value(service_path, "ExecStart=")
-        if service_path.exists()
-        else None
+    return _inspect_linux_status(
+        paths["systemd_schedule_timer"],
+        plat,
+        service_path=paths["systemd_schedule_service"],
+        schedule_parser=_parse_schedule_from_systemd_timer,
     )
-    return {
-        "enabled": True,
-        "interval": interval,
-        "time": time_val,
-        "day": day_val,
-        "platform": plat,
-        "backend": "systemd",
-        "path": str(timer_path),
-        "service_path": str(service_path),
-        "command": shlex.split(exec_cmd) if exec_cmd else None,
-    }
