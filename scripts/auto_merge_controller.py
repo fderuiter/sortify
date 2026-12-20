@@ -41,6 +41,16 @@ from scripts.classify_pr import (
 
 logger = logging.getLogger(__name__)
 
+_GITHUB_API_ERRORS = (
+    urllib.error.URLError,
+    OSError,
+    json.JSONDecodeError,
+    ValueError,
+    KeyError,
+    TypeError,
+    RuntimeError,
+)
+
 REQUIRED_CI_CHECK = "Required CI"
 CI_WORKFLOW_FILE = "ci.yml"
 DOCS_WORKFLOW_FILE = "docs.yml"
@@ -498,7 +508,7 @@ def automerge_label_applied_by_maintainer(client: GitHubClient, pr_number: int) 
         if not login or actor.get("type") == "Bot" or is_approved_automation_bot(login):
             return False
         return client.get_collaborator_permission(login) in MAINTAINER_PERMISSIONS
-    except Exception as exc:
+    except _GITHUB_API_ERRORS as exc:
         logger.warning(
             f"Could not verify who labelled PR #{pr_number} '{AUTOMERGE_OPT_IN_LABEL}': {exc}"
         )
@@ -536,7 +546,7 @@ def build_pr_metadata(client: GitHubClient, full_pr: dict[str, Any]) -> PRMetada
     if author and not author_is_bot and not is_fork:
         try:
             author_permission = client.get_collaborator_permission(author)
-        except Exception as exc:
+        except _GITHUB_API_ERRORS as exc:
             logger.warning(
                 f"Could not verify collaborator permission for PR #{pr_number} author '{author}': {exc}"
             )
@@ -577,7 +587,7 @@ def build_pr_metadata(client: GitHubClient, full_pr: dict[str, Any]) -> PRMetada
                 logger.warning(
                     f"Could not resolve merge-base SHA for PR #{pr_number} ({base_sha[:8]}...{head_sha[:8]})."
                 )
-        except Exception as exc:
+        except _GITHUB_API_ERRORS as exc:
             logger.warning(
                 f"Could not fetch manifest contents for PR #{pr_number}: {exc}"
             )
@@ -942,7 +952,7 @@ def process_auto_merge_queue(
                     logger.info(
                         f"Dispatched '{workflow_file}' on '{base_ref}' after merging PR #{pr_number}."
                     )
-                except Exception as exc:
+                except _GITHUB_API_ERRORS as exc:
                     logger.warning(
                         f"Merged PR #{pr_number}, but failed to dispatch '{workflow_file}' on '{base_ref}': {exc}"
                     )

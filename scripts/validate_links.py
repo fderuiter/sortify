@@ -196,7 +196,7 @@ def _probe_post_request(
             "Connection/Timeout Error: timed out",
             not allow_offline,
         )
-    except Exception as e:
+    except (OSError, ValueError, RuntimeError) as e:
         return False, f"Unexpected Error: {str(e)}", not allow_offline
 
 
@@ -361,7 +361,7 @@ def validate_url(
                         "Connection/Timeout Error: timed out",
                         not allow_offline,
                     )
-                except Exception as e_get:
+                except (OSError, ValueError, RuntimeError) as e_get:
                     return False, f"Unexpected Error: {str(e_get)}", not allow_offline
             else:
                 return False, f"HTTP Error {e.code}: {e.reason}", True
@@ -370,7 +370,7 @@ def validate_url(
         return False, f"Connection/Timeout Error: {e.reason}", not allow_offline
     except TimeoutError:
         return False, "Connection/Timeout Error: timed out", not allow_offline
-    except Exception as e:
+    except (OSError, ValueError, RuntimeError) as e:
         return False, f"Unexpected Error: {str(e)}", not allow_offline
 
 
@@ -513,7 +513,12 @@ def main():
                         has_critical_error = True
                     else:
                         print(f"[\033[93mWARN\033[0m] {url} - {msg}")
-            except Exception as exc:
+            except (
+                OSError,
+                ValueError,
+                RuntimeError,
+                concurrent.futures.CancelledError,
+            ) as exc:
                 print(f"[\033[91mFAIL\033[0m] {url} generated an exception: {exc}")
                 has_critical_error = True
 

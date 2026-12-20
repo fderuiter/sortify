@@ -276,7 +276,7 @@ def _collect_parsed_app_files(app_root: str = "app") -> list[tuple[str, ast.Modu
                 with open(filepath, encoding="utf-8") as f:
                     content = f.read()
                 tree = ast.parse(content, filename=filepath)
-            except Exception:
+            except (OSError, UnicodeError, SyntaxError, ValueError):
                 continue
             parsed_files.append((filepath, tree))
     return parsed_files
@@ -466,7 +466,16 @@ def validate_diagram_schema_and_assets(
                     errors.append(
                         f"Diagram asset error: '{mmd_file}' is out of sync with Pydantic diagram spec '{spec_id}'."
                     )
-    except Exception as e:
+    except (
+        ImportError,
+        OSError,
+        UnicodeError,
+        ValueError,
+        TypeError,
+        AttributeError,
+        KeyError,
+        RuntimeError,
+    ) as e:
         errors.append(f"Failed diagram schema validation check: {e}")
 
 

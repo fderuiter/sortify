@@ -7,13 +7,14 @@ from collections.abc import Callable
 from typing import Any
 
 from textual import on
-from textual.app import ComposeResult
+from textual.app import AppError, ComposeResult, ScreenError
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
-from textual.css.query import NoMatches
+from textual.css.query import NoMatches, QueryError
 from textual.widgets import Button, Checkbox, DataTable, Label, OptionList, Static
 from textual.widgets.option_list import Option
 
+from app.core.exceptions import SortifyBaseError
 from app.core.rule_templates import get_starter_templates
 from app.core.sample_corpus import (
     commit_sample_workspace,
@@ -389,10 +390,8 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
             self._refresh_simulation()
             self._update_doc_preview(self.selected_file)
 
-        try:
+        with contextlib.suppress(QueryError, AppError, ScreenError, RuntimeError):
             self.query_one("#playground-doc-list", OptionList).focus()
-        except Exception:
-            pass
 
         self.announce("Opened interactive sample playground modal.")
 
@@ -400,12 +399,10 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
         """Return list of pack IDs currently checked in the playground."""
         selected_packs = []
         for pack in get_starter_templates():
-            try:
+            with contextlib.suppress(QueryError, AttributeError):
                 chk = self.query_one(f"#chk-playground-pack-{pack.id}", Checkbox)
                 if chk.value:
                     selected_packs.append(pack.id)
-            except Exception:
-                pass
         return selected_packs
 
     def _refresh_simulation(self, *, force: bool = False) -> None:
@@ -460,8 +457,20 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
                         "target_dir": self.target_dir,
                     }
                 )
-            except Exception as exc:
-                logger.debug(f"SamplePlaygroundModal sync callback error: {exc}")
+            except (
+                QueryError,
+                AppError,
+                ScreenError,
+                RuntimeError,
+                ValueError,
+                TypeError,
+                AttributeError,
+                LookupError,
+            ) as exc:
+                logger.debug(
+                    "SamplePlaygroundModal sync callback error (%s)",
+                    type(exc).__name__,
+                )
 
     @on(Checkbox.Changed)
     def on_pack_checkbox_changed(self, event: Checkbox.Changed) -> None:
@@ -508,7 +517,7 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
                 generate_files=True,
                 save_settings=True,
             )
-        except Exception as exc:
+        except (SortifyBaseError, OSError, ValueError, TypeError, RuntimeError) as exc:
             logger.error(f"Failed to commit sample workspace: {exc}")
             self._show_error(f"Failed to commit sample workspace: {exc}")
             return
@@ -531,9 +540,13 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
             setattr(self.app, "source_dirs", [result.target_dir])
         update_cta = getattr(self.app, "_update_onboarding_cta_visibility", None)
         if callable(update_cta):
-            with contextlib.suppress(Exception):
+            with contextlib.suppress(
+                QueryError, AppError, ScreenError, RuntimeError, AttributeError
+            ):
                 update_cta()
-        with contextlib.suppress(Exception):
+        with contextlib.suppress(
+            QueryError, AppError, ScreenError, RuntimeError, AttributeError
+        ):
             ws_state = self.app.query_one("#onboarding-workspace-state", Static)
             ws_state.update(f"Active Workspace: {result.target_dir}")
         self._notify_sync(committed=True)

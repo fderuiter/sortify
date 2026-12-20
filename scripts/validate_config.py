@@ -236,7 +236,7 @@ def sync_config_schema(
             raw_text = schema_path.read_text(encoding="utf-8")
             existing_text = raw_text.replace("\r\n", "\n")
             existing_schema = json.loads(existing_text)
-        except Exception:
+        except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
             existing_schema = None
             existing_text = None
 
@@ -300,7 +300,7 @@ def main(argv: list[str] | None = None) -> int:
     except ValidationError as e:
         print(f"Configuration schema validation failed:\n{e}", file=sys.stderr)
         return 1
-    except Exception as e:
+    except (OSError, ValueError, TypeError, RuntimeError, KeyError, ImportError) as e:
         print(f"Unexpected error validating configuration schema: {e}", file=sys.stderr)
         return 1
 

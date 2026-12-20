@@ -26,6 +26,7 @@ from textual.widgets import (
 )
 from textual.worker import WorkerError
 
+from app.core.exceptions import SortifyBaseError
 from app.ui.heading import Heading
 from app.ui.layout import ModalActionBar, ModalBox, ResponsiveModalScreen
 from app.ui.markup_utils import literal_content
@@ -650,12 +651,17 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
         """Handle slider value changes by updating input, table, and live preview text."""
         if self.current_threshold != event.value:
             self.current_threshold = event.value
-            try:
+            with contextlib.suppress(
+                QueryError,
+                AppError,
+                ScreenError,
+                RuntimeError,
+                AttributeError,
+                TypeError,
+            ):
                 inp = self.query_one("#preview-input-threshold", Input)
                 if inp.value != str(event.value):
                     inp.value = str(event.value)
-            except Exception:
-                pass
             self._update_table()
             self._update_preview_text()
 
@@ -664,21 +670,26 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
         """Handle input text changes by updating slider, table, and live preview text."""
         try:
             val = int(event.value.strip())
-            if val >= 0 and self.current_threshold != val:
-                self.current_threshold = val
-                try:
-                    slider = self.query_one("#preview-slider-threshold", DensitySlider)
-                    if (
-                        slider.value != val
-                        and slider.min_value <= val <= slider.max_value
-                    ):
-                        slider.value = val
-                except Exception:
-                    pass
+        except (ValueError, TypeError, AttributeError):
+            return
+        if val >= 0 and self.current_threshold != val:
+            self.current_threshold = val
+            with contextlib.suppress(
+                QueryError,
+                AppError,
+                ScreenError,
+                RuntimeError,
+                AttributeError,
+                TypeError,
+            ):
+                slider = self.query_one("#preview-slider-threshold", DensitySlider)
+                if slider.value != val and slider.min_value <= val <= slider.max_value:
+                    slider.value = val
+            with contextlib.suppress(
+                QueryError, AppError, ScreenError, RuntimeError, AttributeError
+            ):
                 self._update_table()
                 self._update_preview_text()
-        except Exception:
-            pass
 
     @on(Button.Pressed, "#btn-preview-save")
     def action_save_threshold(self) -> None:
@@ -1581,7 +1592,9 @@ class AuditReportModal(ResponsiveModalScreen[None]):
         skip_cnt = self.report_data.get("skipped_count", 0)
         unverified_cnt = self.report_data.get("unverified_count", 0)
 
-        try:
+        with contextlib.suppress(
+            QueryError, AppError, ScreenError, RuntimeError, AttributeError
+        ):
             cards = list(self.query(".stat-card").results(Static))
             if len(cards) >= 6:
                 cards[0].update(f"Total: {total}")
@@ -1590,8 +1603,6 @@ class AuditReportModal(ResponsiveModalScreen[None]):
                 cards[3].update(f"[FAIL]: {fail_cnt}")
                 cards[4].update(f"[SKIPPED]: {skip_cnt}")
                 cards[5].update(f"[UNVERIFIED]: {unverified_cnt}")
-        except Exception:
-            pass
 
     @on(Button.Pressed, "#btn-retry-selected")
     def on_btn_retry_selected(self) -> None:
@@ -1630,7 +1641,7 @@ class AuditReportModal(ResponsiveModalScreen[None]):
             msg = f"Audit report successfully exported to {final_path}"
             self.announce(msg)
             self.notify(msg, severity="information")
-        except Exception as err:
+        except (SortifyBaseError, OSError, ValueError, TypeError, RuntimeError) as err:
             err_msg = f"Failed to export audit report: {err}"
             logger.error(err_msg)
             self.announce(err_msg)

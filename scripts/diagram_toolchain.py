@@ -83,7 +83,7 @@ def is_browser_available(
             else:
                 _BROWSER_AVAILABLE_CACHE = False
                 return False
-    except Exception:
+    except (subprocess.SubprocessError, OSError, ValueError):
         _BROWSER_AVAILABLE_CACHE = False
         return False
 
@@ -329,7 +329,7 @@ def check_no_raw_mermaid_in_docs(docs_dir: Path | None = None) -> bool:
     for md_path in sorted(docs_dir.rglob("*.md")):
         try:
             content = md_path.read_text(encoding="utf-8")
-        except Exception as e:
+        except (OSError, UnicodeError) as e:
             sys.stderr.write(f"Warning: Could not read {md_path}: {e}\n")
             continue
 
@@ -364,7 +364,7 @@ def load_cache(cache_path: Path) -> dict:
         try:
             with open(cache_path, encoding="utf-8") as f:
                 return json.load(f)
-        except Exception:
+        except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
             return {}
     return {}
 
@@ -375,7 +375,7 @@ def save_cache(cache_path: Path, cache_data: dict) -> None:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         with open(cache_path, "w", encoding="utf-8") as f:
             json.dump(cache_data, f, indent=2)
-    except Exception as e:
+    except (OSError, TypeError, ValueError) as e:
         sys.stderr.write(f"Warning: Could not save diagram cache: {e}\n")
 
 
@@ -450,7 +450,7 @@ def extract_markdown_anchors(file_path: Path) -> set[str]:
     anchors: set[str] = set()
     try:
         content = resolved_path.read_text(encoding="utf-8")
-    except Exception:
+    except (OSError, UnicodeError):
         _MARKDOWN_ANCHORS_CACHE[resolved_path] = anchors
         return anchors
 
@@ -612,7 +612,7 @@ def render_diagram_artifact(
             f"mmdc command timed out for {mmd_path.name} ({output_format}).\n"
         )
         return False
-    except Exception as e:
+    except (subprocess.SubprocessError, OSError, ValueError) as e:
         sys.stderr.write(f"Error executing mmdc command for {mmd_path.name}: {e}\n")
         return False
 
@@ -667,7 +667,7 @@ def build_diagrams(
 
         try:
             mmd_content = spec.to_mermaid()
-        except Exception as e:
+        except (ValueError, TypeError, AttributeError, KeyError, RuntimeError) as e:
             sys.stderr.write(
                 f"Schema error: Failed to serialize spec '{spec_id}' to Mermaid: {e}\n"
             )
@@ -711,7 +711,7 @@ def build_diagrams(
                     existing_mmd = mmd_file.read_text(encoding="utf-8").replace(
                         "\r\n", "\n"
                     )
-                except Exception:
+                except (OSError, UnicodeError):
                     existing_mmd = None
 
             if existing_mmd != mmd_content.replace("\r\n", "\n"):

@@ -69,10 +69,8 @@ def safe_extract_zip(zip_path, extract_to):
             target_file = resolved_extract_to / member.filename
             if member.is_dir():
                 if sys.platform != "win32":
-                    try:
+                    with contextlib.suppress(OSError):
                         os.chmod(target_file, 0o700)
-                    except OSError:
-                        pass
             elif os.path.isfile(target_file):
                 member_epoch = calendar.timegm(member.date_time)
                 with contextlib.suppress(OSError):
@@ -226,7 +224,7 @@ def _extract_and_install_offline(
         print("Detected offline_bundle.zip. Extracting...")
         try:
             safe_extract_zip("offline_bundle.zip", "offline_bundle")
-        except Exception as e:
+        except (OSError, zipfile.BadZipFile, ValueError, RuntimeError) as e:
             print(f"Error extracting bundle: {e}")
             sys.exit(1)
     elif not os.path.isdir("offline_bundle"):

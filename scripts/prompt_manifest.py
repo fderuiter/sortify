@@ -35,7 +35,7 @@ def parse_and_validate_prompt(filepath: Path) -> tuple[dict, str]:
     try:
         with open(filepath, "rb") as f:
             content_bytes = f.read()
-    except Exception as e:
+    except OSError as e:
         raise ValueError(f"Error reading file {filepath.name}: {e}")
 
     content = content_bytes.decode("utf-8-sig")
@@ -66,7 +66,7 @@ def parse_and_validate_prompt(filepath: Path) -> tuple[dict, str]:
 
     try:
         frontmatter = yaml.safe_load(frontmatter_text)
-    except Exception as e:
+    except (yaml.YAMLError, ValueError, TypeError) as e:
         raise ValueError(f"Failed to parse YAML frontmatter in {filepath.name}: {e}")
 
     if frontmatter is None:
@@ -291,7 +291,7 @@ def verify(public_key: str | None = None, strict: bool = False) -> None:
     try:
         with open(MANIFEST_PATH, "rb") as f:
             manifest_bytes = f.read()
-    except Exception as e:
+    except OSError as e:
         print(f"Error reading manifest file {MANIFEST_PATH}: {e}", file=sys.stderr)
         sys.exit(1)
 

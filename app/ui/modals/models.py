@@ -2,6 +2,7 @@
 
 import contextlib
 import urllib.parse
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,7 @@ from textual.widgets import (
     Switch,
 )
 
+from app.core.exceptions import SortifyBaseError
 from app.core.network_guard import validate_proxy_url as _validate_proxy_url
 from app.ui.heading import Heading
 from app.ui.layout import ModalActionBar, ModalBox, ResponsiveModalScreen
@@ -910,10 +912,14 @@ class ModelManagerModal(
         if self.settings is None:
             return
         if hasattr(self.settings, "flush"):
-            with contextlib.suppress(Exception):
+            with contextlib.suppress(
+                OSError, RuntimeError, ValueError, TypeError, AttributeError
+            ):
                 self.settings.flush()
         if hasattr(self.settings, "_save"):
-            with contextlib.suppress(Exception):
+            with contextlib.suppress(
+                OSError, RuntimeError, ValueError, TypeError, AttributeError
+            ):
                 self.settings._save()
 
     @on(Switch.Changed, "#switch-ai-consent")
@@ -2008,7 +2014,14 @@ class ModelManagerModal(
             dm.start_download(url, model_dir, proxy=p_val, settings=self.settings)
             self._refresh_app_status()
             self.announce("Started model download.", priority="polite")
-        except Exception as e:
+        except (
+            SortifyBaseError,
+            OSError,
+            RuntimeError,
+            ValueError,
+            TypeError,
+            LookupError,
+        ) as e:
             notify(f"Download error: {e}", type="error", help_url=self.HELP_URL)
             self.announce(
                 f"Download error: {e}", priority="assertive", help_url=self.HELP_URL
@@ -2051,7 +2064,14 @@ class ModelManagerModal(
             dm.start_download(url, model_dir, proxy=p_val, settings=self.settings)
             self._refresh_app_status()
             self.announce("Retrying model download.", priority="polite")
-        except Exception as e:
+        except (
+            SortifyBaseError,
+            OSError,
+            RuntimeError,
+            ValueError,
+            TypeError,
+            LookupError,
+        ) as e:
             notify(f"Download error: {e}", type="error", help_url=self.HELP_URL)
             self.announce(
                 f"Download error: {e}", priority="assertive", help_url=self.HELP_URL
@@ -2118,7 +2138,15 @@ class ModelManagerModal(
                 progress_callback=_on_progress,
             )
             self.dispatch_to_ui(self._finish_hydrate_offline_zip, hydrated, None)
-        except Exception as e:
+        except (
+            SortifyBaseError,
+            OSError,
+            zipfile.BadZipFile,
+            RuntimeError,
+            ValueError,
+            TypeError,
+            LookupError,
+        ) as e:
             self.dispatch_to_ui(self._finish_hydrate_offline_zip, False, e)
 
     def _finish_hydrate_offline_zip(

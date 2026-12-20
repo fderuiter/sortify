@@ -1,9 +1,12 @@
 """Plan tree selection, include/exclude, reassign, rename, lock and rating actions."""
 
 import contextlib
+import logging
 import os
 from typing import TYPE_CHECKING, Any
 
+from textual.app import AppError, ScreenError
+from textual.css.query import QueryError
 from textual.widgets.tree import TreeNode
 
 from app.ui.mixins.tree_view import (
@@ -13,6 +16,8 @@ from app.ui.mixins.tree_view import (
 )
 from app.ui.protocols import TUIHostProtocol
 from app.ui.tree_search import collect_scoped_file_nodes
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from app.ui.modals.edit import RenameResult
@@ -1667,8 +1672,20 @@ class SelectionActionsMixin:
             _walk(tree.root)
             if entries:
                 return entries
-        except Exception:
-            pass
+        except (
+            QueryError,
+            AppError,
+            ScreenError,
+            LookupError,
+            RuntimeError,
+            AttributeError,
+            TypeError,
+            OSError,
+        ) as err:
+            logger.debug(
+                "Plan tree traversal failed (%s); falling back to plan dict",
+                type(err).__name__,
+            )
 
         # 2. Fall back to traversing self.plan dictionary
         if not hasattr(self, "plan") or not isinstance(self.plan, dict):
