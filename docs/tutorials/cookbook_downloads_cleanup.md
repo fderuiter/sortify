@@ -146,11 +146,11 @@ Dry run: no files were moved. Run again without --dry-run to move them, or add -
 
 ## 4. Execute the Verified Sort
 
-Remove `--dry-run` to execute the verified moves in the isolated sandbox folder:
+Remove `--dry-run` to execute the verified moves in the isolated sandbox folder (pass `--yes` when running in a non-interactive script or CI runner; interactive terminals prompt for confirmation):
 
 ```bash
 sortify sort "$SORTIFY_COOKBOOK_DIR/downloads" \
-  --decline-ai-consent --no-color
+  --yes --decline-ai-consent --no-color
 ```
 
 Expected output:

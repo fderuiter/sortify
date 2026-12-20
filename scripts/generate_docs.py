@@ -1507,6 +1507,158 @@ def audit_adr_status(
     return errors
 
 
+def audit_user_guide_cli_scopes(
+    content: str | None = None,
+    doc_path: str = "docs/user_guide.md",
+) -> list[str]:
+    """Audit docs/user_guide.md CLI flag scopes against app.cli.settings_args."""
+    import re
+    import shlex
+
+    from app.cli.settings_args import (
+        DAEMON_SORT_OVERRIDE_ACTIONS,
+        TUI_SUPPORTED_SUBCOMMANDS,
+    )
+
+    errors: list[str] = []
+    if content is None:
+        p = Path(doc_path)
+        if not p.exists():
+            return [f"Missing user guide document: {doc_path}"]
+        try:
+            content = p.read_text(encoding="utf-8")
+        except OSError as e:
+            return [f"Could not read user guide document {doc_path}: {e}"]
+
+    content_no_code_blocks = re.sub(r"```[\s\S]*?```", "", content)
+    paragraphs = [
+        p.strip() for p in re.split(r"\n\s*\n", content_no_code_blocks) if p.strip()
+    ]
+
+    # 1. Global flags paragraph must not list --tui or --interactive as universal flags.
+    global_flags_match = re.search(
+        r"Global flags\s*\(([^)]*)\)", content_no_code_blocks, re.IGNORECASE
+    )
+    if global_flags_match:
+        global_flags_list = global_flags_match.group(1)
+        for forbidden_flag in ("--tui", "--interactive"):
+            if forbidden_flag in global_flags_list:
+                errors.append(
+                    f"User guide ({doc_path}) lists {forbidden_flag} in Global flags, "
+                    f"contradicting TUI_SUPPORTED_SUBCOMMANDS={sorted(TUI_SUPPORTED_SUBCOMMANDS)}"
+                )
+
+    # 2. TUI launch flags scope prose must list all TUI_SUPPORTED_SUBCOMMANDS and
+    #    exclude unsupported subcommands.
+    known_subcommands = {
+        "sort",
+        "scan",
+        "config",
+        "daemon",
+        "undo",
+        "drop",
+        "ledger",
+        "quarantine",
+        "model",
+        "rules",
+    }
+    unsupported_tui_subcommands = known_subcommands - set(TUI_SUPPORTED_SUBCOMMANDS)
+    tui_scope_paragraphs = [
+        p
+        for p in paragraphs
+        if ("--tui" in p or "--interactive" in p)
+        and "subcommand" in p.lower()
+        and not p.lower().startswith("global flags")
+    ]
+    if not tui_scope_paragraphs:
+        errors.append(
+            f"User guide ({doc_path}) must document --tui / --interactive subcommand scope "
+            f"matching TUI_SUPPORTED_SUBCOMMANDS={sorted(TUI_SUPPORTED_SUBCOMMANDS)}"
+        )
+    else:
+        tui_scope_text = "\n".join(tui_scope_paragraphs)
+        for subcmd in sorted(TUI_SUPPORTED_SUBCOMMANDS):
+            if f"`{subcmd}`" not in tui_scope_text:
+                errors.append(
+                    f"User guide ({doc_path}) TUI launch scope is missing supported "
+                    f"subcommand `{subcmd}` from TUI_SUPPORTED_SUBCOMMANDS"
+                )
+        for subcmd in sorted(unsupported_tui_subcommands):
+            if f"`{subcmd}`" in tui_scope_text:
+                errors.append(
+                    f"User guide ({doc_path}) TUI launch scope erroneously mentions "
+                    f"unsupported subcommand `{subcmd}`"
+                )
+
+    # 3. Fenced bash/shell examples must not combine --tui/--interactive with
+    #    unsupported subcommands (valid root `sortify --tui` / `smart-autosorter --tui`
+    #    examples have no subcommand and are allowed).
+    for block in re.findall(r"```(?:bash|sh|shell)\s*\n([\s\S]*?)```", content):
+        joined = re.sub(r"\\\r?\n", " ", block)
+        for raw_line in joined.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if "--tui" not in line and "--interactive" not in line:
+                continue
+            try:
+                tokens = shlex.split(line)
+            except ValueError:
+                continue
+            if tokens[:1] in (["sortify"], ["smart-autosorter"]):
+                cli_tokens = tokens[1:]
+            elif tokens[:3] in (
+                ["uv", "run", "sortify"],
+                ["uv", "run", "smart-autosorter"],
+            ):
+                cli_tokens = tokens[3:]
+            else:
+                continue
+            if "--tui" not in cli_tokens and "--interactive" not in cli_tokens:
+                continue
+            first_subcmd = next(
+                (tok for tok in cli_tokens if tok in known_subcommands), None
+            )
+            if (
+                first_subcmd is not None
+                and first_subcmd not in TUI_SUPPORTED_SUBCOMMANDS
+            ):
+                errors.append(
+                    f"User guide ({doc_path}) example combines --tui/--interactive with "
+                    f"unsupported subcommand '{first_subcmd}': {line}"
+                )
+
+    # 4. Transient sort-override scope must list each DAEMON_SORT_OVERRIDE_ACTIONS
+    #    action explicitly and not claim broad `daemon` support.
+    sort_override_lines = [
+        line.strip()
+        for line in content_no_code_blocks.splitlines()
+        if "sort-override" in line.lower()
+    ]
+    if not sort_override_lines:
+        errors.append(
+            f"User guide ({doc_path}) is missing transient sort-override scope note "
+            f"matching DAEMON_SORT_OVERRIDE_ACTIONS={sorted(DAEMON_SORT_OVERRIDE_ACTIONS)}"
+        )
+    else:
+        sort_override_text = "\n".join(sort_override_lines)
+        supported_clause = sort_override_text.split("(", 1)[0]
+        if "`daemon`" in supported_clause:
+            errors.append(
+                f"User guide ({doc_path}) claims broad `daemon` sort-override support; "
+                f"narrow to DAEMON_SORT_OVERRIDE_ACTIONS={sorted(DAEMON_SORT_OVERRIDE_ACTIONS)}"
+            )
+        for action in sorted(DAEMON_SORT_OVERRIDE_ACTIONS):
+            expected_token = f"`daemon {action}`"
+            if expected_token not in supported_clause:
+                errors.append(
+                    f"User guide ({doc_path}) transient sort-override scope is missing "
+                    f"{expected_token} from DAEMON_SORT_OVERRIDE_ACTIONS"
+                )
+
+    return errors
+
+
 def audit_handwritten_docs(local_only: bool = True):
     """Audit external links and relative codebase path references in handwritten docs."""
     import re
@@ -1599,6 +1751,12 @@ def audit_handwritten_docs(local_only: bool = True):
                     doc_path=doc_path,
                     runtime_state=adr_runtime_state,
                 )
+            )
+
+        # 7. User guide CLI flag scope consistency check
+        if os.path.basename(doc_path) == "user_guide.md":
+            errors.extend(
+                audit_user_guide_cli_scopes(content=content, doc_path=doc_path)
             )
 
     return errors
