@@ -33,6 +33,7 @@ from app.ui.modals.settings import SettingsModal
 from app.ui.modals.wizard import WizardModal
 from app.ui.tui import AutoSorterTUI
 from tests.cli_harness import invoke_cli as _invoke_cli_inproc
+from tests.conftest import settle_tui
 
 pytestmark = pytest.mark.xdist_group(name="tui_scan_daemon")
 
@@ -618,7 +619,7 @@ def test_settings_modal_preserve_hierarchy_promotes_depth_and_blocks_zero_save(
         modal = SettingsModal(settings)
         async with app.run_test(size=(100, 40)) as pilot:
             app.push_screen(modal, saved_results.append)
-            await pilot.pause(0.1)
+            await settle_tui(app, pilot)
 
             sw_preserve = modal.query_one("#switch-preserve-hierarchy", Switch)
             inp_depth = modal.query_one("#input-scan-max-depth", Input)
@@ -626,14 +627,14 @@ def test_settings_modal_preserve_hierarchy_promotes_depth_and_blocks_zero_save(
 
             # Toggling Preserve Folder Hierarchy on promotes depth 0 -> 5
             sw_preserve.value = True
-            await pilot.pause(0.05)
+            await settle_tui(app, pilot)
             assert inp_depth.value == "5"
 
             # Setting depth back to 0 while Preserve Folder Hierarchy is enabled blocks save
             inp_depth.value = "0"
-            await pilot.pause(0.05)
+            await settle_tui(app, pilot)
             modal.action_save()
-            await pilot.pause(0.05)
+            await settle_tui(app, pilot)
 
             assert app.screen is modal
             assert saved_results == []
@@ -642,9 +643,9 @@ def test_settings_modal_preserve_hierarchy_promotes_depth_and_blocks_zero_save(
 
             # Updating depth to 3 allows saving cleanly
             inp_depth.value = "3"
-            await pilot.pause(0.05)
+            await settle_tui(app, pilot)
             modal.action_save()
-            await pilot.pause(0.1)
+            await settle_tui(app, pilot)
 
             assert len(saved_results) == 1
             assert saved_results[0] is not None
