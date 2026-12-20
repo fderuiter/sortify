@@ -2177,7 +2177,9 @@ def test_pypi_workflow_triggers_permissions_pinning_and_oidc_isolation():
     for required_path in (
         ".github/actions/setup-python-uv/**",
         ".github/workflows/pypi.yml",
+        "CHANGELOG.md",
         "hatch_build.py",
+        "scripts/validate_changelog.py",
         "pyproject.toml",
         "uv.lock",
     ):
@@ -2271,6 +2273,20 @@ def test_pypi_workflow_triggers_permissions_pinning_and_oidc_isolation():
     assert (
         build_steps.index(tag_step)
         < build_steps.index(validate_notes_step)
+        < build_steps.index(build_step)
+    )
+
+    validate_changelog_step = next(
+        (s for s in build_steps if "scripts/validate_changelog.py" in s.get("run", "")),
+        None,
+    )
+    assert validate_changelog_step is not None
+    validate_changelog_run = validate_changelog_step.get("run", "")
+    assert "python scripts/validate_changelog.py" in validate_changelog_run
+    assert "uv run" not in validate_changelog_run
+    assert (
+        build_steps.index(tag_step)
+        < build_steps.index(validate_changelog_step)
         < build_steps.index(build_step)
     )
 
@@ -2793,3 +2809,168 @@ def test_mkdocs_nav_includes_v0_1_0_release_notes():
     assert "- Releases:" in mkdocs_text
     assert "releases/v0.1.0.md" in mkdocs_text
     assert Path("docs/releases/v0.1.0.md").is_file()
+
+
+def test_validate_changelog_repo_passes(capsys):
+    """Verify repository CHANGELOG.md passes validation for the current pyproject.toml version."""
+    from pathlib import Path
+
+    from scripts.validate_changelog import main, validate_changelog
+
+    errors = validate_changelog(Path.cwd())
+    assert errors == []
+
+    rc = main(["--repo-root", str(Path.cwd())])
+    assert rc == 0
+    captured = capsys.readouterr()
+    assert "Changelog validation passed" in captured.out
+
+
+def test_validate_changelog_valid_versions(tmp_path):
+    """Verify validate_changelog accepts valid X.Y.0, patch X.Y.Z (Z > 0), and pre-release entries."""
+    from scripts.validate_changelog import (
+        main,
+        requires_added_section,
+        validate_changelog_text,
+    )
+
+    assert requires_added_section("0.1.0") is True
+    assert requires_added_section("1.0.0") is True
+    assert requires_added_section("0.1.1") is False
+    assert requires_added_section("0.2.0a1") is False
+
+    changelog = tmp_path / "CHANGELOG.md"
+    pyproject = tmp_path / "pyproject.toml"
+
+    # 1. Valid 0.1.0 entry with ### Added and ### Changed
+    valid_010 = (
+        "# Changelog\n\n"
+        "## [Unreleased]\n\n"
+        "## [0.1.0] - 2026-12-15\n\n"
+        "### Added\n\n"
+        "- Safety-first moves and interactive Textual TUI.\n\n"
+        "### Changed\n\n"
+        "- **Breaking:** Scoped SORTIFY_ env vars.\n"
+    )
+    assert validate_changelog_text(valid_010, "0.1.0", changelog) == []
+
+    # 2. Valid patch release 0.1.1 without ### Added
+    valid_patch = (
+        "# Changelog\n\n"
+        "## [0.1.1] - 2026-12-20\n\n"
+        "### Fixed\n\n"
+        "- Fix symlink traversal on Windows.\n\n"
+        "## [0.1.0] - 2026-12-15\n\n"
+        "### Added\n\n"
+        "- Initial release.\n"
+    )
+    assert validate_changelog_text(valid_patch, "0.1.1", changelog) == []
+
+    # 3. Valid pre-release 0.2.0a1 matching exact heading without ### Added
+    valid_prerelease = (
+        "# Changelog\n\n"
+        "## [0.2.0a1] - 2026-12-22\n\n"
+        "### Changed\n\n"
+        "- Preview CLI output adjustments.\n"
+    )
+    assert validate_changelog_text(valid_prerelease, "0.2.0a1", changelog) == []
+
+    # Verify CLI end-to-end with pyproject.toml for patch release
+    pyproject.write_text(
+        '[project]\nname = "smart-autosorter"\nversion = "0.1.1"\n',
+        encoding="utf-8",
+    )
+    changelog.write_text(valid_patch, encoding="utf-8")
+    assert main(["--repo-root", str(tmp_path)]) == 0
+
+
+def test_validate_changelog_rejects_missing_empty_and_incomplete_entries(
+    tmp_path, capsys
+):
+    """Verify validate_changelog rejects missing headings, empty sections, and X.Y.0 entries lacking ### Added."""
+    from scripts.validate_changelog import main, validate_changelog_text
+
+    changelog = tmp_path / "CHANGELOG.md"
+    pyproject = tmp_path / "pyproject.toml"
+
+    # 1. Missing version heading
+    missing_heading = (
+        "# Changelog\n\n## [0.1.0] - 2026-12-15\n\n### Added\n\n- Initial release.\n"
+    )
+    errs = validate_changelog_text(missing_heading, "0.2.0", changelog)
+    assert len(errs) == 1
+    assert "Missing changelog heading '## [0.2.0] - YYYY-MM-DD'" in errs[0].message
+
+    # 2. Heading without YYYY-MM-DD date does not match
+    no_date = "# Changelog\n\n## [0.1.0]\n\n### Added\n\n- Initial release.\n"
+    errs = validate_changelog_text(no_date, "0.1.0", changelog)
+    assert len(errs) == 1
+    assert "Missing changelog heading" in errs[0].message
+
+    # 3. Invalid calendar date
+    bad_date = (
+        "# Changelog\n\n## [0.1.0] - 2026-02-30\n\n### Added\n\n- Initial release.\n"
+    )
+    errs = validate_changelog_text(bad_date, "0.1.0", changelog)
+    assert any("invalid ISO date" in e.message for e in errs)
+
+    # 4. Empty release section (no Keep a Changelog subsections)
+    empty_release = "# Changelog\n\n## [0.1.1] - 2026-12-20\n\nNothing yet.\n"
+    errs = validate_changelog_text(empty_release, "0.1.1", changelog)
+    assert any("at least one Keep a Changelog subsection" in e.message for e in errs)
+
+    # 5. Empty subsection (heading present, no bullet entries)
+    empty_subsection = (
+        "# Changelog\n\n## [0.1.1] - 2026-12-20\n\n### Fixed\n\nNo bullets here.\n"
+    )
+    errs = validate_changelog_text(empty_subsection, "0.1.1", changelog)
+    assert any("must contain at least one bullet entry" in e.message for e in errs)
+    assert any("at least one Keep a Changelog subsection" in e.message for e in errs)
+
+    # 6. X.Y.0 release missing ### Added (only ### Changed)
+    missing_added = (
+        "# Changelog\n\n"
+        "## [0.1.0] - 2026-12-15\n\n"
+        "### Changed\n\n"
+        "- Breaking change only.\n"
+    )
+    errs = validate_changelog_text(missing_added, "0.1.0", changelog)
+    assert any("requires a non-empty '### Added' subsection" in e.message for e in errs)
+
+    # 7. X.Y.0 release with empty ### Added and populated ### Changed
+    empty_added = (
+        "# Changelog\n\n"
+        "## [0.2.0] - 2026-12-25\n\n"
+        "### Added\n\n"
+        "### Changed\n\n"
+        "- Updated behavior.\n"
+    )
+    errs = validate_changelog_text(empty_added, "0.2.0", changelog)
+    assert any("must contain at least one bullet entry" in e.message for e in errs)
+    assert any("requires a non-empty '### Added' subsection" in e.message for e in errs)
+
+    # 8. Duplicate matching version heading
+    duplicate_heading = (
+        "# Changelog\n\n"
+        "## [0.1.1] - 2026-12-20\n\n"
+        "### Fixed\n\n"
+        "- First fix.\n\n"
+        "## [0.1.1] - 2026-12-21\n\n"
+        "### Fixed\n\n"
+        "- Second fix.\n"
+    )
+    errs = validate_changelog_text(duplicate_heading, "0.1.1", changelog)
+    assert any("Duplicate changelog heading" in e.message for e in errs)
+
+    # 9. CLI error paths: missing CHANGELOG.md and missing [project].version
+    pyproject.write_text(
+        '[project]\nname = "smart-autosorter"\nversion = "0.1.0"\n',
+        encoding="utf-8",
+    )
+    assert main(["--repo-root", str(tmp_path)]) == 1
+    assert "Changelog file not found" in capsys.readouterr().err
+
+    pyproject.write_text('[project]\nname = "smart-autosorter"\n', encoding="utf-8")
+    changelog.write_text(missing_heading, encoding="utf-8")
+    assert main(["--repo-root", str(tmp_path)]) == 1
+    assert "Missing [project].version" in capsys.readouterr().err

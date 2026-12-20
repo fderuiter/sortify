@@ -11,10 +11,12 @@ on:
     paths:
       - '.github/actions/setup-python-uv/**'
       - '.github/workflows/pypi.yml'
+      - 'CHANGELOG.md'
       - 'LICENSE'
       - 'README.md'
       - 'docs/releases/**'
       - 'hatch_build.py'
+      - 'scripts/validate_changelog.py'
       - 'scripts/validate_release_notes.py'
       - 'pyproject.toml'
       - 'uv.lock'
@@ -80,6 +82,10 @@ jobs:
       - name: Validate release notes
         run: |
           python scripts/validate_release_notes.py
+
+      - name: Validate CHANGELOG.md entry
+        run: |
+          python scripts/validate_changelog.py
 
       - name: Build wheel and sdist
         run: |
