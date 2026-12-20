@@ -104,9 +104,13 @@ sortify sort ~/Downloads --preserve-hierarchy  # keep relative subfolder paths (
 sortify sort ~/Downloads --dest-dir ~/Sorted
 ```
 
-Global flags (`--json`, `-q` / `--quiet`, `--no-color`, `--accept-ai-consent`, `--decline-ai-consent`, `--defer-model-download`, `--skip-wizard`, `--non-interactive`, `--tui` / `--interactive`, and `--settings-file` / `--profile`) work identically whether placed before or after any top-level or nested subcommand (`sort`, `scan`, `config`, `daemon`, `undo`, `drop`, `ledger`, `quarantine`, `model`, and `rules`).
+Global flags (`--json`, `-q` / `--quiet`, `--no-color`, `--accept-ai-consent`, `--decline-ai-consent`, `--defer-model-download`, `--skip-wizard`, `--non-interactive`, and `--settings-file` / `--profile`) work identically whether placed before or after any top-level or nested subcommand (`sort`, `scan`, `config`, `daemon`, `undo`, `drop`, `ledger`, `quarantine`, `model`, and `rules`).
 
-Transient sort-override options for `sort`, `scan`, `drop`, and `daemon` (omitted and rejected by `config` and `undo` so `config` only displays persisted settings):
+TUI launch flags (`--tui` / `--interactive`) apply only at the root command (for example `sortify --tui`) or with the `sort`, `scan`, and `drop` subcommands; combining them with other subcommands exits with an error.
+
+When executing file moves without `--dry-run`, `sort` prompts interactively for confirmation or requires `--yes` (`-y`) in non-interactive shells.
+
+Transient sort-override options for `sort`, `scan`, `drop`, `daemon start`, and `daemon run-all` (omitted and rejected by `config`, `undo`, and other `daemon` actions so `config` only displays persisted settings):
 - `--max-depth N` (alias `--scan-max-depth N`), `--recursive` (depth `20`), or `--no-recursive` (depth `0`): transient subfolder recursion depth from `0` (top-level files only, default) up to `20` (`drop` expands explicitly dropped directories recursively unless overridden).
 - `--preserve-hierarchy` / `--no-preserve-hierarchy`: preserve relative subfolder paths beneath generated category folders (enabling `--preserve-hierarchy` automatically promotes `SCAN_MAX_DEPTH` from `0` to `5` and warns if depth is explicitly `0`).
 - `--max-folders N`: maximum folders per level (default 12, up to 50).
