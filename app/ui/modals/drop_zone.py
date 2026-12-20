@@ -12,13 +12,15 @@ from typing import Any, ClassVar
 
 from rich.text import Text
 from textual import events, on, work
-from textual.app import ComposeResult
+from textual.app import ComposeResult, ScreenStackError
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, Vertical
-from textual.css.query import NoMatches
+from textual.css.query import NoMatches, QueryError
+from textual.dom import NoScreen
 from textual.widgets import Button, DataTable, Input, Label, Select, Static
 from textual.worker import get_current_worker
 
+from app.core.exceptions import SortifyBaseError
 from app.ui.heading import Heading
 from app.ui.layout import ModalBox, ResponsiveModalScreen
 from app.ui.markup_utils import (
@@ -33,6 +35,15 @@ from app.ui.notifications import (
 )
 
 logger = logging.getLogger(__name__)
+
+_UI_QUERY_ERRORS: tuple[type[Exception], ...] = (
+    NoMatches,
+    QueryError,
+    ScreenStackError,
+    NoScreen,
+    LookupError,
+    RuntimeError,
+)
 
 _WIN_DRIVE_RE = re.compile(r"^[a-zA-Z]:[/\\]")
 _CONFLICT_POLICY_CYCLE: tuple[str, ...] = ("rename", "overwrite", "skip")
@@ -730,7 +741,7 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
         try:
             table = self.query_one("#drop-plan-items-table", DataTable)
             row_idx = table.cursor_row
-        except Exception:
+        except _UI_QUERY_ERRORS:
             row_idx = 0
         items = list(self.batch_plan.items)
         if row_idx is not None and 0 <= row_idx < len(items):
@@ -993,33 +1004,25 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
                 "Nothing has been moved yet."
             )
 
-        try:
+        with suppress(*_UI_QUERY_ERRORS):
             self.query_one("#lbl-drop-plan-summary", Label).update(self.summary)
-        except Exception:
-            pass
 
-        try:
+        with suppress(*_UI_QUERY_ERRORS):
             warn_widget = self.query_one("#drop-plan-warnings", Static)
             warn_widget.update(self._format_warnings_text())
             if self.warnings:
                 warn_widget.remove_class("hidden")
             else:
                 warn_widget.add_class("hidden")
-        except Exception:
-            pass
 
-        try:
+        with suppress(*_UI_QUERY_ERRORS):
             self.query_one("#drop-plan-tree", Static).update("\n".join(self.plan_lines))
-        except Exception:
-            pass
 
         if self.batch_plan is not None:
             self._sync_confirm_button(trashed_count=trashed_count)
-            try:
+            with suppress(*_UI_QUERY_ERRORS):
                 table = self.query_one("#drop-plan-items-table", DataTable)
                 self._sync_plan_table(table)
-            except Exception:
-                pass
             self._sync_scope_buttons()
             self._sync_folder_picker_options()
             self._sync_highlighted_item_details()
@@ -1158,7 +1161,7 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
         try:
             inp = self.query_one("#input-plan-folder-override", Input)
             custom_val = inp.value.strip()
-        except Exception:
+        except _UI_QUERY_ERRORS:
             custom_val = ""
 
         picked_val = ""
@@ -1194,10 +1197,8 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
                     it.item_id: {"target_folder": raw_folder} for it in targets
                 },
             )
-            try:
+            with suppress(*_UI_QUERY_ERRORS):
                 self.query_one("#input-plan-folder-override", Input).value = ""
-            except Exception:
-                pass
             self._clear_validation_error()
             self._refresh_plan_view()
             if len(targets) == 1:
@@ -1752,7 +1753,7 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
         try:
             inp = self.query_one("#input-queue-filter", Input)
             return inp.value.strip().lower()
-        except Exception:
+        except _UI_QUERY_ERRORS:
             return ""
 
     def _rebuild_staged_index(self) -> None:
@@ -1865,7 +1866,7 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
         """Re-render staging table with items matching active search filter."""
         try:
             table = self.query_one("#dropzone-staging-table", DataTable)
-        except Exception:
+        except _UI_QUERY_ERRORS:
             return
         table.clear(columns=True)
         table.add_columns(*self._STAGING_TABLE_COLUMNS)
@@ -1895,12 +1896,12 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     mtime_str = datetime.fromtimestamp(mtime).strftime(
                         "%Y-%m-%d %H:%M:%S"
                     )
-                except Exception:
+                except (OSError, ValueError, OverflowError):
                     mtime_str = "Error reading timestamp"
             else:
                 mtime_str = "N/A"
 
-        try:
+        with suppress(*_UI_QUERY_ERRORS):
             self.query_one("#preview-path", Label).update(
                 f"Path: {escape_textual_markup(str(path_str))}"
             )
@@ -1909,8 +1910,6 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
             self.query_one("#preview-status", Label).update(
                 f"Status: {escape_textual_markup(status_str)}"
             )
-        except Exception:
-            pass
 
     def update_active_metadata_preview(self) -> None:
         """Fetch item corresponding to current table cursor row and update metadata preview."""
@@ -1922,7 +1921,7 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 self.update_metadata_preview(filtered[row_idx])
             else:
                 self.update_metadata_preview(None)
-        except Exception:
+        except _UI_QUERY_ERRORS:
             self.update_metadata_preview(None)
 
     @on(Input.Changed, "#input-queue-filter")
@@ -2347,11 +2346,9 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
         if not raw_items:
             return
 
-        try:
+        with suppress(*_UI_QUERY_ERRORS):
             inp = self.query_one("#input-drop-paths", Input)
             inp.value = ""
-        except Exception:
-            pass
 
         self._staging_cancel_event.clear()
         with self._staging_lock:
@@ -2524,7 +2521,7 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
         try:
             table = self.query_one("#dropzone-staging-table", DataTable)
             row_idx = table.cursor_row
-        except Exception:
+        except _UI_QUERY_ERRORS:
             row_idx = None
 
         filtered = self.get_filtered_items()
@@ -2539,10 +2536,8 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
             new_filtered = self.get_filtered_items()
             if new_filtered:
                 new_idx = min(row_idx, len(new_filtered) - 1)
-                try:
+                with suppress(*_UI_QUERY_ERRORS, IndexError, KeyError):
                     table.move_cursor(row=new_idx)
-                except Exception:
-                    pass
             self.update_active_metadata_preview()
         else:
             self.update_status_msg("No item selected to remove.")
@@ -2552,7 +2547,7 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
         try:
             table = self.query_one("#dropzone-staging-table", DataTable)
             row_idx = table.cursor_row
-        except Exception:
+        except _UI_QUERY_ERRORS:
             row_idx = None
 
         filtered = self.get_filtered_items()
@@ -2566,10 +2561,8 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 self.staged_items[idx_curr],
             )
             self._refresh_table()
-            try:
+            with suppress(*_UI_QUERY_ERRORS, IndexError, KeyError):
                 table.move_cursor(row=row_idx - 1)
-            except Exception:
-                pass
             self.update_active_metadata_preview()
             self.update_status_msg(
                 f"Moved '{item_curr['filename']}' up in queue priority."
@@ -2580,7 +2573,7 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
         try:
             table = self.query_one("#dropzone-staging-table", DataTable)
             row_idx = table.cursor_row
-        except Exception:
+        except _UI_QUERY_ERRORS:
             row_idx = None
 
         filtered = self.get_filtered_items()
@@ -2594,10 +2587,8 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 self.staged_items[idx_curr],
             )
             self._refresh_table()
-            try:
+            with suppress(*_UI_QUERY_ERRORS, IndexError, KeyError):
                 table.move_cursor(row=row_idx + 1)
-            except Exception:
-                pass
             self.update_active_metadata_preview()
             self.update_status_msg(
                 f"Moved '{item_curr['filename']}' down in queue priority."
@@ -2615,10 +2606,8 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
         self._app_ref = self.app
         super().on_mount()
         self._refresh_table()
-        try:
+        with suppress(*_UI_QUERY_ERRORS):
             self.query_one("#input-drop-paths", Input).focus()
-        except Exception:
-            pass
         self.announce("Opened floating dropzone overlay for quick file triage.")
         if self.initial_paths:
             self.stage_paths("\n".join(str(p) for p in self.initial_paths))
@@ -2633,21 +2622,17 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
             return
         if event.text:
             event.stop()
-            try:
+            with suppress(*_UI_QUERY_ERRORS):
                 inp = self.query_one("#input-drop-paths", Input)
                 inp.value = event.text.strip()
-            except Exception:
-                pass
             self.stage_paths(event.text)
 
     @on(Button.Pressed, "#btn-browse-dest")
     def on_btn_browse_dest_pressed(self, event: Button.Pressed) -> None:
         """Open native directory picker to populate the destination folder input."""
         curr_val = ""
-        try:
+        with suppress(*_UI_QUERY_ERRORS):
             curr_val = self.query_one("#input-dest-dir", Input).value.strip()
-        except Exception:
-            pass
         initial_dir = curr_val or self.base_dir
         self._browse_dest_worker(initial_dir)
 
@@ -2664,12 +2649,14 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     app_ref.call_from_thread(self._on_dest_dir_selected, chosen)
                 else:
                     self._on_dest_dir_selected(chosen)
-        except NativeDialogError as exc:
-            if app_ref:
-                app_ref.call_from_thread(self._on_dest_dir_failed, str(exc))
-            else:
-                self._on_dest_dir_failed(str(exc))
-        except Exception as exc:
+        except (
+            NativeDialogError,
+            OSError,
+            RuntimeError,
+            ValueError,
+            ImportError,
+            AttributeError,
+        ) as exc:
             if app_ref:
                 app_ref.call_from_thread(self._on_dest_dir_failed, str(exc))
             else:
@@ -2678,11 +2665,9 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
     def _on_dest_dir_selected(self, path: str) -> None:
         """Set destination input from native folder browser selection."""
         abs_p = os.path.abspath(os.path.expanduser(path))
-        try:
+        with suppress(*_UI_QUERY_ERRORS):
             inp = self.query_one("#input-dest-dir", Input)
             inp.value = abs_p
-        except Exception:
-            pass
         self.update_status_msg(f"Destination folder set to: {abs_p}")
 
     def _on_dest_dir_failed(self, reason: str) -> None:
@@ -2692,10 +2677,8 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
         msg = "Native folder browser unavailable; enter destination path manually."
         notify(f"{msg} ({reason})", type="warning")
         self.update_status_msg(msg)
-        try:
+        with suppress(*_UI_QUERY_ERRORS):
             self.query_one("#input-dest-dir", Input).focus()
-        except Exception:
-            pass
 
     @on(Input.Submitted, "#input-drop-paths")
     def on_input_submitted(self, event: Input.Submitted) -> None:
@@ -2759,7 +2742,7 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
         try:
             inp = self.query_one("#input-drop-paths", Input)
             raw_text = inp.value.strip()
-        except Exception:
+        except _UI_QUERY_ERRORS:
             raw_text = ""
 
         parsed: list[str] = []
@@ -2774,7 +2757,7 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
         try:
             dest_inp = self.query_one("#input-dest-dir", Input)
             raw_dest = dest_inp.value.strip()
-        except Exception:
+        except _UI_QUERY_ERRORS:
             raw_dest = (self.initial_dest_dir or "").strip()
 
         resolved_dest: str | None = None
@@ -2911,28 +2894,40 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
     def update_status_msg(self, msg: str, help_url: str | None = None) -> None:
         """Update live status message region and screen reader announcement."""
         display_msg = f"{msg} [Help: {help_url}]" if help_url else msg
-        try:
+        with suppress(*_UI_QUERY_ERRORS):
             lbl = self.query_one("#dropzone-status", Label)
             lbl.update(display_msg)
-        except Exception:
-            pass
         self.announce(msg, help_url=help_url)
 
     def _close_pending_drop(self) -> None:
         """Close the sessions of a planned but unexecuted drop."""
+        from app.core.db_conn import DB_ERRORS
+
+        close_errors = (
+            OSError,
+            RuntimeError,
+            ValueError,
+            AttributeError,
+            SortifyBaseError,
+            *DB_ERRORS,
+        )
         batch_plan = getattr(self, "_pending_batch_plan", None)
         coord = getattr(self, "_coordinator", None)
         if batch_plan is not None and coord is not None:
             try:
                 coord.close_batch(batch_plan)
-            except Exception:
-                pass
+            except close_errors as err:
+                logger.debug(
+                    "Failed to close pending drop batch (%s)", type(err).__name__
+                )
         self._pending_batch_plan = None
         for item in getattr(self, "_pending_drop", []):
             try:
                 item["session"].close()
-            except Exception:
-                pass
+            except close_errors as err:
+                logger.debug(
+                    "Failed to close pending drop session (%s)", type(err).__name__
+                )
         self._pending_drop = []
 
     @staticmethod
@@ -3723,7 +3718,7 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     "total_count": len(batch_plan.groups),
                 }
                 self.processed_result = result_dict
-                try:
+                with suppress(*_UI_QUERY_ERRORS):
                     if app_ref:
                         app_ref.call_from_thread(
                             self._finalize_drop_execution,
@@ -3741,8 +3736,6 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                             excluded_paths=excluded_paths,
                             active_paths=active_paths,
                         )
-                except Exception:
-                    pass
             except Exception as e:
                 logger.exception(f"Error during dropzone relocation: {e}")
                 coordinator.close_batch(batch_plan)
@@ -3796,10 +3789,22 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                         }
                     )
                 finally:
+                    from app.core.db_conn import DB_ERRORS
+
                     try:
                         item["session"].close()
-                    except Exception:
-                        pass
+                    except (
+                        OSError,
+                        RuntimeError,
+                        ValueError,
+                        AttributeError,
+                        SortifyBaseError,
+                        *DB_ERRORS,
+                    ) as close_err:
+                        logger.debug(
+                            "Failed to close drop item session (%s)",
+                            type(close_err).__name__,
+                        )
 
             succeeded_files = sum(
                 int(fc) if isinstance(fc := i.get("file_count"), (int, str)) else 0
@@ -3857,7 +3862,7 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 "total_count": total_items,
             }
             self.processed_result = result_dict
-            try:
+            with suppress(*_UI_QUERY_ERRORS):
                 if app_ref:
                     app_ref.call_from_thread(
                         self._finalize_drop_execution,
@@ -3867,15 +3872,25 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     )
                 else:
                     self._finalize_drop_execution(result_dict, final_msg, fb_warn)
-            except Exception:
-                pass
         except Exception as e:
             logger.exception(f"Error during dropzone relocation: {e}")
+            from app.core.db_conn import DB_ERRORS
+
             for item in pending:
                 try:
                     item["session"].close()
-                except Exception:
-                    pass
+                except (
+                    OSError,
+                    RuntimeError,
+                    ValueError,
+                    AttributeError,
+                    SortifyBaseError,
+                    *DB_ERRORS,
+                ) as close_err:
+                    logger.debug(
+                        "Failed to close drop session after error (%s)",
+                        type(close_err).__name__,
+                    )
             if app_ref:
                 app_ref.call_from_thread(
                     self.update_status_msg, f"Dropzone triage error: {e}"

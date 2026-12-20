@@ -9,7 +9,8 @@ from textual import events, on, work
 from textual.app import ComposeResult, ScreenStackError
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.css.query import NoMatches
+from textual.css.query import NoMatches, QueryError
+from textual.dom import NoScreen
 from textual.timer import Timer
 from textual.widgets import (
     Button,
@@ -24,9 +25,19 @@ from textual.widgets import (
 )
 from textual.worker import Worker, get_current_worker
 
+from app.core.exceptions import SortifyBaseError
 from app.ui.heading import Heading
 from app.ui.layout import ModalBox, ResponsiveModalScreen
 from app.ui.modals.unsaved import UnsavedChangesModal, _UnsavedChangesGuardMixin
+
+_UI_QUERY_ERRORS: tuple[type[Exception], ...] = (
+    NoMatches,
+    QueryError,
+    ScreenStackError,
+    NoScreen,
+    LookupError,
+    RuntimeError,
+)
 
 
 def _is_select_blank(value: object) -> bool:
@@ -680,7 +691,14 @@ class TemplateGalleryModal(_CancelToCloseMixin, ResponsiveModalScreen[None]):
                     scan_fn = getattr(self.app, "action_scan_directory", None)
                     if callable(scan_fn):
                         scan_fn()
-            except Exception as exc:
+            except (
+                OSError,
+                ValueError,
+                TypeError,
+                KeyError,
+                RuntimeError,
+                SortifyBaseError,
+            ) as exc:
                 err_msg = f"Failed to apply starter rule template pack(s): {exc}"
                 self.announce(err_msg)
                 if hasattr(self.app, "notify"):
@@ -1035,10 +1053,8 @@ class ExportRulesModal(_CancelToCloseMixin, ResponsiveModalScreen[Path | None]):
         """Focus initial widget on mount and emit accessibility announcement."""
         super().on_mount()
         self._refresh_preflight_display("sortify_json")
-        try:
+        with contextlib.suppress(*_UI_QUERY_ERRORS):
             self.query_one("#input-export-path", Input).focus()
-        except Exception:
-            pass
         self.announce("Opened export rules modal.")
 
     @on(Select.Changed, "#select-export-format")
@@ -1174,12 +1190,10 @@ class ExportRulesModal(_CancelToCloseMixin, ResponsiveModalScreen[Path | None]):
             return
 
         fmt = "sortify_json"
-        try:
+        with contextlib.suppress(*_UI_QUERY_ERRORS):
             sel_val = self.query_one("#select-export-format", Select).value
             if not _is_select_blank(sel_val):
                 fmt = str(sel_val)
-        except Exception:
-            pass
 
         try:
             plan = self._compute_export_plan(fmt)
@@ -1202,7 +1216,14 @@ class ExportRulesModal(_CancelToCloseMixin, ResponsiveModalScreen[Path | None]):
             if hasattr(self.app, "notify"):
                 self.app.notify(success_msg)
             self.dismiss(saved_path)
-        except Exception as exc:
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            RuntimeError,
+            SortifyBaseError,
+        ) as exc:
             err_msg = f"Failed to export rules: {exc}"
             lbl_status.update(err_msg)
             lbl_status.remove_class("status-text")
@@ -1472,7 +1493,7 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
     def on_mount(self) -> None:
         """Focus initial input field on mount and set up preview tables."""
         super().on_mount()
-        try:
+        with contextlib.suppress(*_UI_QUERY_ERRORS):
             self.query_one("#input-rule-file-path", Input).focus()
             dt_kw = self.query_one("#dt-imported-keywords", DataTable)
             dt_kw.cursor_type = "row"
@@ -1511,8 +1532,6 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
                 "Imported Path",
                 "Resolution",
             )
-        except Exception:
-            pass
         self.announce("Opened external rule importer modal.")
 
     def _format_resolution_label(self, strategy: str) -> str:
@@ -1577,15 +1596,13 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
     def action_browse_file(self) -> None:
         """Open native OS file picker to select an external rule package."""
         initial_dir: str | None = None
-        try:
+        with contextlib.suppress(*_UI_QUERY_ERRORS, OSError, ValueError):
             raw_val = self.query_one("#input-rule-file-path", Input).value.strip()
             if raw_val:
                 cand = Path(raw_val).expanduser()
                 parent = cand if cand.is_dir() else cand.parent
                 if parent.exists():
                     initial_dir = str(parent)
-        except Exception:
-            pass
         if not initial_dir:
             base_dir = getattr(self.app, "base_dir", None)
             if base_dir and Path(str(base_dir)).exists():
@@ -1607,10 +1624,14 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
                 title="Select Rule File to Import",
                 extensions=RULE_IMPORT_EXTENSIONS,
             )
-        except NativeDialogError as exc:
-            self.app.call_from_thread(self._handle_browse_fallback, str(exc))
-            return
-        except Exception as exc:
+        except (
+            NativeDialogError,
+            OSError,
+            RuntimeError,
+            ValueError,
+            ImportError,
+            AttributeError,
+        ) as exc:
             self.app.call_from_thread(self._handle_browse_fallback, str(exc))
             return
 
@@ -1624,7 +1645,7 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
         try:
             inp = self.query_one("#input-rule-file-path", Input)
             inp.value = selected_path
-        except Exception:
+        except _UI_QUERY_ERRORS:
             return
         self.announce(f"Selected rule file: {selected_path}")
         self.action_parse_file()
@@ -1635,11 +1656,9 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
             f"Native file picker unavailable ({reason}). "
             "Please enter the rule file path manually."
         )
-        try:
+        with contextlib.suppress(*_UI_QUERY_ERRORS):
             self.query_one("#lbl-import-status", Label).update(msg)
             self.query_one("#input-rule-file-path", Input).focus()
-        except Exception:
-            pass
         self.announce(msg)
 
     @on(Button.Pressed, "#btn-parse-rule-file")
@@ -1676,7 +1695,14 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
                 conflict_resolution_key(c.rule_type, c.identifier): c.resolution
                 for c in self.conflicts
             }
-        except Exception as exc:
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            RuntimeError,
+            SortifyBaseError,
+        ) as exc:
             lbl_status.update(f"Error parsing rule package: {exc}")
             self.announce(f"Error parsing rule package: {exc}")
             return
@@ -1793,12 +1819,10 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
             )
 
         bulk_strategy = "keep_existing"
-        try:
+        with contextlib.suppress(*_UI_QUERY_ERRORS):
             val = self.query_one("#select-bulk-conflict-strategy", Select).value
             if not _is_select_blank(val):
                 bulk_strategy = str(val)
-        except Exception:
-            pass
 
         self._rebuild_conflict_table(bulk_strategy=bulk_strategy)
 
@@ -1936,13 +1960,13 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
         if rk_attr is not None and getattr(rk_attr, "value", None):
             row_key = str(rk_attr.value)
         elif (coord := getattr(event, "coordinate", None)) is not None:
-            try:
+            with contextlib.suppress(
+                *_UI_QUERY_ERRORS, KeyError, IndexError, ValueError, AttributeError
+            ):
                 dt_conf = self.query_one("#dt-rule-conflicts", DataTable)
                 rk = dt_conf.coordinate_to_cell_key(coord).row_key
                 if rk and rk.value:
                     row_key = str(rk.value)
-            except Exception:
-                pass
 
         if not row_key:
             return
@@ -1953,28 +1977,22 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
     def action_merge_rules(self) -> None:
         """Merge parsed rules into settings and close modal."""
         if not self.current_result:
-            try:
+            with contextlib.suppress(*_UI_QUERY_ERRORS):
                 self.dismiss(None)
-            except Exception:
-                pass
             return
 
         bulk_strategy = "keep_existing"
-        try:
+        with contextlib.suppress(*_UI_QUERY_ERRORS):
             val = self.query_one("#select-bulk-conflict-strategy", Select).value
             if not _is_select_blank(val):
                 bulk_strategy = str(val)
-        except Exception:
-            pass
 
         stage_disabled = self.import_disabled
-        try:
+        with contextlib.suppress(*_UI_QUERY_ERRORS):
             stage_disabled = bool(
                 self.query_one("#chk-import-disabled", Checkbox).value
             )
             self.import_disabled = stage_disabled
-        except Exception:
-            pass
 
         preserve_native = bool(getattr(self.current_result, "preserve_states", False))
         effective_import_disabled: bool | None
@@ -1996,20 +2014,25 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
                 import_disabled=effective_import_disabled,
                 force_enable=force_enable,
             )
-        except Exception as exc:
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            RuntimeError,
+            SortifyBaseError,
+        ) as exc:
             err_msg = f"Failed to save imported rules: {exc}"
             self.announce(err_msg)
-            try:
+            with contextlib.suppress(
+                ImportError, RuntimeError, OSError, AttributeError, *_UI_QUERY_ERRORS
+            ):
                 from app.ui.notifications import notify
 
                 notify(err_msg, type="error")
-            except Exception:
-                pass
-            try:
+            with contextlib.suppress(*_UI_QUERY_ERRORS, AttributeError):
                 if hasattr(self.app, "notify"):
                     self.app.notify(err_msg, severity="error")
-            except Exception:
-                pass
             return
 
         dis_kw = getattr(self.settings, "DISABLED_KEYWORD_RULES", {}) or {}
@@ -2025,16 +2048,12 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
                 f"{len(new_pol)} policies."
             )
         self.announce(msg)
-        try:
+        with contextlib.suppress(*_UI_QUERY_ERRORS, AttributeError):
             if hasattr(self.app, "notify"):
                 self.app.notify(msg)
-        except Exception:
-            pass
 
-        try:
+        with contextlib.suppress(*_UI_QUERY_ERRORS):
             self.dismiss(self.current_result)
-        except Exception:
-            pass
 
     @on(Button.Pressed, "#btn-close-importer")
     def action_close(self) -> None:
@@ -3045,75 +3064,55 @@ class RuleEditModal(_UnsavedChangesGuardMixin, ResponsiveModalScreen[dict | None
     def _read_draft_state(self) -> dict[str, Any]:
         """Collect current draft input values from form widgets."""
         kind_val = self.initial_kind
-        try:
+        with contextlib.suppress(*_UI_QUERY_ERRORS):
             sel_k = self.query_one("#select-rule-kind", Select).value
             if not _is_select_blank(sel_k):
                 kind_val = str(sel_k)
-        except Exception:
-            pass
 
         match_mode = self.initial_match_mode
-        try:
+        with contextlib.suppress(*_UI_QUERY_ERRORS):
             sel_m = self.query_one("#sel-rule-match-mode", Select).value
             if not _is_select_blank(sel_m):
                 match_mode = str(sel_m)
-        except Exception:
-            pass
 
         negate_val = self.initial_negate
-        try:
+        with contextlib.suppress(*_UI_QUERY_ERRORS):
             negate_val = bool(self.query_one("#chk-rule-negate", Checkbox).value)
-        except Exception:
-            pass
 
         regex_val = self.initial_regex
-        try:
+        with contextlib.suppress(*_UI_QUERY_ERRORS):
             regex_val = bool(self.query_one("#chk-rule-regex", Checkbox).value)
-        except Exception:
-            pass
 
         case_val = self.initial_case_sensitive
-        try:
+        with contextlib.suppress(*_UI_QUERY_ERRORS):
             case_val = bool(self.query_one("#chk-rule-case", Checkbox).value)
-        except Exception:
-            pass
 
         pattern_val = self.query_one("#input-rule-pattern", Input).value.strip()
         target_val = self.query_one("#input-rule-target", Input).value.strip()
 
         rename_val = self.initial_rename_pattern
-        try:
+        with contextlib.suppress(*_UI_QUERY_ERRORS):
             rename_val = self.query_one(
                 "#input-rule-rename-pattern", Input
             ).value.strip()
-        except Exception:
-            pass
 
         pol_type = self.initial_policy_type
-        try:
+        with contextlib.suppress(*_UI_QUERY_ERRORS):
             sel_pt = self.query_one("#select-policy-type", Select).value
             if not _is_select_blank(sel_pt):
                 pol_type = str(sel_pt)
-        except Exception:
-            pass
 
         prio_raw = str(self.initial_priority)
-        try:
+        with contextlib.suppress(*_UI_QUERY_ERRORS):
             prio_raw = self.query_one("#input-policy-priority", Input).value.strip()
-        except Exception:
-            pass
 
         action_val = self.initial_action
-        try:
+        with contextlib.suppress(*_UI_QUERY_ERRORS):
             action_val = self.query_one("#input-policy-action", Input).value.strip()
-        except Exception:
-            pass
 
         halting_val = self.initial_halting
-        try:
+        with contextlib.suppress(*_UI_QUERY_ERRORS):
             halting_val = bool(self.query_one("#chk-policy-halting", Checkbox).value)
-        except Exception:
-            pass
 
         raw_conditions: list[dict[str, Any]] = []
         clause_row_indices: list[int] = []
@@ -3127,7 +3126,7 @@ class RuleEditModal(_UnsavedChangesGuardMixin, ResponsiveModalScreen[dict | None
                         raw_conditions.append(c_dict)
                         clause_row_indices.append(r.row_index)
                 raw_conditions.extend(copy.deepcopy(self._nested_groups))
-            except Exception:
+            except _UI_QUERY_ERRORS:
                 raw_conditions = copy.deepcopy(self._nested_groups)
 
         return {
@@ -3298,7 +3297,14 @@ class RuleEditModal(_UnsavedChangesGuardMixin, ResponsiveModalScreen[dict | None
                             abs_file_path=abs_p,
                         )
                     )
-                except Exception:
+                except (
+                    ValueError,
+                    TypeError,
+                    KeyError,
+                    re.error,
+                    OSError,
+                    RuntimeError,
+                ):
                     return False
 
             filename_only = os.path.basename(rel_path).lower()
@@ -3942,7 +3948,7 @@ class RuleEditModal(_UnsavedChangesGuardMixin, ResponsiveModalScreen[dict | None
         """Validate syntax synchronously, then schedule background workspace match evaluation."""
         try:
             lbl = self.query_one("#lbl-rule-preview", Label)
-        except Exception:
+        except _UI_QUERY_ERRORS:
             return
 
         generation = self._cancel_pending_preview()
@@ -3975,7 +3981,7 @@ class RuleEditModal(_UnsavedChangesGuardMixin, ResponsiveModalScreen[dict | None
             sel_val = self.query_one("#select-sample-file", Select).value
             if not _is_select_blank(sel_val):
                 selected_item = str(sel_val)
-        except Exception:
+        except _UI_QUERY_ERRORS:
             selected_item = None
 
         pattern = draft["pattern"]
@@ -4234,7 +4240,13 @@ class RuleEditModal(_UnsavedChangesGuardMixin, ResponsiveModalScreen[dict | None
         try:
             validated_list = Settings.validate_policies([candidate_pol])
             validated_pol = dict(validated_list[0])
-        except (ValueError, Exception) as exc:
+        except (
+            ValueError,
+            TypeError,
+            KeyError,
+            RuntimeError,
+            SortifyBaseError,
+        ) as exc:
             self._show_validation_error(
                 f"Invalid policy: {exc}", notify_message=str(exc)
             )
@@ -4440,7 +4452,14 @@ class RuleEditModal(_UnsavedChangesGuardMixin, ResponsiveModalScreen[dict | None
                     )
                 else:
                     validate_target_path(target, keyword=pattern)
-            except (ValueError, Exception) as exc:
+            except (
+                ValueError,
+                TypeError,
+                KeyError,
+                OSError,
+                RuntimeError,
+                SortifyBaseError,
+            ) as exc:
                 self._show_validation_error(
                     f"Invalid path: {exc}",
                     announce_message=f"Invalid target path: {exc}",
@@ -6157,7 +6176,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
             elif focused and getattr(focused, "id", None):
                 try:
                     self.query_one(f"#{focused.id}").focus()
-                except Exception:
+                except _UI_QUERY_ERRORS:
                     table.focus()
 
     def _get_selected_rule(self) -> dict | None:
