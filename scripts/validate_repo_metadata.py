@@ -1,6 +1,6 @@
 """Validate, sync, and audit GitHub repository metadata and custom social preview status.
 
-Supports three complementary modes:
+Supports four complementary modes:
 1. Offline canonical manifest check (`--check`, default): validates
    `.github/repository-metadata.json` schema, description length/non-placeholder rules,
    HTTPS homepage URL, GitHub topic syntax and limits, and the tracked social preview PNG
@@ -15,6 +15,9 @@ Supports three complementary modes:
    `topics` against `.github/repository-metadata.json` and verifies a custom OpenGraph
    social preview image is configured (via GraphQL `repository.usesCustomOpenGraphImage`
    with HTML `og:image` fallback).
+4. Repository metadata preflight (`--preflight`): reports live description, homepage,
+   topic drift, custom OpenGraph status, `has_issues` status, and exact admin recovery
+   steps (exiting 0 when live metadata and custom social preview match the manifest).
 """
 
 from __future__ import annotations
@@ -485,6 +488,255 @@ def audit_live_metadata(
     return errors
 
 
+def build_metadata_recovery_steps(
+    repo: str = DEFAULT_REPOSITORY,
+    *,
+    manifest: dict[str, Any] | None = None,
+    include_api_sync: bool = True,
+    include_social_preview: bool = True,
+) -> list[str]:
+    """Return exact repository-admin recovery steps to reconcile metadata and social preview."""
+    social = (manifest or {}).get("social_preview")
+    asset_path = (
+        social.get("path", "docs/assets/social-preview.png")
+        if isinstance(social, dict)
+        else "docs/assets/social-preview.png"
+    )
+    asset_w = social.get("width", 1280) if isinstance(social, dict) else 1280
+    asset_h = social.get("height", 640) if isinstance(social, dict) else 640
+
+    steps: list[str] = []
+    if include_api_sync:
+        steps.append(
+            f"Create or install a GitHub App on `{repo}` with Repository permission "
+            "`Administration: Read and write`, then configure repository secrets "
+            f"`{METADATA_SYNC_APP_ID_ENV}` and `{METADATA_SYNC_APP_PRIVATE_KEY_ENV}` "
+            f"(or reuse `{FALLBACK_APP_ID_ENV}` and `{FALLBACK_APP_PRIVATE_KEY_ENV}`)."
+        )
+        steps.append(
+            "Trigger **Nightly Maintenance** (`.github/workflows/maintenance.yml`) via "
+            "`workflow_dispatch` on `refs/heads/main` with `task=metadata-sync` "
+            '(or apply locally with `uv run python scripts/validate_repo_metadata.py --apply --token "$REPO_ADMIN_TOKEN"`).'
+        )
+    if include_social_preview:
+        steps.append(
+            "GitHub provides no public API to upload social preview images: open "
+            "**Settings > General > Social preview > Edit > Upload an image...** and upload "
+            f"`{asset_path}` (`{asset_w}x{asset_h}`)."
+        )
+    steps.append(
+        "Verify live compliance with "
+        "`uv run python scripts/validate_repo_metadata.py --preflight` and "
+        "`uv run python scripts/validate_repo_metadata.py --live`."
+    )
+    return steps
+
+
+def preflight_repository_metadata(
+    repo: str,
+    token: str | None,
+    *,
+    metadata_path: Path = DEFAULT_METADATA_PATH,
+    repo_root: Path = REPO_ROOT,
+    session: Any | None = None,
+) -> dict[str, Any]:
+    """Inspect live metadata, topic drift, custom OpenGraph status, and `has_issues` with recovery steps."""
+    manifest, manifest_errors = load_metadata_file(
+        metadata_path, repo_root=repo_root, check_asset_file=True
+    )
+    errors: list[str] = list(manifest_errors)
+
+    live_repo: dict[str, Any] | None = None
+    has_issues: bool | None = None
+    api_error: str | None = None
+    try:
+        live_repo = fetch_live_repository_metadata(repo, token, session=session)
+        if "has_issues" in live_repo:
+            has_issues = bool(live_repo["has_issues"])
+    except (OSError, ValueError, requests.RequestException) as exc:
+        api_error = f"metadata preflight ({repo}): failed to query GitHub repository API ({exc})"
+        errors.append(api_error)
+
+    expected_desc = manifest["description"].strip() if manifest is not None else ""
+    expected_hp = manifest["homepage"].strip() if manifest is not None else ""
+    expected_topics = sorted(manifest["topics"]) if manifest is not None else []
+
+    live_desc: str | None = None
+    live_hp: str | None = None
+    live_topics: list[str] = []
+    missing_topics: list[str] = []
+    extra_topics: list[str] = []
+    description_ok = False
+    homepage_ok = False
+    topics_ok = False
+
+    if manifest is not None and live_repo is not None:
+        live_desc = str(live_repo.get("description") or "").strip()
+        description_ok = live_desc == expected_desc
+        if not description_ok:
+            errors.append(
+                f"metadata preflight ({repo}): description drift — "
+                f"live={live_desc!r}, expected={expected_desc!r}"
+            )
+
+        live_hp = str(live_repo.get("homepage") or "").strip()
+        homepage_ok = live_hp == expected_hp
+        if not homepage_ok:
+            errors.append(
+                f"metadata preflight ({repo}): homepage drift — "
+                f"live={live_hp!r}, expected={expected_hp!r}"
+            )
+
+        raw_live_topics = live_repo.get("topics")
+        live_topics = (
+            sorted(str(t) for t in raw_live_topics if isinstance(t, str))
+            if isinstance(raw_live_topics, list)
+            else []
+        )
+        missing_topics = sorted(set(expected_topics) - set(live_topics))
+        extra_topics = sorted(set(live_topics) - set(expected_topics))
+        topics_ok = not missing_topics and not extra_topics
+        if not topics_ok:
+            errors.append(
+                f"metadata preflight ({repo}): topics drift — "
+                f"missing={missing_topics}, extra={extra_topics}"
+            )
+
+    custom_opengraph_ok = False
+    opengraph_detail = ""
+    opengraph_error: str | None = None
+    try:
+        custom_opengraph_ok, opengraph_detail = inspect_custom_opengraph_status(
+            repo, token, session=session
+        )
+    except (OSError, ValueError, requests.RequestException) as exc:
+        opengraph_error = f"metadata preflight ({repo}): failed to verify custom social preview ({exc})"
+        errors.append(opengraph_error)
+    else:
+        if not custom_opengraph_ok:
+            social = manifest["social_preview"] if manifest is not None else {}
+            asset_path = social.get("path", "docs/assets/social-preview.png")
+            asset_w = social.get("width", 1280)
+            asset_h = social.get("height", 640)
+            errors.append(
+                f"metadata preflight ({repo}): repository is serving GitHub's default "
+                f"OpenGraph image ({opengraph_detail}); upload {asset_path!r} "
+                f"({asset_w}x{asset_h}) in GitHub Settings > General > Social preview."
+            )
+
+    live_metadata_ok = len(errors) == 0
+    needs_api_sync = not (description_ok and homepage_ok and topics_ok)
+    needs_social_preview = not custom_opengraph_ok
+    recovery_steps = (
+        []
+        if live_metadata_ok
+        else build_metadata_recovery_steps(
+            repo,
+            manifest=manifest,
+            include_api_sync=needs_api_sync,
+            include_social_preview=needs_social_preview,
+        )
+    )
+    return {
+        "repo": repo,
+        "has_issues": has_issues,
+        "api_error": api_error,
+        "live_metadata_ok": live_metadata_ok,
+        "description_ok": description_ok,
+        "live_description": live_desc,
+        "expected_description": expected_desc,
+        "homepage_ok": homepage_ok,
+        "live_homepage": live_hp,
+        "expected_homepage": expected_hp,
+        "topics_ok": topics_ok,
+        "live_topics": live_topics,
+        "expected_topics": expected_topics,
+        "missing_topics": missing_topics,
+        "extra_topics": extra_topics,
+        "custom_opengraph_ok": custom_opengraph_ok,
+        "opengraph_detail": opengraph_detail,
+        "opengraph_error": opengraph_error,
+        "errors": errors,
+        "recovery_steps": recovery_steps,
+    }
+
+
+def format_metadata_preflight_report(report: dict[str, Any]) -> str:
+    """Format a repository-metadata preflight report as readable markdown."""
+    repo = str(report.get("repo", DEFAULT_REPOSITORY))
+    live_ok = bool(report.get("live_metadata_ok"))
+    has_issues = report.get("has_issues")
+    api_error = report.get("api_error")
+    errors = report.get("errors") or []
+    recovery_steps = report.get("recovery_steps") or []
+
+    if has_issues is True:
+        issues_status = "enabled (`has_issues: true`)"
+    elif has_issues is False:
+        issues_status = (
+            "disabled (`has_issues: false` — workflows will use `GITHUB_STEP_SUMMARY`, "
+            "annotations, and retained triage artifacts)"
+        )
+    else:
+        issues_status = f"unknown ({api_error or 'not reported'})"
+
+    if api_error:
+        desc_status = f"unknown ({api_error})"
+        hp_status = f"unknown ({api_error})"
+        topics_status = f"unknown ({api_error})"
+    else:
+        desc_status = (
+            f"matches (`{report.get('live_description')}`)"
+            if report.get("description_ok")
+            else f"drifted (live={report.get('live_description')!r}, expected={report.get('expected_description')!r})"
+        )
+        hp_status = (
+            f"matches (`{report.get('live_homepage')}`)"
+            if report.get("homepage_ok")
+            else f"drifted (live={report.get('live_homepage')!r}, expected={report.get('expected_homepage')!r})"
+        )
+        if report.get("topics_ok"):
+            live_topics = report.get("live_topics") or []
+            topics_status = f"matches ({len(live_topics)} topics)"
+        else:
+            topics_status = (
+                f"drifted (missing={report.get('missing_topics') or []}, "
+                f"extra={report.get('extra_topics') or []})"
+            )
+
+    if report.get("opengraph_error"):
+        og_status = f"unknown ({report['opengraph_error']})"
+    elif report.get("custom_opengraph_ok"):
+        og_status = f"custom image configured ({report.get('opengraph_detail')})"
+    else:
+        og_status = f"default GitHub card ({report.get('opengraph_detail') or DEFAULT_OG_IMAGE_HOST})"
+
+    overall_status = (
+        "compliant (live metadata and custom OpenGraph image match `.github/repository-metadata.json`)"
+        if live_ok
+        else "drifted or incomplete"
+    )
+    lines = [
+        f"## Repository Metadata Preflight (`{repo}`)",
+        "",
+        f"- **Live metadata status**: {overall_status}",
+        f"- **Description**: {desc_status}",
+        f"- **Homepage**: {hp_status}",
+        f"- **Topics**: {topics_status}",
+        f"- **Custom OpenGraph image**: {og_status}",
+        f"- **GitHub Issues status**: {issues_status}",
+    ]
+    if errors:
+        lines.extend(["", "### Live Metadata Drift Details"])
+        for err in errors:
+            lines.append(f"- {err}")
+    if recovery_steps:
+        lines.extend(["", "### Admin Recovery Steps (`metadata-sync`)"])
+        for idx, step in enumerate(recovery_steps, start=1):
+            lines.append(f"{idx}. {step}")
+    return "\n".join(lines)
+
+
 def apply_metadata(
     repo: str,
     token: str | None = None,
@@ -599,6 +851,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Audit live GitHub description, homepage, topics, and custom OpenGraph image.",
     )
     parser.add_argument(
+        "--preflight",
+        action="store_true",
+        help="Report live description, homepage, topic drift, custom OpenGraph status, has_issues status, and admin recovery steps.",
+    )
+    parser.add_argument(
         "--apply",
         action="store_true",
         help="Reconcile description, homepage, and topics via GitHub REST API (main branch only).",
@@ -648,7 +905,7 @@ def main(argv: list[str] | None = None) -> int:
         print("ERROR: --dry-run requires --apply.", file=sys.stderr)
         return 1
 
-    run_check = args.check or (not args.live and not args.apply)
+    run_check = args.check or (not args.live and not args.apply and not args.preflight)
     errors: list[str] = []
     apply_action: str | None = None
     planned_payloads: dict[str, Any] | None = None
@@ -671,7 +928,15 @@ def main(argv: list[str] | None = None) -> int:
         )
         errors.extend(apply_errors)
 
-    if args.live:
+    if args.preflight:
+        preflight_report = preflight_repository_metadata(
+            args.repo,
+            args.token,
+            metadata_path=args.metadata_file,
+        )
+        print(format_metadata_preflight_report(preflight_report))
+        errors.extend(preflight_report.get("errors") or [])
+    elif args.live:
         errors.extend(
             audit_live_metadata(
                 args.repo,
@@ -701,7 +966,9 @@ def main(argv: list[str] | None = None) -> int:
             modes.append(
                 f"metadata apply ({args.repo}, {apply_action}) and post-apply verification"
             )
-    if args.live:
+    if args.preflight:
+        modes.append(f"repository metadata preflight ({args.repo})")
+    elif args.live:
         modes.append(f"live repository metadata ({args.repo})")
     print(f"OK: verified {', '.join(modes)}.")
     return 0

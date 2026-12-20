@@ -15,9 +15,11 @@ from scripts.validate_repo_metadata import (
     PNG_SIGNATURE,
     apply_metadata,
     audit_live_metadata,
+    format_metadata_preflight_report,
     inspect_custom_opengraph_status,
     load_metadata_file,
     main,
+    preflight_repository_metadata,
     read_png_dimensions,
     validate_metadata_payload,
 )
@@ -349,3 +351,181 @@ def test_audit_live_metadata_detects_drift_and_opengraph_status() -> None:
     )
     assert uses_custom_ok is True
     assert "repository-images.githubusercontent.com" in custom_detail
+
+
+def test_preflight_repository_metadata_reports_drift_has_issues_and_recovery_steps(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """--preflight reports live description, homepage, topic drift, OpenGraph, has_issues, and recovery steps."""
+    canonical = json.loads(DEFAULT_METADATA_PATH.read_text(encoding="utf-8"))
+
+    # 1. Compliant live metadata + custom OpenGraph + has_issues=true -> exits 0
+    ok_session = MagicMock()
+    repo_ok = MagicMock()
+    repo_ok.json.return_value = {
+        "description": canonical["description"],
+        "homepage": canonical["homepage"],
+        "topics": list(reversed(canonical["topics"])),
+        "has_issues": True,
+    }
+    gql_ok = MagicMock()
+    gql_ok.status_code = 200
+    gql_ok.json.return_value = {
+        "data": {
+            "repository": {
+                "usesCustomOpenGraphImage": True,
+                "openGraphImageUrl": "https://repository-images.githubusercontent.com/12345/custom-card",
+            }
+        }
+    }
+    ok_session.get.return_value = repo_ok
+    ok_session.post.return_value = gql_ok
+
+    ok_report = preflight_repository_metadata(
+        "fderuiter/sortify",
+        "tok",
+        metadata_path=DEFAULT_METADATA_PATH,
+        session=ok_session,
+    )
+    assert ok_report["live_metadata_ok"] is True
+    assert ok_report["description_ok"] is True
+    assert ok_report["homepage_ok"] is True
+    assert ok_report["topics_ok"] is True
+    assert ok_report["custom_opengraph_ok"] is True
+    assert ok_report["has_issues"] is True
+    assert ok_report["errors"] == []
+    assert ok_report["recovery_steps"] == []
+
+    ok_formatted = format_metadata_preflight_report(ok_report)
+    assert "Repository Metadata Preflight (`fderuiter/sortify`)" in ok_formatted
+    assert "compliant" in ok_formatted
+    assert "has_issues: true" in ok_formatted
+    assert "custom image configured" in ok_formatted
+
+    monkeypatch.setattr(
+        "scripts.validate_repo_metadata.preflight_repository_metadata",
+        lambda repo, token, metadata_path=DEFAULT_METADATA_PATH: ok_report,
+    )
+    assert main(["--preflight", "--repo", "fderuiter/sortify"]) == 0
+    ok_cli = capsys.readouterr()
+    assert (
+        "OK: verified repository metadata preflight (fderuiter/sortify)." in ok_cli.out
+    )
+    assert ok_cli.err == ""
+
+    # 2. Drifted metadata + default OpenGraph + has_issues=false -> exits 1 with recovery steps
+    drift_session = MagicMock()
+    repo_drift = MagicMock()
+    repo_drift.json.return_value = {
+        "description": "auto-file-sorting program of sorts.",
+        "homepage": "https://example.com/",
+        "topics": ["python", "legacy-topic"],
+        "has_issues": False,
+    }
+    gql_default = MagicMock()
+    gql_default.status_code = 200
+    gql_default.json.return_value = {
+        "data": {
+            "repository": {
+                "usesCustomOpenGraphImage": False,
+                "openGraphImageUrl": "https://opengraph.githubassets.com/abc/fderuiter/sortify",
+            }
+        }
+    }
+    drift_session.get.return_value = repo_drift
+    drift_session.post.return_value = gql_default
+
+    drift_report = preflight_repository_metadata(
+        "fderuiter/sortify",
+        "tok",
+        metadata_path=DEFAULT_METADATA_PATH,
+        session=drift_session,
+    )
+    assert drift_report["live_metadata_ok"] is False
+    assert drift_report["description_ok"] is False
+    assert drift_report["homepage_ok"] is False
+    assert drift_report["topics_ok"] is False
+    assert drift_report["custom_opengraph_ok"] is False
+    assert drift_report["has_issues"] is False
+    assert "legacy-topic" in drift_report["extra_topics"]
+    assert "offline-first" in drift_report["missing_topics"]
+    assert len(drift_report["errors"]) == 4
+    assert any("METADATA_SYNC_APP_ID" in s for s in drift_report["recovery_steps"])
+    assert any("RULESET_SYNC_APP_ID" in s for s in drift_report["recovery_steps"])
+    assert any("task=metadata-sync" in s for s in drift_report["recovery_steps"])
+    assert any(
+        "Settings > General > Social preview" in s
+        for s in drift_report["recovery_steps"]
+    )
+
+    drift_formatted = format_metadata_preflight_report(drift_report)
+    assert "drifted or incomplete" in drift_formatted
+    assert "has_issues: false" in drift_formatted
+    assert (
+        drift_report["opengraph_detail"]
+        == "https://opengraph.githubassets.com/abc/fderuiter/sortify"
+    )
+    assert (
+        f"default GitHub card ({drift_report['opengraph_detail']})" in drift_formatted
+    )
+    assert "Admin Recovery Steps (`metadata-sync`)" in drift_formatted
+
+    monkeypatch.setattr(
+        "scripts.validate_repo_metadata.preflight_repository_metadata",
+        lambda repo, token, metadata_path=DEFAULT_METADATA_PATH: drift_report,
+    )
+    assert main(["--preflight", "--repo", "fderuiter/sortify"]) == 1
+    drift_cli = capsys.readouterr()
+    assert "Repository Metadata Preflight" in drift_cli.out
+    assert "METADATA_SYNC_APP_ID" in drift_cli.out
+    assert (
+        "ERROR: metadata preflight (fderuiter/sortify): description drift"
+        in drift_cli.err
+    )
+
+    # 3. API metadata matches, only OpenGraph is default -> exits 1 with social preview step only
+    og_only_session = MagicMock()
+    repo_match = MagicMock()
+    repo_match.json.return_value = {
+        "description": canonical["description"],
+        "homepage": canonical["homepage"],
+        "topics": canonical["topics"],
+        "has_issues": True,
+    }
+    og_only_session.get.return_value = repo_match
+    og_only_session.post.return_value = gql_default
+    og_only_report = preflight_repository_metadata(
+        "fderuiter/sortify",
+        "tok",
+        metadata_path=DEFAULT_METADATA_PATH,
+        session=og_only_session,
+    )
+    assert og_only_report["live_metadata_ok"] is False
+    assert og_only_report["description_ok"] is True
+    assert og_only_report["homepage_ok"] is True
+    assert og_only_report["topics_ok"] is True
+    assert og_only_report["custom_opengraph_ok"] is False
+    assert not any(
+        "METADATA_SYNC_APP_ID" in s for s in og_only_report["recovery_steps"]
+    )
+    assert any(
+        "Settings > General > Social preview" in s
+        for s in og_only_report["recovery_steps"]
+    )
+
+    # 4. API error -> graceful unknown has_issues and non-zero exit
+    err_session = MagicMock()
+    err_session.get.side_effect = OSError("network unreachable")
+    err_session.post.side_effect = OSError("network unreachable")
+    err_report = preflight_repository_metadata(
+        "fderuiter/sortify",
+        "tok",
+        metadata_path=DEFAULT_METADATA_PATH,
+        session=err_session,
+    )
+    assert err_report["live_metadata_ok"] is False
+    assert err_report["has_issues"] is None
+    assert err_report["api_error"] is not None
+    err_formatted = format_metadata_preflight_report(err_report)
+    assert "GitHub Issues status**: unknown" in err_formatted

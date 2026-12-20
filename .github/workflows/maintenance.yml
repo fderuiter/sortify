@@ -1320,6 +1320,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+      issues: write
     steps:
       - name: Checkout main branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1334,13 +1335,287 @@ jobs:
           sync-args: "--group dev"
 
       - name: Apply and Verify Repository Metadata
+        id: apply-metadata
+        continue-on-error: true
         env:
           METADATA_SYNC_APP_ID: ${{ secrets.METADATA_SYNC_APP_ID || secrets.RULESET_SYNC_APP_ID }}
           METADATA_SYNC_APP_PRIVATE_KEY: ${{ secrets.METADATA_SYNC_APP_PRIVATE_KEY || secrets.RULESET_SYNC_APP_PRIVATE_KEY }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_REF: ${{ github.ref }}
         run: |
-          uv run --no-sync python scripts/validate_repo_metadata.py --apply --require-app-token
+          set -o pipefail
+          uv run --no-sync python scripts/validate_repo_metadata.py --apply --require-app-token 2>&1 | tee "$RUNNER_TEMP/metadata_sync.log"
+
+      - name: Check Post-Apply OpenGraph Social Preview
+        if: steps.apply-metadata.outcome == 'success'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          uv run --no-sync python - <<'PY'
+          import os
+          import sys
+          from pathlib import Path
+          import requests
+          from scripts.validate_repo_metadata import (
+              DEFAULT_METADATA_PATH,
+              DEFAULT_OG_IMAGE_HOST,
+              inspect_custom_opengraph_status,
+              load_metadata_file,
+          )
+
+          repo = os.environ.get("GITHUB_REPOSITORY", "fderuiter/sortify")
+          token = os.environ.get("GITHUB_TOKEN") or None
+          manifest, _ = load_metadata_file(DEFAULT_METADATA_PATH)
+          social = (manifest or {}).get("social_preview") or {}
+          asset_path = social.get("path", "docs/assets/social-preview.png")
+          width = social.get("width", 1280)
+          height = social.get("height", 640)
+
+          try:
+              uses_custom, detail = inspect_custom_opengraph_status(repo, token)
+          except (OSError, ValueError, requests.RequestException) as exc:
+              print(f"::warning::Post-apply OpenGraph check skipped due to error: {exc}")
+              sys.exit(0)
+
+          if not uses_custom or DEFAULT_OG_IMAGE_HOST in detail:
+              summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+              reminder = "\n".join(
+                  [
+                      "## Social Preview Upload Reminder",
+                      "",
+                      f"The live repository page for `{repo}` is still serving GitHub's default OpenGraph image (`{detail}`).",
+                      "GitHub provides no public API to upload repository social preview images.",
+                      "",
+                      f"1. Open **Settings > General > Social preview > Edit > Upload an image...** on `{repo}`.",
+                      f"2. Upload `{asset_path}` (`{width}x{height}`).",
+                      "3. Verify with `uv run python scripts/validate_repo_metadata.py --preflight` (or `--live`).",
+                      "",
+                  ]
+              )
+              print(reminder)
+              if summary_path:
+                  with Path(summary_path).open("a", encoding="utf-8") as fh:
+                      fh.write(f"{reminder}\n")
+          else:
+              print(f"OK: custom OpenGraph image is active ({detail}).")
+          PY
+
+      - name: Report Metadata Sync Failure or Close Triage Issue
+        if: always() && (steps.apply-metadata.outcome == 'failure' || steps.apply-metadata.outcome == 'success')
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          SYNC_OUTCOME: ${{ steps.apply-metadata.outcome }}
+          WORKFLOW_REF: ${{ github.ref }}
+          WORKFLOW_SHA: ${{ github.sha }}
+          WORKFLOW_EVENT: ${{ github.event_name }}
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+
+            const syncOutcome = process.env.SYNC_OUTCOME || 'failure';
+            const workflowRef = process.env.WORKFLOW_REF || '';
+            const workflowSha = process.env.WORKFLOW_SHA || '';
+            const workflowEvent = process.env.WORKFLOW_EVENT || '';
+            const isMainRef = workflowRef === 'refs/heads/main';
+
+            const marker = '<!-- repo-metadata-sync-failure-triage -->';
+            const title = '[Metadata] Repository metadata sync failed';
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+
+            const isIssuesDisabledError = (err) =>
+              Boolean(err && (err.status === 410 || (err.response && err.response.status === 410)));
+
+            const emitError = (msg) => {
+              if (typeof core.error === 'function') {
+                core.error(msg);
+              } else {
+                core.info(`ERROR: ${msg}`);
+              }
+            };
+
+            const emitWarning = (msg) => {
+              if (typeof core.warning === 'function') {
+                core.warning(msg);
+              } else {
+                core.info(`WARNING: ${msg}`);
+              }
+            };
+
+            let issuesEnabled = true;
+            if (github.rest && github.rest.repos && typeof github.rest.repos.get === 'function') {
+              try {
+                const repoResp = await github.rest.repos.get({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                });
+                if (repoResp && repoResp.data && repoResp.data.has_issues === false) {
+                  issuesEnabled = false;
+                  core.info('Repository has_issues is false; using step summary and artifact fallback for metadata sync failure.');
+                }
+              } catch (err) {
+                if (isIssuesDisabledError(err)) {
+                  issuesEnabled = false;
+                } else {
+                  emitWarning(`Unable to query repository has_issues setting: ${err && err.message ? err.message : err}`);
+                }
+              }
+            }
+
+            if (syncOutcome === 'success') {
+              if (!issuesEnabled) {
+                core.info('Repository metadata sync succeeded; GitHub Issues is disabled so no triage issue auto-close is needed.');
+                return;
+              }
+              if (!isMainRef) {
+                core.info(`Repository metadata sync succeeded on ${workflowRef || 'unknown ref'}; skipping issue auto-close outside main.`);
+                return;
+              }
+              try {
+                const issues = await github.paginate(github.rest.issues.listForRepo, {
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  state: 'open',
+                  per_page: 100,
+                });
+                const existing = issues.find(
+                  (issue) =>
+                    !issue.pull_request &&
+                    (issue.title === title || (issue.body || '').includes(marker)),
+                );
+                if (existing) {
+                  await github.rest.issues.createComment({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    issue_number: existing.number,
+                    body: [
+                      `Closing automatically: \`scripts/validate_repo_metadata.py --apply --require-app-token\` succeeded on \`main\` (${workflowSha || 'unknown SHA'}, event \`${workflowEvent}\`).`,
+                      '',
+                      `Workflow run: ${runUrl}`,
+                    ].join('\n'),
+                  });
+                  await github.rest.issues.update({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    issue_number: existing.number,
+                    state: 'closed',
+                    state_reason: 'completed',
+                  });
+                  core.info(`Auto-closed recovered metadata sync failure triage issue #${existing.number}.`);
+                }
+              } catch (err) {
+                if (isIssuesDisabledError(err)) {
+                  emitWarning('GitHub Issues returned HTTP 410 while checking metadata sync failure triage issue; skipping auto-close.');
+                } else {
+                  throw err;
+                }
+              }
+              return;
+            }
+
+            const logPath = path.join(process.env.RUNNER_TEMP || '/tmp', 'metadata_sync.log');
+            let syncOutput = 'Repository metadata sync failed without output.';
+            if (fs.existsSync(logPath)) {
+              const raw = fs.readFileSync(logPath, 'utf8').trim();
+              if (raw) {
+                syncOutput = raw.slice(0, 6000);
+              }
+            }
+
+            const body = [
+              marker,
+              '## Repository Metadata Sync Failed',
+              '',
+              'The `metadata-sync` job (`scripts/validate_repo_metadata.py --apply --require-app-token`) failed on `main`.',
+              '',
+              '### Sync Output',
+              '```text',
+              syncOutput,
+              '```',
+              '',
+              '### Recovery',
+              '1. Ensure a GitHub App with Repository permission `Administration: Read and write` is installed on this repository and secrets `METADATA_SYNC_APP_ID` and `METADATA_SYNC_APP_PRIVATE_KEY` (or fallback `RULESET_SYNC_APP_ID` and `RULESET_SYNC_APP_PRIVATE_KEY`) are configured.',
+              '2. Re-run **Nightly Maintenance** (`.github/workflows/maintenance.yml`) via `workflow_dispatch` on `refs/heads/main` with `task=metadata-sync`.',
+              '3. Run `uv run python scripts/validate_repo_metadata.py --preflight` locally to inspect live drift, custom OpenGraph status, and `has_issues` status.',
+              '4. For the custom social preview image, upload `docs/assets/social-preview.png` (`1280x640`) manually via **Settings > General > Social preview > Edit > Upload an image...**.',
+              '',
+              `Workflow run: ${runUrl}`,
+            ].join('\n');
+
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${body}\n\n`, 'utf8');
+            }
+
+            const writeFallbackSyncReport = () => {
+              const reportDir = 'metadata-sync-triage-reports';
+              fs.mkdirSync(reportDir, { recursive: true });
+              const reportPath = path.join(reportDir, 'metadata-sync-failure-triage.md');
+              const fallbackNote = '> **Note:** GitHub Issues is disabled for this repository (`has_issues: false` or HTTP 410). This metadata sync failure report was written to `GITHUB_STEP_SUMMARY` and uploaded as a retained artifact instead of opening an issue.';
+              const fallbackMarkdown = [body, '', fallbackNote].join('\n');
+              fs.writeFileSync(reportPath, `${fallbackMarkdown}\n`, 'utf8');
+              if (process.env.GITHUB_STEP_SUMMARY) {
+                fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${fallbackNote}\n\n`, 'utf8');
+              }
+              emitError(
+                `Repository metadata sync failed and GitHub Issues is disabled; inspect GITHUB_STEP_SUMMARY or ${reportPath} for recovery steps.`
+              );
+            };
+
+            if (!issuesEnabled) {
+              writeFallbackSyncReport();
+            } else {
+              try {
+                const issues = await github.paginate(github.rest.issues.listForRepo, {
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  state: 'open',
+                  per_page: 100,
+                });
+                const existing = issues.find(
+                  (issue) =>
+                    !issue.pull_request &&
+                    (issue.title === title || (issue.body || '').includes(marker)),
+                );
+
+                if (existing) {
+                  await github.rest.issues.update({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    issue_number: existing.number,
+                    title,
+                    body,
+                  });
+                  core.info(`Updated existing metadata sync failure triage issue #${existing.number}.`);
+                } else {
+                  const created = await github.rest.issues.create({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    title,
+                    body,
+                    labels: ['needs-triage', 'bug'],
+                  });
+                  core.info(`Created metadata sync failure triage issue #${created.data.number}.`);
+                }
+              } catch (err) {
+                if (isIssuesDisabledError(err)) {
+                  writeFallbackSyncReport();
+                } else {
+                  throw err;
+                }
+              }
+            }
+
+            core.setFailed('Repository metadata sync failed.');
+
+      - name: Upload Metadata Sync Triage Report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: metadata-sync-triage-report
+          path: metadata-sync-triage-reports/
+          if-no-files-found: ignore
+          retention-days: 7
 
   nightly-heavy-tests:
     name: Nightly Heavy ML Tests
