@@ -21,7 +21,7 @@ from textual import events, on, work
 from textual._context import active_message_pump
 from textual.app import App, ComposeResult, ScreenStackError
 from textual.containers import Horizontal, Vertical
-from textual.css.query import NoMatches
+from textual.css.query import NoMatches, QueryError
 from textual.dom import NoScreen
 from textual.screen import ModalScreen, Screen
 from textual.strip import Strip
@@ -40,6 +40,7 @@ from textual.widgets import Switch as Switch
 from textual.widgets._footer import FooterKey
 from textual.widgets.tree import TreeNode
 
+from app.core.exceptions import SortifyBaseError
 from app.ui.a11y import A11yMixin
 from app.ui.a11y import A11yViolation as A11yViolation
 from app.ui.a11y import inspect_tui_component as inspect_tui_component
@@ -159,6 +160,15 @@ if TYPE_CHECKING:
     from app.ui.modals.wizard import WizardModal as WizardModal
 
 logger = logging.getLogger(__name__)
+
+_UI_QUERY_ERRORS: tuple[type[Exception], ...] = (
+    NoMatches,
+    QueryError,
+    ScreenStackError,
+    NoScreen,
+    LookupError,
+    RuntimeError,
+)
 
 _LAZY_MODAL_EXPORTS: dict[str, str] = {
     "CommandPaletteModal": "app.ui.modals.command_palette",
@@ -1225,7 +1235,7 @@ class AutoSorterTUI(
         try:
             log_w = self.query_one("#tui-log", Log)
             log_w.write_line(message)
-        except Exception:
+        except _UI_QUERY_ERRORS:
             return False
         recent[normalized] = now
         return True
@@ -1317,13 +1327,11 @@ class AutoSorterTUI(
                     u_type = unit_type or "items"
                     status_msg = f"[{pct:.0f}%] ({count_val} {u_type}) {stage_text}"
                 self.update_status(status_msg)
-                try:
+                with contextlib.suppress(*_UI_QUERY_ERRORS):
                     log_w = self.query_one("#tui-log", Log)
                     log_w.write_line(status_msg)
-                except Exception:
-                    pass
-        except Exception as e:
-            logger.debug(f"Error handling progress update: {e}")
+        except (*_UI_QUERY_ERRORS, TypeError, ValueError, AttributeError) as e:
+            logger.debug("Error handling progress update (%s)", type(e).__name__)
 
     def reset_progress_bar(self) -> None:
         """Reset progress bar to idle state and hide component."""
@@ -1391,8 +1399,8 @@ class AutoSorterTUI(
                     strip_w.add_class("wide-summary")
                 else:
                     strip_w.remove_class("wide-summary")
-        except Exception:
-            pass
+        except _UI_QUERY_ERRORS as err:
+            logger.debug("Layout update skipped (%s)", type(err).__name__)
         with contextlib.suppress(
             NoMatches, ScreenStackError, LookupError, RuntimeError
         ):
@@ -1427,13 +1435,11 @@ class AutoSorterTUI(
     def on_mount(self) -> None:
         """Mount event handler."""
         self._update_layout(self.size.width, self.size.height)
-        try:
+        with contextlib.suppress(ImportError, RuntimeError, AttributeError):
             from app.ui.notifications import NotificationManager
 
             NotificationManager.get_instance().register_tui(self)
-        except Exception:
-            pass
-        try:
+        with contextlib.suppress(ImportError, RuntimeError, AttributeError, ValueError):
             from app.config import AppSettings
 
             AppSettings.add_observer("AI_CONSENT_GRANTED", self._on_ai_consent_changed)
@@ -1441,15 +1447,11 @@ class AutoSorterTUI(
                 "ENABLE_CHARACTER_KEY_SHORTCUTS",
                 self._on_character_shortcuts_changed,
             )
-        except Exception:
-            pass
-        try:
+        with contextlib.suppress(*_UI_QUERY_ERRORS):
             tree = self.query_one("#plan-tree", Tree)
             tree.show_root = True
             tree.root.expand()
             tree.focus()
-        except Exception:
-            pass
         self._update_tree_summary_strip()
         self.announce(f"Ready. {self._status_bar_start_hint()}")
         self._showing_default_start_hint = True
@@ -1495,10 +1497,8 @@ class AutoSorterTUI(
             if is_bypass:
                 self.settings.AI_CONSENT_GRANTED = False
                 if hasattr(self.settings, "_save"):
-                    try:
+                    with contextlib.suppress(OSError, RuntimeError, ValueError):
                         self.settings._save()
-                    except Exception:
-                        pass
             elif not getattr(
                 self, "_wizard_dismissed_this_session", False
             ) and not self._has_file_nodes(self.plan):
@@ -1516,26 +1516,26 @@ class AutoSorterTUI(
 
     def on_unmount(self) -> None:
         """Lifecycle hook called when application is unmounted."""
-        try:
+        with contextlib.suppress(ImportError, RuntimeError, AttributeError):
             from app.ui.notifications import NotificationManager
 
             NotificationManager.get_instance().unregister_tui(self)
-        except Exception:
-            pass
         for setting_key, callback in (
             ("AI_CONSENT_GRANTED", self._on_ai_consent_changed),
             ("ENABLE_CHARACTER_KEY_SHORTCUTS", self._on_character_shortcuts_changed),
         ):
-            try:
+            with contextlib.suppress(
+                ImportError, RuntimeError, AttributeError, ValueError
+            ):
                 from app.config import AppSettings
 
                 AppSettings.remove_observer(setting_key, callback)
-            except Exception:
-                pass
 
     @work
     async def check_abandoned_sessions(self) -> None:
         """Scan for abandoned sessions on startup and prompt for recovery if detected."""
+        from app.core.db_conn import DB_ERRORS
+
         try:
             import asyncio
 
@@ -1626,7 +1626,17 @@ class AutoSorterTUI(
                     MultiSessionRecoveryModal(abandoned, settings=self.settings),
                     on_multi_recovery_choice,
                 )
-        except Exception as e:
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            RuntimeError,
+            LookupError,
+            ScreenStackError,
+            NoScreen,
+            SortifyBaseError,
+            *DB_ERRORS,
+        ) as e:
             logger.error(f"Error checking abandoned sessions: {e}")
 
     def _do_recovery_resume(self, session_info: dict[str, Any]) -> None:
@@ -1668,7 +1678,7 @@ class AutoSorterTUI(
             try:
                 with open(plan_path, encoding="utf-8") as f:
                     self.plan = json.load(f)
-            except Exception:
+            except (OSError, json.JSONDecodeError, ValueError, TypeError):
                 self.plan = self.app_session.generate_sorting_plan()
         else:
             self.plan = self.app_session.generate_sorting_plan()
@@ -2048,8 +2058,15 @@ class AutoSorterTUI(
                                         degraded_reason = (
                                             "Background daemon reported degraded health"
                                         )
-                except Exception as e:
-                    logger.debug(f"Daemon IPC polling error: {e}")
+                except (
+                    OSError,
+                    TimeoutError,
+                    ValueError,
+                    RuntimeError,
+                    KeyError,
+                    TypeError,
+                ) as e:
+                    logger.debug("Daemon IPC polling error (%s)", type(e).__name__)
 
             if has_active:
                 new_state = "active"
@@ -2268,8 +2285,14 @@ class AutoSorterTUI(
             from app.ui.ai_runtime import poll_ai_provisioning_status
 
             poll_ai_provisioning_status(self)
-        except Exception as exc:
-            logger.debug(f"AI provisioning status poll error: {exc}")
+        except (
+            OSError,
+            ValueError,
+            RuntimeError,
+            ImportError,
+            *_UI_QUERY_ERRORS,
+        ) as exc:
+            logger.debug("AI provisioning status poll error (%s)", type(exc).__name__)
 
     def _on_ai_consent_changed(self, value: Any = None) -> None:
         """Handle AI_CONSENT_GRANTED setting change notification."""
@@ -2308,10 +2331,8 @@ class AutoSorterTUI(
     def _on_character_shortcuts_changed(self, value: Any = None) -> None:
         """Handle ENABLE_CHARACTER_KEY_SHORTCUTS setting change notification."""
         self.update_status()
-        try:
+        with contextlib.suppress(*_UI_QUERY_ERRORS):
             self.refresh_bindings()
-        except Exception:
-            pass
 
     def _sync_ctrl_z_binding_description(self) -> None:
         """Keep the active Ctrl+Z footer label aligned with staging undo availability."""
@@ -2456,8 +2477,8 @@ class AutoSorterTUI(
                 )
                 full_text = f"{badges} {status_msg}" if status_msg else badges
             sb.update(full_text)
-        except Exception:
-            pass
+        except _UI_QUERY_ERRORS:
+            return
 
     def _update_onboarding_cta_visibility(self) -> None:
         """Update visibility of onboarding CTA card vs metadata inspectors based on workspace state."""
@@ -2484,19 +2505,19 @@ class AutoSorterTUI(
             show_cta = not has_plan_files and not has_selected_real_node
             cta_card.display = show_cta
             inspector.display = not show_cta
-        except Exception as e:
-            logger.debug(f"Error updating onboarding CTA visibility: {e}")
+        except _UI_QUERY_ERRORS as e:
+            logger.debug(
+                "Error updating onboarding CTA visibility (%s)", type(e).__name__
+            )
 
     def _get_active_node(self) -> TreeNode[Any] | None:
-        try:
+        with contextlib.suppress(*_UI_QUERY_ERRORS):
             tree = self.query_one("#plan-tree", Tree)
             if tree.cursor_node and tree.cursor_node.data:
                 return tree.cursor_node
             active_node = getattr(self, "active_tree_node", None)
             if active_node is not None and active_node.data:
                 return active_node
-        except Exception:
-            pass
         return None
 
     def _clear_manual_plan_edits(self) -> None:
@@ -2549,7 +2570,7 @@ class AutoSorterTUI(
         try:
             tree = self.query_one("#plan-tree", Tree)
             return bool(tree.has_focus)
-        except Exception:
+        except _UI_QUERY_ERRORS:
             return False
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
@@ -3009,7 +3030,14 @@ class AutoSorterTUI(
                     self.announce(msg, priority="assertive")
                     if hasattr(self, "notify"):
                         self.notify(msg)
-        except Exception as e:
+        except (
+            OSError,
+            TimeoutError,
+            ValueError,
+            RuntimeError,
+            KeyError,
+            TypeError,
+        ) as e:
             logger.warning(f"Failed to communicate with daemon: {e}")
             err_msg = f"Failed to communicate with daemon: {e}"
             self.announce(err_msg, priority="assertive")
@@ -3039,7 +3067,7 @@ class AutoSorterTUI(
                 self.announce(f"Generated sample dataset in {target_dir}.")
             except FileExistsError:
                 self.announce(f"Using the existing sample dataset in {target_dir}.")
-        except Exception as exc:
+        except (OSError, ValueError, RuntimeError, SortifyBaseError) as exc:
             logger.error(f"Error generating sample dataset: {exc}")
             self.announce(f"Failed to generate sample dataset: {exc}")
             return
@@ -3502,10 +3530,8 @@ class AutoSorterTUI(
             return
 
         def on_command_selected(cmd: "PaletteCommand | None") -> None:
-            try:
+            with contextlib.suppress(*_UI_QUERY_ERRORS):
                 self.query_one("#plan-tree", Tree).focus()
-            except Exception:
-                pass
             if not cmd or not cmd.action_name:
                 return
             handler = getattr(self, cmd.action_name, None)
@@ -3537,10 +3563,8 @@ class AutoSorterTUI(
             return
 
         def on_rules_closed(mutated: bool | None = None) -> None:
-            try:
+            with contextlib.suppress(*_UI_QUERY_ERRORS):
                 self.query_one("#plan-tree", Tree).focus()
-            except Exception:
-                pass
             if mutated:
                 self.update_status()
                 if self.base_dir:
@@ -3580,10 +3604,8 @@ class AutoSorterTUI(
             return
 
         def on_gallery_closed(_res: Any = None) -> None:
-            try:
+            with contextlib.suppress(*_UI_QUERY_ERRORS):
                 self.query_one("#plan-tree", Tree).focus()
-            except Exception:
-                pass
 
         from app.ui.modals.rules import TemplateGalleryModal
 
@@ -3597,10 +3619,8 @@ class AutoSorterTUI(
             return
 
         def on_export_closed(_res: Any = None) -> None:
-            try:
+            with contextlib.suppress(*_UI_QUERY_ERRORS):
                 self.query_one("#plan-tree", Tree).focus()
-            except Exception:
-                pass
 
         from app.ui.modals.rules import ExportRulesModal
 
@@ -3616,10 +3636,8 @@ class AutoSorterTUI(
                 self.update_status()
                 if self.base_dir:
                     self.action_scan_directory()
-            try:
+            with contextlib.suppress(*_UI_QUERY_ERRORS):
                 self.query_one("#plan-tree", Tree).focus()
-            except Exception:
-                pass
 
         from app.ui.modals.rules import RuleImportModal
 
@@ -3750,10 +3768,8 @@ class AutoSorterTUI(
         state_str = "enabled" if new_val else "disabled"
         self.announce(f"Character key shortcuts {state_str}.", priority="polite")
         self.update_status()
-        try:
+        with contextlib.suppress(*_UI_QUERY_ERRORS):
             self.refresh_bindings()
-        except Exception:
-            pass
 
     def action_open_dropzone(
         self,
@@ -3862,7 +3878,13 @@ class AutoSorterTUI(
                     exporter.export_html(export_path)
 
                 self.announce(f"Simulation report exported to '{export_path}'.")
-            except Exception as e:
+            except (
+                OSError,
+                ValueError,
+                TypeError,
+                RuntimeError,
+                SortifyBaseError,
+            ) as e:
                 logger.error(f"Error exporting simulation report: {e}")
                 self.announce(f"Export error: {e}")
 
@@ -3947,6 +3969,8 @@ class AutoSorterTUI(
         selected_base_dir: str | None,
     ) -> None:
         """Export session audit logs off the Textual event loop."""
+        from app.core.db_conn import DB_ERRORS
+
         try:
             from app.core.services import acquire_services
 
@@ -3957,7 +3981,14 @@ class AutoSorterTUI(
                     format=fmt,
                     base_dir=selected_base_dir,
                 )
-        except Exception as e:
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            RuntimeError,
+            SortifyBaseError,
+            *DB_ERRORS,
+        ) as e:
             logger.error(f"Error exporting audit log from TUI: {e}")
             if not self.is_running:
                 return
@@ -4223,6 +4254,8 @@ class AutoSorterTUI(
         allow_missing: bool = False,
     ) -> None:
         """Execute session rollback restoration asynchronously in background worker thread."""
+        from app.core.db_conn import DB_ERRORS
+
         try:
             from app.core.pipeline import SortPipeline, parse_rollback_outcome
 
@@ -4269,7 +4302,15 @@ class AutoSorterTUI(
                     self.call_from_thread(self._on_undo_failure, session_id, outcome)
                 else:
                     self._on_undo_failure(session_id, outcome)
-        except Exception as err:
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            RuntimeError,
+            SortifyBaseError,
+            *DB_ERRORS,
+        ) as err:
             logger.error(f"Error rolling back session {session_id}: {err}")
             from app.core.pipeline import RollbackOutcome
 
@@ -4306,12 +4347,12 @@ class AutoSorterTUI(
             missing_count=missing_count,
         )
         self.announce(msg)
-        try:
+        with contextlib.suppress(
+            ImportError, RuntimeError, OSError, AttributeError, *_UI_QUERY_ERRORS
+        ):
             from app.ui.notifications import notify
 
             notify(msg, type=notif_type)
-        except Exception:
-            pass
         self._rescan_after_undo_mutation()
 
     def _on_undo_failure(self, session_id: str, err: Any) -> None:
@@ -4327,12 +4368,12 @@ class AutoSorterTUI(
 
         msg = f"Undo failed for session {session_id[:8]}...: {display_error}"
         self.announce(msg)
-        try:
+        with contextlib.suppress(
+            ImportError, RuntimeError, OSError, AttributeError, *_UI_QUERY_ERRORS
+        ):
             from app.ui.notifications import notify
 
             notify(msg, type="error")
-        except Exception:
-            pass
 
         if disk_mutated:
             self._rescan_after_undo_mutation()
@@ -4640,18 +4681,16 @@ class AutoSorterTUI(
                 event.prevent_default()
                 return
             handle_search_and_tree_key(self, event)
-        except Exception:
-            pass
+        except (*_UI_QUERY_ERRORS, AttributeError) as err:
+            logger.debug("Key handler skipped (%s)", type(err).__name__)
 
     def action_focus_search(self) -> None:
         """Focus the real-time tree filter search input bar."""
-        try:
+        with contextlib.suppress(*_UI_QUERY_ERRORS):
             inp = self.query_one("#tree-search-input", Input)
             inp.focus()
             inp.select_all()
             self.announce("Focused tree search input bar.")
-        except Exception:
-            pass
 
     # --- Checkbox Selection & Bulk Action Handlers ---
 
@@ -4782,5 +4821,5 @@ def _start_multiprocessing_resource_tracker() -> None:
         from multiprocessing import resource_tracker
 
         resource_tracker.ensure_running()
-    except Exception as e:
+    except (OSError, ValueError, RuntimeError, ImportError) as e:
         logger.warning(f"Could not start multiprocessing resource tracker: {e}")

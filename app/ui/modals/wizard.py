@@ -6,10 +6,11 @@ import os
 from typing import Any
 
 from textual import events, on
-from textual.app import ComposeResult
+from textual.app import ComposeResult, ScreenStackError
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
-from textual.css.query import NoMatches
+from textual.css.query import NoMatches, QueryError
+from textual.dom import NoScreen
 from textual.widgets import (
     Button,
     Checkbox,
@@ -20,12 +21,22 @@ from textual.widgets import (
     Switch,
 )
 
+from app.core.exceptions import SortifyBaseError
 from app.ui.heading import Heading
 from app.ui.layout import ModalBox, ResponsiveModalScreen
 from app.ui.notifications import TROUBLESHOOTING_URL
 from app.ui.widgets.labeled_switch import LabeledSwitch
 
 logger = logging.getLogger(__name__)
+
+_UI_QUERY_ERRORS: tuple[type[Exception], ...] = (
+    NoMatches,
+    QueryError,
+    ScreenStackError,
+    NoScreen,
+    LookupError,
+    RuntimeError,
+)
 
 PRIVACY_GUARANTEE_ANNOUNCEMENT = (
     "[100% On-Device & Offline] Privacy guarantees: 100% local model execution, "
@@ -545,7 +556,7 @@ class WizardModal(ResponsiveModalScreen[None]):
         if consent_enabled is None:
             try:
                 consent_enabled = bool(self.query_one("#switch-consent", Switch).value)
-            except Exception:
+            except _UI_QUERY_ERRORS:
                 consent_enabled = bool(
                     getattr(self.settings, "AI_CONSENT_GRANTED", False)
                 )
@@ -555,7 +566,7 @@ class WizardModal(ResponsiveModalScreen[None]):
                 defer_download = bool(
                     self.query_one("#chk-defer-download", Checkbox).value
                 )
-            except Exception:
+            except _UI_QUERY_ERRORS:
                 defer_download = False
 
         if bundle is None:
@@ -871,18 +882,16 @@ class WizardModal(ResponsiveModalScreen[None]):
         if not os.path.exists(path):
             try:
                 os.makedirs(path, exist_ok=True)
-            except Exception as exc:
+            except OSError as exc:
                 self._show_error(f"Failed to create directory '{path}': {exc}")
                 return
         self._clear_auto_suggested_packs()
         self._set_directory_input(path, "demo workspace")
-        try:
+        with contextlib.suppress(*_UI_QUERY_ERRORS):
             chk_sample = self.query_one("#chk-sample-corpus", Checkbox)
             if not chk_sample.value:
                 self._sample_auto_enabled_by_demo = True
                 chk_sample.value = True
-        except Exception:
-            pass
 
     def _apply_preset_starter_packs(self, preset: str, preset_label: str) -> None:
         """Clear prior auto-suggested packs and select recommended packs for ``preset``, preserving manual toggles."""
@@ -927,10 +936,8 @@ class WizardModal(ResponsiveModalScreen[None]):
         path = os.path.expanduser("~/Downloads")
         if self._sample_auto_enabled_by_demo:
             self._sample_auto_enabled_by_demo = False
-            try:
+            with contextlib.suppress(*_UI_QUERY_ERRORS):
                 self.query_one("#chk-sample-corpus", Checkbox).value = False
-            except Exception:
-                pass
         self._set_directory_input(path, "Downloads")
         self._apply_preset_starter_packs("downloads", "Downloads")
 
@@ -940,19 +947,15 @@ class WizardModal(ResponsiveModalScreen[None]):
         path = os.path.expanduser("~/Documents")
         if self._sample_auto_enabled_by_demo:
             self._sample_auto_enabled_by_demo = False
-            try:
+            with contextlib.suppress(*_UI_QUERY_ERRORS):
                 self.query_one("#chk-sample-corpus", Checkbox).value = False
-            except Exception:
-                pass
         self._set_directory_input(path, "Documents")
         self._apply_preset_starter_packs("documents", "Documents")
 
     def _set_directory_input(self, path: str, preset_name: str) -> None:
-        try:
+        with contextlib.suppress(*_UI_QUERY_ERRORS):
             inp = self.query_one("#input-dir", Input)
             inp.value = path
-        except Exception:
-            pass
         self.announce(f"Selected {preset_name} preset: {path}")
         from app.ui.modals.edit import DirectorySelectModal
 
@@ -962,10 +965,8 @@ class WizardModal(ResponsiveModalScreen[None]):
         if err:
             self._show_error(err)
         else:
-            try:
+            with contextlib.suppress(*_UI_QUERY_ERRORS):
                 self.query_one("#lbl-error", Static).update("")
-            except Exception:
-                pass
 
     def on_mount(self) -> None:
         """Focus switch on mount, refresh model status, and emit screen reader announcement."""
@@ -973,10 +974,8 @@ class WizardModal(ResponsiveModalScreen[None]):
         self._refresh_model_status_label()
         self._refresh_rule_summary_label()
         self.set_interval(0.5, self._refresh_model_status_label)
-        try:
+        with contextlib.suppress(*_UI_QUERY_ERRORS):
             self.query_one("#switch-consent", Switch).focus()
-        except Exception:
-            pass
         self.announce("Opened model onboarding wizard dialog.")
 
     @on(events.DescendantFocus)
@@ -1083,11 +1082,9 @@ class WizardModal(ResponsiveModalScreen[None]):
 
         selected: list[str] = []
         for pack in get_starter_templates():
-            try:
+            with contextlib.suppress(*_UI_QUERY_ERRORS):
                 if self.query_one(f"#chk-template-{pack.id}", Checkbox).value:
                     selected.append(pack.id)
-            except Exception:
-                pass
         return selected
 
     def _sync_from_playground(self, payload: dict) -> None:
@@ -1097,16 +1094,12 @@ class WizardModal(ResponsiveModalScreen[None]):
         selected_packs = set(payload.get("selected_packs") or [])
         self._packs_auto_suggested_by_preset.clear()
         for pack in get_starter_templates():
-            try:
+            with contextlib.suppress(*_UI_QUERY_ERRORS):
                 chk = self.query_one(f"#chk-template-{pack.id}", Checkbox)
                 desired = pack.id in selected_packs
                 if chk.value != desired:
                     chk.value = desired
-            except Exception:
-                pass
         if "stage_disabled" in payload:
-            import contextlib
-
             with contextlib.suppress(NoMatches):
                 self.query_one("#chk-wizard-stage-disabled", Checkbox).value = bool(
                     payload["stage_disabled"]
@@ -1118,15 +1111,11 @@ class WizardModal(ResponsiveModalScreen[None]):
             if committed_dir:
                 self.current_dir = committed_dir
                 self._playground_committed_dir = committed_dir
-                try:
+                with contextlib.suppress(*_UI_QUERY_ERRORS):
                     self.query_one("#input-dir", Input).value = committed_dir
-                except Exception:
-                    pass
-                try:
+                with contextlib.suppress(*_UI_QUERY_ERRORS):
                     self.query_one("#chk-sample-corpus", Checkbox).value = False
                     self._sample_auto_enabled_by_demo = False
-                except Exception:
-                    pass
 
     @on(Button.Pressed, "#btn-open-playground")
     def action_open_playground(self) -> None:
@@ -1134,12 +1123,10 @@ class WizardModal(ResponsiveModalScreen[None]):
         from app.ui.modals.sample_playground import SamplePlaygroundModal
 
         target_dir = ""
-        try:
+        with contextlib.suppress(*_UI_QUERY_ERRORS, OSError, ValueError):
             val = self.query_one("#input-dir", Input).value.strip()
             if val:
                 target_dir = os.path.abspath(os.path.expanduser(val))
-        except Exception:
-            pass
         if not target_dir:
             target_dir = getattr(self.app, "base_dir", "") or os.getcwd()
 
@@ -1186,10 +1173,8 @@ class WizardModal(ResponsiveModalScreen[None]):
     def action_finish(self) -> None:
         """Finish wizard, validate directory, save consent/proxy, start background provisioning, and scan."""
         raw_dir = ""
-        try:
+        with contextlib.suppress(*_UI_QUERY_ERRORS):
             raw_dir = self.query_one("#input-dir", Input).value.strip()
-        except Exception:
-            pass
 
         from app.ui.modals.edit import DirectorySelectModal
 
@@ -1206,7 +1191,7 @@ class WizardModal(ResponsiveModalScreen[None]):
         proxy_val = ""
         try:
             proxy_val = self.query_one("#input-wizard-proxy", Input).value.strip()
-        except Exception:
+        except _UI_QUERY_ERRORS:
             proxy_val = str(getattr(self.settings, "PROXY", "") or "").strip()
 
         try:
@@ -1301,14 +1286,14 @@ class WizardModal(ResponsiveModalScreen[None]):
         ]
         try:
             q_crit = self.query_one("#switch-wizard-quarantine-critical", Switch).value
-        except Exception:
+        except _UI_QUERY_ERRORS:
             q_crit = "CRITICAL" in {
                 str(r).upper()
                 for r in (getattr(self.settings, "AUTO_QUARANTINE_RATINGS", []) or [])
             }
         try:
             q_high = self.query_one("#switch-wizard-quarantine-high", Switch).value
-        except Exception:
+        except _UI_QUERY_ERRORS:
             q_high = "HIGH" in {
                 str(r).upper()
                 for r in (getattr(self.settings, "AUTO_QUARANTINE_RATINGS", []) or [])
@@ -1322,25 +1307,21 @@ class WizardModal(ResponsiveModalScreen[None]):
         for extra_r in existing_ratings:
             if extra_r not in updated_ratings:
                 updated_ratings.append(extra_r)
-        try:
+        with contextlib.suppress(AttributeError, TypeError, ValueError, OSError):
             self.settings.AUTO_QUARANTINE_RATINGS = updated_ratings
-        except Exception:
-            pass
 
         defer_download = False
         try:
             defer_download = bool(self.query_one("#chk-defer-download", Checkbox).value)
-        except Exception:
+        except _UI_QUERY_ERRORS:
             defer_download = False
 
         gen_sample = False
         try:
             gen_sample = self.query_one("#chk-sample-corpus", Checkbox).value
-        except Exception:
-            try:
+        except _UI_QUERY_ERRORS:
+            with contextlib.suppress(*_UI_QUERY_ERRORS):
                 gen_sample = self.query_one("#switch-sample-corpus", Switch).value
-            except Exception:
-                pass
 
         from app.core.sample_corpus import (
             commit_sample_workspace,
@@ -1372,7 +1353,7 @@ class WizardModal(ResponsiveModalScreen[None]):
                 save_settings=True,
                 validate_path=False,
             )
-        except Exception as exc:
+        except (OSError, ValueError, RuntimeError, SortifyBaseError) as exc:
             logger.error(f"Failed to finalize onboarding workspace: {exc}")
             err_msg = f"Failed to save onboarding workspace: {exc}"
             self._show_error(err_msg)
@@ -1449,7 +1430,7 @@ class WizardModal(ResponsiveModalScreen[None]):
                         self.announce(
                             "Started background AI model download. Using local keyword clustering until verification completes."
                         )
-            except Exception as dl_exc:
+            except (OSError, ValueError, RuntimeError, SortifyBaseError) as dl_exc:
                 from app.ui.notifications import notify
 
                 download_help_url = f"{TROUBLESHOOTING_URL}#model-download-failures"
@@ -1470,30 +1451,22 @@ class WizardModal(ResponsiveModalScreen[None]):
 
         update_status_fn = getattr(self.app, "update_status", None)
         if callable(update_status_fn):
-            try:
+            with contextlib.suppress(*_UI_QUERY_ERRORS, AttributeError):
                 update_status_fn()
-            except Exception:
-                pass
 
         update_cta = getattr(self.app, "_update_onboarding_cta_visibility", None)
         if callable(update_cta):
-            try:
+            with contextlib.suppress(*_UI_QUERY_ERRORS, AttributeError):
                 update_cta()
-            except Exception:
-                pass
-        try:
+        with contextlib.suppress(*_UI_QUERY_ERRORS):
             ws_state = self.app.query_one("#onboarding-workspace-state", Static)
             ws_state.update(f"Active Workspace: {target_dir}")
-        except Exception:
-            pass
 
         self.announce(
             "Finished model onboarding wizard, saved consent settings, and applied selected starter rule templates."
         )
-        try:
+        with contextlib.suppress(*_UI_QUERY_ERRORS):
             self.set_focus(None)
-        except Exception:
-            pass
         self.dismiss(None)
 
         scan_fn = getattr(self.app, "action_scan_directory", None)
