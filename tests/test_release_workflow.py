@@ -1827,6 +1827,10 @@ def test_check_release_changes_skips_tool_only_pyproject_and_builds_packaging_ed
             "[tool.sortify.ty-warning-ceilings]\n",
             '[tool.sortify.ty-warning-ceilings]\n"tests/test_tui.py" = 1\n',
         ),
+        base_pyproject.replace(
+            "[tool.sortify.broad-suppress-ceilings]\n",
+            '[tool.sortify.broad-suppress-ceilings]\n"app/ui/example.py" = 1\n',
+        ),
         base_pyproject.replace('"app/core/mover.py" = 74', '"app/core/mover.py" = 76'),
         base_pyproject.replace(
             f'"app/ui/tui.py" = {{ BLE001 = {tui_ble_ceiling},',

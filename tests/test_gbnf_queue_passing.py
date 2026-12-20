@@ -48,7 +48,7 @@ def test_gguf_worker_main_grammar_compilation():
 
             def from_string_side_effect(grammar_str):
                 if "invalid" in grammar_str:
-                    raise Exception("Compile error")
+                    raise ValueError("Compile error")
                 return mock_compiled_grammar
 
             mock_from_string.side_effect = from_string_side_effect

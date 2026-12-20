@@ -156,13 +156,13 @@ def _get_compiled_home_patterns(
     if home_dir_str:
         home_dirs.append(home_dir_str)
 
-    # Reached from the log filter, which must never raise: stay blind here.
-    with contextlib.suppress(Exception):
+    # Reached from the log filter, which must never raise on malformed environments.
+    with contextlib.suppress(OSError, RuntimeError, ValueError):
         ph = str(Path.home())
         if ph and ph not in home_dirs:
             home_dirs.append(ph)
 
-    with contextlib.suppress(Exception):
+    with contextlib.suppress(OSError, RuntimeError, ValueError):
         eu = os.path.expanduser("~")
         if eu and eu not in home_dirs:
             home_dirs.append(eu)
@@ -223,7 +223,7 @@ def _get_compiled_home_patterns(
             + r"[\/\\]+".join([re.escape(p) for p in body_parts])
             + r"(?=[\\/]|[^a-zA-Z0-9_-]|$)"
         )
-        with contextlib.suppress(Exception):
+        with contextlib.suppress(re.error, TypeError, ValueError):
             patterns.append(re.compile(pattern_str, flags=re.IGNORECASE))
 
     return tuple(patterns)
@@ -279,12 +279,12 @@ def scrub_pii_from_filename(name: str) -> str:
     if not isinstance(name, str) or not name:
         return name if isinstance(name, str) else ""
 
-    from app.core.text_utils import sanitize_secret_patterns
+    from app.core.text_utils import _redact_secret_patterns
 
     stem, ext, valid_ext = _split_name_ext(name)
 
     if valid_ext:
-        scrubbed = sanitize_secret_patterns(stem)
+        scrubbed = _redact_secret_patterns(stem)
         if _PII_CANDIDATE_RE.search(scrubbed) is not None:
             for pattern in PII_FILENAME_PATTERNS:
                 scrubbed = pattern.sub(" ", scrubbed)
@@ -293,7 +293,7 @@ def scrub_pii_from_filename(name: str) -> str:
         scrubbed = _MULTI_UNDERSCORE_RE.sub("_", scrubbed)
         result = (scrubbed + ext) if scrubbed else ext
     else:
-        scrubbed = sanitize_secret_patterns(name)
+        scrubbed = _redact_secret_patterns(name)
         if _PII_CANDIDATE_RE.search(scrubbed) is not None:
             for pattern in PII_FILENAME_PATTERNS:
                 scrubbed = pattern.sub(" ", scrubbed)
@@ -574,7 +574,7 @@ def _sanitize_folder_key_with_base(
 
     import unicodedata
 
-    from app.core.text_utils import sanitize_secret_patterns
+    from app.core.text_utils import _redact_secret_patterns
 
     orig_key = key
 
@@ -621,7 +621,7 @@ def _sanitize_folder_key_with_base(
         sanitized_trailing: list[str] = []
 
         for part in trailing_parts:
-            scrubbed_part = scrub_pii_from_filename(sanitize_secret_patterns(part))
+            scrubbed_part = scrub_pii_from_filename(_redact_secret_patterns(part))
             was_scrubbed = scrubbed_part != part
             part_s = re.sub(f"[{escaped_chars}]", "_", scrubbed_part)
             part_s = part_s.rstrip(". ")
@@ -644,7 +644,7 @@ def _sanitize_folder_key_with_base(
         transformed = s != orig_key
         return s, transformed
 
-    key = sanitize_secret_patterns(key)
+    key = _redact_secret_patterns(key)
     key = scrub_pii_from_filename(key)
 
     s = unicodedata.normalize("NFC", key)

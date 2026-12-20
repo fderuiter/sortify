@@ -144,7 +144,7 @@ def test_gguf_worker_main_compilation_fail_fast():
 
     with patch.dict("sys.modules", {"llama_cpp": mock_llama_module}):
         with patch("llama_cpp.LlamaGrammar.from_string") as mock_from_string:
-            mock_from_string.side_effect = Exception("Dynamic Grammar Compile error")
+            mock_from_string.side_effect = ValueError("Dynamic Grammar Compile error")
 
             input_queue.put(task)
             input_queue.put(None)  # Sentinel to break loop

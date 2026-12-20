@@ -18,9 +18,14 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from app.core.db_conn import filepath_where_clause
+from app.core.db_conn import DB_ERRORS, filepath_where_clause
 from app.core.domain_contracts import _get_val
-from app.core.exceptions import SortifyBaseError
+from app.core.exceptions import (
+    CacheError,
+    InvalidStateTransitionError,
+    PartialMoveError,
+    SortifyBaseError,
+)
 from app.core.lifecycle import LifecycleTelemetryMixin
 from app.core.link_manager import LinkManager
 from app.core.path_utils import (
@@ -334,16 +339,14 @@ def _resolve_path(p: Path) -> Path:
     -------
         Resolved Path object with symlinks and 8.3 short names expanded for existing ancestors.
     """
-    try:
+    with contextlib.suppress(OSError, RuntimeError):
         p = p.expanduser()
-    except Exception:
-        pass
 
     try:
         if p.exists():
             return p.resolve()
-    except Exception:
-        pass
+    except (OSError, RuntimeError) as exc:
+        logger.debug("Path resolve skipped for %s: %s", p, exc)
 
     parts = []
     curr = p
@@ -351,8 +354,8 @@ def _resolve_path(p: Path) -> Path:
         try:
             if curr.exists():
                 break
-        except Exception:
-            pass
+        except OSError as exc:
+            logger.debug("Ancestor existence probe failed for %s: %s", curr, exc)
         parent_curr = curr.parent
         if parent_curr == curr:
             break
@@ -361,7 +364,8 @@ def _resolve_path(p: Path) -> Path:
 
     try:
         curr_resolved = curr.resolve()
-    except Exception:
+    except (OSError, RuntimeError) as exc:
+        logger.debug("Ancestor resolve failed for %s: %s", curr, exc)
         curr_resolved = curr
 
     for part in reversed(parts):
@@ -407,8 +411,8 @@ def is_subpath_or_equal(child: str, parent: str) -> bool:
         if s_child.startswith(s_parent + "/"):
             return True
         return False
-    except Exception:
-        pass
+    except (OSError, ValueError, RuntimeError) as exc:
+        logger.debug("Path containment check fell back to abspath: %s", exc)
 
     try:
         abs_c = os.path.abspath(clean_child).replace("\\", "/").rstrip("/").lower()
@@ -418,8 +422,8 @@ def is_subpath_or_equal(child: str, parent: str) -> bool:
             return True
         if abs_c.startswith(abs_p + "/"):
             return True
-    except Exception:
-        pass
+    except (OSError, ValueError, TypeError) as exc:
+        logger.debug("Abspath containment check failed: %s", exc)
 
     return False
 
@@ -840,7 +844,7 @@ def _restore_displaced(backup_path: str, dest_path: str) -> None:
 
     try:
         restored = resilient_move(backup_path, dest_path)
-    except Exception as err:
+    except (OSError, PartialMoveError, RuntimeError) as err:
         logging.error(
             f"Overwrite failed and {dest_path} could not be restored; it is kept at {backup_path}: {err}"
         )
@@ -1229,7 +1233,14 @@ def _record_policy_quarantine_audit(
                         error_message=err_kw,
                         audit_entry=entry,
                     )
-        except Exception as audit_err:
+        except (
+            *DB_ERRORS,
+            SortifyBaseError,
+            OSError,
+            RuntimeError,
+            ValueError,
+            TypeError,
+        ) as audit_err:
             logging.warning(
                 f"Failed to record policy quarantine audit entry for {original_filepath}: {audit_err}"
             )
@@ -1437,7 +1448,8 @@ def _is_cancelled(token) -> bool:
     if callable(token):
         try:
             return bool(token())
-        except Exception:
+        except (RuntimeError, ValueError, TypeError, AttributeError) as exc:
+            logger.debug("Cancellation token callback raised error: %s", exc)
             return False
     if hasattr(token, "is_set") and callable(token.is_set):
         return bool(token.is_set())
@@ -1893,7 +1905,14 @@ def _resolve_prepared_destination(
                         policy_action="sensitivity_hold",
                         audit_entry=audit_payload,
                     )
-            except Exception as audit_err:
+            except (
+                *DB_ERRORS,
+                SortifyBaseError,
+                OSError,
+                RuntimeError,
+                ValueError,
+                TypeError,
+            ) as audit_err:
                 logging.warning(
                     f"Failed to record mover compliance audit entry: {audit_err}"
                 )
@@ -2145,7 +2164,12 @@ def _prepare_chunk_move_item(
         if os.path.exists(source_path):
             try:
                 candidate_sha256 = resilient_file_hash(source_path)
-            except Exception:
+            except (OSError, ValueError, RuntimeError) as exc:
+                logger.debug(
+                    "Could not hash candidate %s for release check: %s",
+                    source_path,
+                    exc,
+                )
                 candidate_sha256 = None
         is_approved_release = _is_content_approved_for_release(
             db,
@@ -2222,8 +2246,8 @@ def _prepare_chunk_move_item(
             src_dev = st.st_dev
             src_ino = st.st_ino
             src_size = st.st_size
-        except Exception:
-            pass
+        except OSError as exc:
+            logger.debug("Could not stat source %s before move: %s", source_path, exc)
         try:
             if os.path.isfile(source_path) and not os.path.islink(source_path):
                 intent_size = os.lstat(source_path).st_size
@@ -2233,7 +2257,8 @@ def _prepare_chunk_move_item(
             from app.core.extractor import get_file_hash
 
             pre_hash = get_file_hash(source_path)
-        except Exception:
+        except (OSError, ValueError, RuntimeError, ImportError) as exc:
+            logger.debug("Could not compute pre-move hash for %s: %s", source_path, exc)
             pre_hash = ""
 
     link_info = LinkManager.get_link_info(source_path)
@@ -2466,8 +2491,18 @@ def _execute_special_policy_move(
                                 )
 
                         db.worker.execute_write(_delete_archive_doc)
-                except Exception:
-                    pass
+                except (
+                    *DB_ERRORS,
+                    SortifyBaseError,
+                    OSError,
+                    RuntimeError,
+                    AttributeError,
+                ) as exc:
+                    logger.debug(
+                        "Could not delete archived source doc row for %s: %s",
+                        source_rel_path,
+                        exc,
+                    )
 
         # 2. Move extracted child files from session staging to target directory via MoveLedger
         from app.core.extractor import get_file_hash
@@ -2723,7 +2758,14 @@ def _execute_special_policy_move(
                             else [norm_src_rel]
                         )
                         for p_fp in purge_fps:
-                            with contextlib.suppress(Exception):
+                            with contextlib.suppress(
+                                *DB_ERRORS,
+                                SortifyBaseError,
+                                OSError,
+                                ValueError,
+                                RuntimeError,
+                                AttributeError,
+                            ):
                                 existing_vec = db.get_document_vector(base_dir, p_fp)
                                 if existing_vec is not None:
                                     from app.core.crypto import zero_vector_buffer
@@ -2731,7 +2773,9 @@ def _execute_special_policy_move(
                                     zero_vector_buffer(existing_vec)
                         db.clear_corrupted_vectors(base_dir, purge_fps)
                         if getattr(db, "matrix_lru_cache", None):
-                            with contextlib.suppress(Exception):
+                            with contextlib.suppress(
+                                CacheError, RuntimeError, KeyError, AttributeError
+                            ):
                                 db.matrix_lru_cache.invalidate(base_dir)
 
                         sanitized_scrub = (
@@ -2823,7 +2867,14 @@ def _execute_special_policy_move(
                                 post_redacted_hash or redacted_hash,
                                 scrubbed_text,
                             )
-                except Exception as vec_err:
+                except (
+                    *DB_ERRORS,
+                    SortifyBaseError,
+                    OSError,
+                    RuntimeError,
+                    ValueError,
+                    TypeError,
+                ) as vec_err:
                     logging.warning(
                         f"Failed to update scrubbed document/vector state for {rel_redacted_dst}: {vec_err}"
                     )
@@ -2988,10 +3039,8 @@ def _execute_prepared_move_group(
                 from app.core.extractor import get_file_hash
 
                 dest_stat = None
-                try:
+                with contextlib.suppress(OSError):
                     dest_stat = os.stat(dest_path)
-                except Exception:
-                    pass
 
                 if (
                     dest_stat
@@ -3007,8 +3056,10 @@ def _execute_prepared_move_group(
                     step_hash = pre_hash
                 else:
                     step_hash = get_file_hash(dest_path)
-            except Exception:
-                pass
+            except (OSError, ValueError, RuntimeError, ImportError) as exc:
+                logger.debug(
+                    "Could not verify post-move hash for %s: %s", dest_path, exc
+                )
 
         if step_hash and step_hash == pre_hash:
             final_state = MoveOpState.VERIFIED.value
@@ -3025,7 +3076,12 @@ def _execute_prepared_move_group(
                 from app.core.extractor import get_file_hash
 
                 post_hash = get_file_hash(dest_path)
-            except Exception:
+            except (OSError, ValueError, RuntimeError, ImportError) as exc:
+                logger.debug(
+                    "Could not compute fallback post-move hash for %s: %s",
+                    dest_path,
+                    exc,
+                )
                 post_hash = None
 
         policy_action = p.get("policy_action") or ""
@@ -3344,7 +3400,7 @@ def _stage_disposal_chunk(
     for idx_d, (pd, d_seq) in enumerate(zip(prepared_disposals, disp_seqs)):
         try:
             final_dest = resilient_move(pd["source_path"], pd["dest_path"])
-        except Exception as err:
+        except (OSError, PartialMoveError, SortifyBaseError, RuntimeError) as err:
             if d_seq is not None:
                 disp_completions.append(
                     {
@@ -4092,7 +4148,13 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                         chunk_hash_map = db.get_document_hashes(
                             base_dir, chunk_rel_paths
                         )
-                    except Exception as prefetch_err:
+                    except (
+                        *DB_ERRORS,
+                        SortifyBaseError,
+                        OSError,
+                        RuntimeError,
+                        ValueError,
+                    ) as prefetch_err:
                         logging.warning(
                             f"Failed to batch prefetch document hashes: {prefetch_err}"
                         )
@@ -4103,7 +4165,17 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                             p: (db.get_document(base_dir, p) or {}).get("file_hash", "")
                             for p in chunk_rel_paths
                         }
-                    except Exception:
+                    except (
+                        *DB_ERRORS,
+                        SortifyBaseError,
+                        OSError,
+                        RuntimeError,
+                        ValueError,
+                    ) as prefetch_err:
+                        logger.debug(
+                            "Failed to prefetch document hashes individually: %s",
+                            prefetch_err,
+                        )
                         chunk_hash_map = None
                 elif db is None:
                     chunk_hash_map = dict.fromkeys(chunk_rel_paths, "")
@@ -4464,8 +4536,17 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                                 for m in recorded_moves
                                 if getattr(m, "state", None) in (DONE, VERIFIED)
                             )
-                        except Exception:
-                            pass
+                        except (
+                            *DB_ERRORS,
+                            SortifyBaseError,
+                            RuntimeError,
+                            AttributeError,
+                        ) as exc:
+                            logger.debug(
+                                "Could not count recorded moves for session %s: %s",
+                                session_id,
+                                exc,
+                            )
                 return count
 
             def _transition_empty_session(target_empty_status: str) -> None:
@@ -4485,7 +4566,13 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                             history_manager._transition_session_status(
                                 session_id, target_empty_status
                             )
-                except Exception as empty_err:
+                except (
+                    InvalidStateTransitionError,
+                    *DB_ERRORS,
+                    SortifyBaseError,
+                    RuntimeError,
+                    ValueError,
+                ) as empty_err:
                     logging.debug(
                         f"Could not mark session {session_id} {target_empty_status}: {empty_err}"
                     )
@@ -4715,7 +4802,13 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                     elif hasattr(history_manager, "complete_session"):
                         try:
                             history_manager.complete_session(session_id)
-                        except Exception as complete_err:
+                        except (
+                            InvalidStateTransitionError,
+                            *DB_ERRORS,
+                            SortifyBaseError,
+                            RuntimeError,
+                            ValueError,
+                        ) as complete_err:
                             logging.warning(
                                 f"Failed to mark session {session_id} completed: {complete_err}"
                             )

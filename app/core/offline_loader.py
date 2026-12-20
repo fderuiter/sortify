@@ -310,7 +310,7 @@ class OfflineModelLoader:
                         os.replace(src_dir, dest)
 
             # Invalidate downloader verification cache so runtime status immediately reflects hydrated weights
-            with contextlib.suppress(Exception):
+            with contextlib.suppress(ImportError, AttributeError, RuntimeError):
                 from app.core.downloader import (
                     _VERIFICATION_CACHE,
                     _VERIFICATION_CACHE_LOCK,

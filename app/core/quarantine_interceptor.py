@@ -661,7 +661,7 @@ class QuarantineInterceptorService:
                 and dest_file_path
                 and not os.path.lexists(dest_file_path)
             ):
-                with contextlib.suppress(Exception):
+                with contextlib.suppress(OSError, RuntimeError, ValueError):
                     resilient_move(displaced_backup, dest_file_path)
             raise
 
@@ -679,7 +679,9 @@ class QuarantineInterceptorService:
         """Transition a failed quarantine job to ``MANUAL_REVIEW_REQUIRED`` and track it in DLQ."""
         if ensure_inspection is not None:
             if suppress_ensure_errors:
-                with contextlib.suppress(Exception):
+                with contextlib.suppress(
+                    OSError, RuntimeError, ValueError, TypeError, KeyError, *DB_ERRORS
+                ):
                     ensure_inspection()
             else:
                 ensure_inspection()
@@ -867,7 +869,7 @@ class QuarantineInterceptorService:
                 and dest_file_path
                 and not os.path.lexists(dest_file_path)
             ):
-                with contextlib.suppress(Exception):
+                with contextlib.suppress(OSError, RuntimeError, ValueError):
                     resilient_move(displaced_backup, dest_file_path)
             raise
 
@@ -915,7 +917,7 @@ class QuarantineInterceptorService:
                 and dest_file_path
                 and not os.path.lexists(dest_file_path)
             ):
-                with contextlib.suppress(Exception):
+                with contextlib.suppress(OSError, RuntimeError, ValueError):
                     resilient_move(displaced_backup, dest_file_path)
 
     def _is_protected_destination(self, dest_path: str, effective_base: str) -> bool:
@@ -1069,24 +1071,24 @@ class QuarantineInterceptorService:
         if has_status_updates:
             changed = worker.execute_write(_write) if worker is not None else _write()
             if changed:
-                with contextlib.suppress(Exception):
+                with contextlib.suppress(ImportError, AttributeError, RuntimeError):
                     from app.core.moves import _session_summary_cache
 
                     _session_summary_cache.clear()
                 if hasattr(self.db, "invalidate_cache"):
-                    with contextlib.suppress(Exception):
+                    with contextlib.suppress(AttributeError, RuntimeError, OSError):
                         self.db.invalidate_cache()
             return
 
         try:
             changed = worker.execute_write(_write) if worker is not None else _write()
             if changed:
-                with contextlib.suppress(Exception):
+                with contextlib.suppress(ImportError, AttributeError, RuntimeError):
                     from app.core.moves import _session_summary_cache
 
                     _session_summary_cache.clear()
                 if hasattr(self.db, "invalidate_cache"):
-                    with contextlib.suppress(Exception):
+                    with contextlib.suppress(AttributeError, RuntimeError, OSError):
                         self.db.invalidate_cache()
         except Exception:
             logger.debug(
@@ -1614,7 +1616,7 @@ class QuarantineInterceptorService:
 
             current_file_hash = record.get("file_hash") if phase0_only else None
             if not current_file_hash and staged_path and os.path.exists(staged_path):
-                with contextlib.suppress(Exception):
+                with contextlib.suppress(OSError, RuntimeError, ValueError):
                     current_file_hash = resilient_file_hash(staged_path)
             if not current_file_hash:
                 current_file_hash = record.get("file_hash")
@@ -1767,7 +1769,7 @@ class QuarantineInterceptorService:
                             and staged_path
                             and os.path.exists(staged_path)
                         ):
-                            with contextlib.suppress(Exception):
+                            with contextlib.suppress(OSError, RuntimeError, ValueError):
                                 doc_file_hash = resilient_file_hash(
                                     staged_path, skip_media_tags=True
                                 )
@@ -2314,7 +2316,7 @@ class QuarantineInterceptorService:
             for dest_path, rec in chunk_post_commit_chmod:
                 _restore_released_posix_mode(dest_path, rec)
             for remove_path in chunk_post_commit_removals:
-                with contextlib.suppress(Exception):
+                with contextlib.suppress(OSError, RuntimeError, ValueError):
                     resilient_remove(remove_path)
 
     def _prepare_batch_record(
@@ -2550,7 +2552,9 @@ class QuarantineInterceptorService:
                         }
                     )
                 elif suppress_errors:
-                    with contextlib.suppress(Exception):
+                    with contextlib.suppress(
+                        OSError, RuntimeError, ValueError, TypeError, *DB_ERRORS
+                    ):
                         self.db.update_quarantine_status(
                             job_id=job_id,
                             status="MANUAL_REVIEW_REQUIRED",
@@ -2642,7 +2646,7 @@ class QuarantineInterceptorService:
                     return protected_err
 
                 approved_hash = None
-                with contextlib.suppress(Exception):
+                with contextlib.suppress(OSError, RuntimeError, ValueError):
                     approved_hash = resilient_file_hash(staged_path)
                 if not approved_hash:
                     approved_hash = record.get("file_hash")

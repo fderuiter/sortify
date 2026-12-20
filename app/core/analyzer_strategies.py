@@ -25,15 +25,80 @@ from app.core.crypto import (
     encrypt_ipc_payload,
     zero_vector_buffer,
 )
+from app.core.db_conn import DB_ERRORS
 from app.core.domain_contracts import (
     CorpusPreFetchBatchModel,
     validate_corpus_prefetch_batch,
+)
+from app.core.exceptions import (
+    CryptoError,
+    OfflineModelLoadError,
+    SemanticEmbeddingError,
+    SortifyBaseError,
 )
 from app.core.path_utils import (
     _get_long_path_name,
     scrub_user_home_paths,
 )
 from app.core.text_utils import sanitize_text
+
+_IPC_IO_ERRORS = (OSError, EOFError, ValueError, RuntimeError, CryptoError)
+_MODEL_LOAD_ERRORS = (
+    ImportError,
+    OSError,
+    RuntimeError,
+    ValueError,
+    TypeError,
+    AttributeError,
+    KeyError,
+    MemoryError,
+    OfflineModelLoadError,
+    SemanticEmbeddingError,
+    SortifyBaseError,
+)
+_VECTOR_COMPUTE_ERRORS = (
+    ImportError,
+    OSError,
+    RuntimeError,
+    ValueError,
+    TypeError,
+    KeyError,
+    IndexError,
+    AttributeError,
+    ZeroDivisionError,
+    ArithmeticError,
+    MemoryError,
+    SemanticEmbeddingError,
+    SortifyBaseError,
+    *DB_ERRORS,
+)
+_DB_QUERY_ERRORS = (
+    *DB_ERRORS,
+    CryptoError,
+    OSError,
+    RuntimeError,
+    ValueError,
+    TypeError,
+    KeyError,
+    IndexError,
+    AttributeError,
+)
+_WORKER_TASK_ERRORS = (
+    ImportError,
+    OSError,
+    EOFError,
+    RuntimeError,
+    ValueError,
+    TypeError,
+    KeyError,
+    IndexError,
+    AttributeError,
+    LookupError,
+    ArithmeticError,
+    MemoryError,
+    SortifyBaseError,
+    *DB_ERRORS,
+)
 
 
 def is_debug_active() -> bool:
@@ -69,8 +134,10 @@ def _get_canonical_windows_path(p: str | Path) -> str:
                 path_str = str(expanded_base)
             else:
                 path_str = str(p_obj)
-        except Exception:
-            pass
+        except (OSError, RuntimeError, ValueError) as exc:
+            logging.debug(
+                "Could not expand Windows canonical path for '%s': %s", p, exc
+            )
     return os.path.normpath(path_str).lower()
 
 
@@ -139,7 +206,7 @@ def validate_prompt_dump_path(dump_file: str | None) -> Path:
                     os.path.commonpath([norm_target, norm_debug])
                 ).lower()
                 is_windows_subpath = common_path == norm_debug
-            except Exception:
+            except (OSError, ValueError, TypeError):
                 is_windows_subpath = False
         if not is_windows_subpath:
             raise ValueError(
@@ -399,14 +466,13 @@ def cooperative_join(target, timeout=1.0):
         while is_alive_fn() and (time.time() - start_time < timeout):
             try:
                 join_fn(timeout=0.05)
-            except Exception:
+            except (OSError, RuntimeError, ValueError) as exc:
+                logging.debug("Safe join interrupted for %r: %s", target, exc)
                 break
             time.sleep(0.01)
     elif join_fn:
-        try:
+        with suppress(OSError, RuntimeError, ValueError):
             join_fn(timeout=timeout)
-        except Exception:
-            pass
 
 
 @contextmanager
@@ -493,16 +559,14 @@ def _send_worker_ipc_response(
                     conn.send_bytes(encrypt_ipc_payload(data, key))
                 else:
                     conn.send(data)
-            except Exception:
-                pass
+            except _IPC_IO_ERRORS as exc:
+                logging.debug("Failed sending worker IPC response: %s", exc)
         elif key is not None:
             conn.send_bytes(encrypt_ipc_payload(data, key))
         else:
             conn.send(data)
-        try:
+        with suppress(OSError, EOFError, ValueError, RuntimeError):
             conn.close()
-        except Exception:
-            pass
     elif key is not None and out_q is not None:
         out_q.put(encrypt_ipc_payload(data, key))
     elif out_q is not None:
@@ -1067,7 +1131,7 @@ def recursive_kmeans_worker_main(
             try:
                 raw_encrypted = conn.recv_bytes()
                 payload = decrypt_ipc_payload(raw_encrypted, cast("bytes | str", key))
-            except Exception as e:
+            except _IPC_IO_ERRORS as e:
                 err_data = {
                     "status": "error",
                     "message": f"Failed receiving IPC payload: {e}",
@@ -1111,7 +1175,7 @@ def recursive_kmeans_worker_main(
             key=key,
             suppress_send_errors=False,
         )
-    except Exception as e:
+    except _WORKER_TASK_ERRORS as e:
         import traceback
 
         logging.error(
@@ -1133,8 +1197,8 @@ def recursive_kmeans_worker_main(
             try:
                 out_q.close()
                 out_q.join_thread()
-            except Exception:
-                pass
+            except (OSError, RuntimeError, ValueError) as exc:
+                logging.debug("Failed closing clustering worker output queue: %s", exc)
         if is_ipc or is_pipe:
             os._exit(0)
 
@@ -2004,7 +2068,8 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
                 fallback_index.clear()
         except _InlineClusteringCancelled:
             raise
-        except Exception:
+        except _VECTOR_COMPUTE_ERRORS as exc:
+            logging.debug("TF-IDF keyword scoring failed: %s", exc)
             return []
 
     def _get_cluster_keywords(self, documents: list) -> str:
@@ -2240,7 +2305,7 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
                         step_fallback_reason
                         or "All documents in partition lacked embedding vectors; used TF-IDF fallback"
                     )
-            except Exception as e:
+            except _VECTOR_COMPUTE_ERRORS as e:
                 logging.error(
                     f"Failed to prepare dense vectors for clustering step: {e}"
                 )
@@ -2291,7 +2356,7 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
                         fallback_index.clear()
             except _InlineClusteringCancelled:
                 raise
-            except Exception as exc:
+            except _VECTOR_COMPUTE_ERRORS as exc:
                 self._populate_cluster_leaf_nodes(
                     plan,
                     filenames,
@@ -2505,7 +2570,7 @@ def _build_gguf_logit_biases(llm) -> dict[int, float]:
         if hasattr(llm, "get_vocab") and callable(getattr(llm, "get_vocab")):
             try:
                 vocab = llm.get_vocab()
-            except Exception:
+            except (AttributeError, RuntimeError, TypeError, ValueError):
                 vocab = None
         elif hasattr(llm, "vocab"):
             vocab = getattr(llm, "vocab")
@@ -2543,10 +2608,10 @@ def _build_gguf_logit_biases(llm) -> dict[int, float]:
                     if hasattr(llm, "token_to_piece") and callable(
                         getattr(llm, "token_to_piece")
                     ):
-                        try:
+                        with suppress(
+                            AttributeError, RuntimeError, TypeError, ValueError
+                        ):
                             token_str = llm.token_to_piece(token_id)
-                        except Exception:
-                            pass
                     elif hasattr(llm, "detokenize") and callable(
                         getattr(llm, "detokenize")
                     ):
@@ -2557,8 +2622,17 @@ def _build_gguf_logit_biases(llm) -> dict[int, float]:
                                 if isinstance(token_bytes, bytes)
                                 else str(token_bytes)
                             )
-                        except Exception:
-                            pass
+                        except (
+                            AttributeError,
+                            RuntimeError,
+                            TypeError,
+                            ValueError,
+                        ) as exc:
+                            logging.debug(
+                                "Skipping GGUF token %s during detokenization: %s",
+                                token_id,
+                                exc,
+                            )
                     if token_str is not None:
                         tok_text = (
                             token_str.decode("utf-8", errors="ignore")
@@ -2567,9 +2641,7 @@ def _build_gguf_logit_biases(llm) -> dict[int, float]:
                         )
                         if _should_bias_token(tok_text):
                             token_biases[token_id] = -100.0
-    except Exception as e:
-        import logging
-
+    except (AttributeError, RuntimeError, TypeError, ValueError, KeyError) as e:
         logging.error(f"Failed to build GGUF logit biases in worker: {e}")
     return token_biases
 
@@ -2610,7 +2682,7 @@ def gguf_worker_main(
             from app.config import Settings
 
             max_grammar_cache_size = Settings().GRAMMAR_CACHE_SIZE
-        except Exception:
+        except (ImportError, OSError, RuntimeError, ValueError, AttributeError):
             max_grammar_cache_size = 16
 
     grammar_cache = BoundedMemoryCache(max_size=max_grammar_cache_size)
@@ -2643,7 +2715,7 @@ def gguf_worker_main(
                 from app.core.shared_registry import SharedModelRegistry
 
                 n_threads = SharedModelRegistry.get_instance().get_thread_limit()
-            except Exception:
+            except (ImportError, OSError, RuntimeError, ValueError, AttributeError):
                 import multiprocessing
 
                 n_threads = os.cpu_count() or multiprocessing.cpu_count() or 2
@@ -2653,7 +2725,7 @@ def gguf_worker_main(
         )
         worker_token_biases = _build_gguf_logit_biases(llm)
         output_queue.put({"status": "ready"})
-    except Exception as e:
+    except _WORKER_TASK_ERRORS as e:
         output_queue.put({"error": str(e)})
         return
 
@@ -2688,7 +2760,7 @@ def gguf_worker_main(
 
                         grammar = LlamaGrammar.from_string(grammar_str)
                         grammar_cache.set(grammar_hash, grammar)
-                    except Exception as e:
+                    except _MODEL_LOAD_ERRORS as e:
                         import logging
 
                         logging.error(
@@ -2712,7 +2784,7 @@ def gguf_worker_main(
                     res = llm(prompt, grammar=grammar, **gen_kwargs)
                 else:
                     res = llm(prompt, **gen_kwargs)
-            except Exception as e:
+            except _WORKER_TASK_ERRORS as e:
                 import logging
 
                 logging.error(f"Generation with model failed in worker: {e}")
@@ -2729,7 +2801,7 @@ def gguf_worker_main(
                 output_queue.put(encrypt_ipc_payload(res_obj, session_key))
             else:
                 output_queue.put(res_obj)
-        except Exception as e:
+        except _WORKER_TASK_ERRORS as e:
             err_obj = {"error": str(e)}
             if session_key is not None and isinstance(raw_task, bytes):
                 output_queue.put(encrypt_ipc_payload(err_obj, session_key))
@@ -2829,7 +2901,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
 
                     settings = AppSettings()
                     threshold = getattr(settings, "COHERENCE_THRESHOLD", 0.5)
-                except Exception:
+                except (ImportError, OSError, RuntimeError, ValueError, AttributeError):
                     threshold = 0.5
 
         # 1. Gather all document vectors in filenames
@@ -2862,7 +2934,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                         }
                         if len(vector_dict) > 0:
                             use_dense = True
-            except Exception as e:
+            except _VECTOR_COMPUTE_ERRORS as e:
                 logging.error(
                     f"Failed to fetch vectors in GenerativeNamingStrategy: {e}"
                 )
@@ -2879,7 +2951,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                 X = vectorizer.fit_transform(safe_docs)
                 for i, f in enumerate(filenames):
                     vector_dict[f] = X[i].toarray()[0]
-            except Exception as e:
+            except _VECTOR_COMPUTE_ERRORS as e:
                 logging.error(f"Failed to generate TF-IDF vectors: {e}")
                 for f in filenames:
                     vector_dict[f] = [0.0] * 384
@@ -3244,7 +3316,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                 self.token_biases = self._build_logit_biases(tok)
             self._generator = gen
             return gen
-        except Exception as e:
+        except _MODEL_LOAD_ERRORS as e:
             recovery = self._classify_generative_recovery_action(str(e))
             self._record_degraded_fallback(str(e), recovery)
             logging.error(f"Failed to load generative model in generator property: {e}")
@@ -3563,7 +3635,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                     "generative_naming", status="HEALTHY"
                 )
                 return
-            except Exception as e:
+            except _MODEL_LOAD_ERRORS as e:
                 logging.error(f"GGUF initialization failed: {e}")
                 recovery = self._classify_generative_recovery_action(str(e))
                 self._record_degraded_fallback(
@@ -3658,7 +3730,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                 and not embedding_manager.is_reconstruction_active()
             ):
                 return embedding_manager
-        except Exception as e:
+        except _MODEL_LOAD_ERRORS as e:
             logging.error(f"{error_message}: {e}")
         return None
 
@@ -3729,7 +3801,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                         text = doc[1]
                         if folder and text and not text.startswith("[STATUS:"):
                             historical_folder_texts[folder].append(text)
-            except Exception as e:
+            except _DB_QUERY_ERRORS as e:
                 logging.error(f"Failed to query historical docs for TF-IDF: {e}")
                 return None
 
@@ -3778,7 +3850,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
             if cache is not None:
                 cache[cache_key] = result
             return result
-        except Exception as e:
+        except _VECTOR_COMPUTE_ERRORS as e:
             logging.error(f"Failed to compute historical TF-IDF vectors: {e}")
             return None
 
@@ -3944,7 +4016,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                     if len(top_examples) >= 3:
                         break
             return top_examples
-        except Exception as e:
+        except _VECTOR_COMPUTE_ERRORS as e:
             logging.error(
                 f"Error querying TF-IDF historical examples in {error_context}: {e}"
             )
@@ -4058,7 +4130,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
             self.degradation_reason = None
             self.suggested_recovery_action = None
             registry.record_model_health("generative_naming", status="HEALTHY")
-        except Exception as e:
+        except _MODEL_LOAD_ERRORS as e:
             logging.error(f"Failed to load generative model via shared registry: {e}")
             if not is_prompt_dump_enabled():
                 fail_reason = prior_gguf_reason or str(e)
@@ -4094,7 +4166,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                 with open(target_path, "a", encoding="utf-8") as f:
                     f.write(scrubbed_prompt + "\n===PROMPT_END===\n")
                 return "Mock Generated Folder Name"
-            except Exception as e:
+            except (OSError, ValueError, RuntimeError) as e:
                 logging.warning(f"Failed to write prompt dump to '{dump_file}': {e}")
 
         prompt = scrub_inference_prompt(prompt)
@@ -4152,12 +4224,12 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                 torch.set_num_threads(
                     SharedModelRegistry.get_instance().get_thread_limit()
                 )
-        except (ImportError, Exception):
+        except (ImportError, OSError, RuntimeError, ValueError, AttributeError):
             torch = None
 
         try:
             from transformers import LogitsProcessorList
-        except (ImportError, Exception):
+        except (ImportError, OSError, RuntimeError, AttributeError):
             LogitsProcessorList = _LogitsProcessorList
 
         logits_processor = LogitsProcessorList()
@@ -4191,7 +4263,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
             for token_str, token_id in vocab.items():
                 if self._should_bias_token(token_str):
                     token_biases[token_id] = -100.0
-        except Exception:
+        except (AttributeError, RuntimeError, TypeError, ValueError):
             try:
                 vocab_size = getattr(tokenizer, "vocab_size", None)
                 if vocab_size is None:
@@ -4202,7 +4274,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                         token_str
                     ):
                         token_biases[token_id] = -100.0
-            except Exception as e:
+            except (AttributeError, RuntimeError, TypeError, ValueError) as e:
                 logging.error(f"Failed to build logit biases: {e}")
         return token_biases
 
@@ -4256,7 +4328,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                         embedding_manager.get_embedding(doc)
                         for doc in filtered_documents
                     ]
-                except Exception as e:
+                except _VECTOR_COMPUTE_ERRORS as e:
                     logging.error(f"Failed to generate embeddings: {e}")
                     cluster_vectors = []
 
@@ -4275,7 +4347,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                     ]
                     X = vectorizer.fit_transform(safe_docs)
                     cluster_vectors = [row.toarray()[0] for row in X]
-                except Exception as e:
+                except _VECTOR_COMPUTE_ERRORS as e:
                     logging.error(
                         f"Failed to generate TF-IDF vectors for coherence: {e}"
                     )
@@ -4348,7 +4420,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                                     and embedding_manager.validate_vector_dimension(v)
                                 ):
                                     historical_folder_vectors[folder].append(v)
-                        except Exception as e:
+                        except _DB_QUERY_ERRORS as e:
                             logging.error(
                                 f"Failed to query historical folder vectors: {e}"
                             )
@@ -4523,7 +4595,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                                         fallback_to_basename=True,
                                         folder_key="user_verified_target_path",
                                     )
-                    except Exception as e:
+                    except _VECTOR_COMPUTE_ERRORS as e:
                         logging.error(
                             f"Semantic historical matching failed in child process: {e}"
                         )
@@ -4573,7 +4645,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                             fallback_to_basename=False,
                             folder_key="target_path",
                         )
-                    except Exception as e:
+                    except (ValueError, TypeError, KeyError, AttributeError) as e:
                         logging.error(
                             f"Error formatting few_shot_context in child process fallback: {e}"
                         )
@@ -4765,7 +4837,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                                                     doc_snippets[
                                                         fp.replace("\\", "/")
                                                     ] = decrypted
-                                        except Exception as e:
+                                        except _DB_QUERY_ERRORS as e:
                                             logging.error(
                                                 f"Failed to fetch decrypted document snippets for semantic exemplars: {e}"
                                             )
@@ -4776,7 +4848,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                                         folder_key="user_verified_target_path",
                                         doc_snippets=doc_snippets,
                                     )
-                except Exception as e:
+                except _VECTOR_COMPUTE_ERRORS as e:
                     logging.error(f"Semantic historical matching failed: {e}")
                     top_examples = []
                     few_shot_context = ""
@@ -4817,7 +4889,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                             vectorizer = TfidfVectorizer(stop_words=stop_words_list)
                             analyzer = vectorizer.build_analyzer()
                             target_tokens = analyzer(target_text)
-                        except Exception:
+                        except _VECTOR_COMPUTE_ERRORS:
                             import re
 
                             target_tokens = re.findall(
@@ -4882,7 +4954,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                                     )
                                 if len(fallback_top_examples) >= 3:
                                     break
-                except Exception as e:
+                except _VECTOR_COMPUTE_ERRORS as e:
                     logging.error(
                         f"Incremental TF-IDF similarity calculation failed: {e}. Falling back to standard."
                     )
@@ -4917,7 +4989,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                                     )
                             if cache is not None:
                                 cache[db_examples_key] = historical_examples
-                        except Exception as e:
+                        except _DB_QUERY_ERRORS as e:
                             logging.error(
                                 f"Error reading historical documents from DB for fallback: {e}"
                             )
@@ -4936,7 +5008,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                         fallback_to_basename=False,
                         folder_key="target_path",
                     )
-                except Exception as e:
+                except (ValueError, TypeError, KeyError, AttributeError) as e:
                     logging.error(f"Error formatting few_shot_context: {e}")
 
         try:
@@ -5026,7 +5098,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                     combined_chars = "a-zA-Z0-9"
 
                 naming_grammar = f'root ::= word (" " word)? (" " word)? (" " word)?\nword ::= [{combined_chars}]+'
-            except Exception as e:
+            except (ValueError, TypeError, LookupError, RuntimeError) as e:
                 logging.error(
                     f"Failed to generate dynamic GBNF grammar, falling back to English ASCII: {e}"
                 )
@@ -5055,7 +5127,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
 
                 # Centralized secret, PII, and OS-level path sanitization
                 return self._sanitize_or_fallback_folder_name(name, documents)
-        except Exception as e:
+        except _WORKER_TASK_ERRORS as e:
             logging.error(f"Generative naming failed: {e}")
             return super()._get_cluster_keywords(documents)
 
@@ -5086,7 +5158,14 @@ class ClusteringRegistry:
                     strat = registry.get_clustering_strategy(name)
                     if strat is not None:
                         self._strategies[name] = strat
-                except Exception as e:
+                except (
+                    ImportError,
+                    OSError,
+                    RuntimeError,
+                    ValueError,
+                    TypeError,
+                    AttributeError,
+                ) as e:
                     logging.warning(
                         f"Error querying PluginRegistry for strategy '{name}': {e}"
                     )
