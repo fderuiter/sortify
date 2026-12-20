@@ -1359,11 +1359,13 @@ class SettingsModal(
             gguf_txt = f"Generative AI (GGUF): Ready ({gguf_name} + llama_cpp)"
             guidance_txt = ""
         elif gen_status == "MISSING_ML_EXTRA":
+            from app.core.model_registry import get_ml_extra_install_hint
+
             gguf_txt = "Generative AI (GGUF): Disabled — llama-cpp-python missing"
             guidance_txt = (
                 "Generative AI setup: local GGUF found via Model Manager "
                 "(GENERATIVE_MODEL_PATH), but llama_cpp is missing. "
-                "Install 'smart-autosorter[ml]' (uv sync --extra ml)."
+                f"Run: {get_ml_extra_install_hint()}."
             )
         elif gen_status == "INVALID_WEIGHTS":
             gguf_txt = "Generative AI (GGUF): Disabled — invalid local GGUF weights"
@@ -1373,12 +1375,14 @@ class SettingsModal(
                 "and install 'smart-autosorter[ml]'."
             )
         else:
+            from app.core.model_registry import get_ml_extra_install_hint
+
             gguf_txt = (
                 "Generative AI (GGUF): Disabled — local GGUF weights not configured"
             )
             guidance_txt = (
                 "Generative AI setup: open Model Manager to set GENERATIVE_MODEL_PATH "
-                "to a local .gguf file and install 'smart-autosorter[ml]' (uv sync --extra ml)."
+                f"to a local .gguf file and run {get_ml_extra_install_hint()}."
             )
         return onnx_txt, gguf_txt, guidance_txt
 

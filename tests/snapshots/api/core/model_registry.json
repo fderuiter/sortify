@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "1e6b5dff4b5521c477149daa99027432740e5b9d924e71614ed3b6995980853f"
+    "checksum": "cc3ed500dd6051ffe577f34fd46739dea31dd981b303edd679b72ffdd1e228de"
   },
   "classes": [
     {
@@ -471,6 +471,19 @@
     }
   ],
   "functions": [
+    {
+      "async": false,
+      "decorators": [],
+      "name": "get_ml_extra_install_hint",
+      "parameters": [
+        {
+          "annotation": "bool",
+          "default": "False",
+          "name": "include_alternatives"
+        }
+      ],
+      "returns": "str"
+    },
     {
       "async": false,
       "decorators": [],

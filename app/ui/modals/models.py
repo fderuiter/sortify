@@ -1608,8 +1608,10 @@ class ModelManagerModal(
                     lbl_ml.display = False
                 chk_prefetch.display = False
             else:
+                from app.core.model_registry import get_ml_extra_install_hint
+
                 lbl_ml.update(
-                    "ML extra absent: install 'smart-autosorter[ml]' (uv sync --extra ml); TF-IDF fallback active."
+                    f"ML extra absent: run {get_ml_extra_install_hint()}; TF-IDF fallback active."
                 )
                 lbl_ml.display = True
                 chk_prefetch.display = True
@@ -1968,10 +1970,12 @@ class ModelManagerModal(
             self.query_one("#chk-prefetch-without-runtime", Checkbox).value
         )
         if not is_onnxruntime_available() and not prefetch_override:
+            from app.core.model_registry import get_ml_extra_install_hint
+
             return (
                 False,
-                "Download skipped: optional 'onnxruntime' is not installed. Install "
-                "'smart-autosorter[ml]' (uv sync --extra ml) or check 'Prefetch ONNX weights "
+                "Download skipped: optional 'onnxruntime' is not installed. Run "
+                f"{get_ml_extra_install_hint()} or check 'Prefetch ONNX weights "
                 "without onnxruntime' to pre-stage weights.",
             )
         if self._commit_staged_ai_consent():

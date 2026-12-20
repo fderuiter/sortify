@@ -246,7 +246,7 @@ def test_audio_extractor_missing_whisper_reports_missing_cli_not_127(
     extractor = AudioExtractor()
     res = extractor.extract(str(wav_file), settings=settings)
     assert "not found" in res
-    assert "uv sync --extra ml" in res
+    assert "uv tool install 'smart-autosorter[ml]'" in res
     assert "code 127" not in res
 
     # Defense-in-depth: even if a subprocess exits 127, map to missing CLI message
@@ -293,13 +293,13 @@ def test_easyocr_and_whisper_readiness_and_model_cli_status(tmp_path, capsys):
         ocr_state = inspect_easyocr_runtime_state()
     assert ocr_state["ready"] is False
     assert ocr_state["weights_present"] is False
-    assert "uv sync --extra ml" in ocr_state["detail"]
+    assert "uv tool install 'smart-autosorter[ml]'" in ocr_state["detail"]
 
     with patch("shutil.which", return_value=None):
         whisper_state = inspect_whisper_runtime_state()
     assert whisper_state["ready"] is False
     assert whisper_state["status"] == "MISSING_WHISPER_AND_FFMPEG"
-    assert "uv sync --extra ml" in whisper_state["detail"]
+    assert "uv tool install 'smart-autosorter[ml]'" in whisper_state["detail"]
     assert "ffmpeg" in whisper_state["detail"].lower()
 
     settings = AppSettings(filepath=str(tmp_path / "settings.json"))

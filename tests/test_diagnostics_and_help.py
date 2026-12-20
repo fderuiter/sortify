@@ -1369,7 +1369,7 @@ def test_troubleshooting_help_modal_live_health_and_remediation_navigation(
                     "status": "fallback",
                     "remediation": {
                         "summary": "Install ml extra for EasyOCR.",
-                        "cli_command": "uv sync --extra ml",
+                        "cli_command": "uv tool install 'smart-autosorter[ml]'",
                         "tui_action": "open_model_manager",
                         "anchor": "model-download-failures",
                     },
@@ -1378,7 +1378,7 @@ def test_troubleshooting_help_modal_live_health_and_remediation_navigation(
                     "status": "missing",
                     "remediation": {
                         "summary": "Configure whisper and ffmpeg.",
-                        "cli_command": "uv sync --extra ml",
+                        "cli_command": "uv tool install 'smart-autosorter[ml]'",
                         "tui_action": "open_model_manager",
                         "anchor": "settings-configuration",
                     },

@@ -2125,9 +2125,11 @@ class AudioExtractor:
                     logging.error(
                         f"Whisper executable '{whisper_cmd}' not found on system."
                     )
+                    from app.core.model_registry import get_ml_extra_install_hint
+
                     return (
                         f"[STATUS:ERROR: Whisper CLI '{whisper_cmd}' not found. "
-                        "Install 'smart-autosorter[ml]' (uv sync --extra ml) and ensure 'whisper' is on PATH.]"
+                        f"Run: {get_ml_extra_install_hint()} and ensure 'whisper' is on PATH.]"
                     )
                 except Exception as e:
                     if dev != "cpu":
@@ -2301,12 +2303,14 @@ class AudioExtractor:
                     except subprocess.TimeoutExpired:
                         continue
                 if process.returncode == 127:
+                    from app.core.model_registry import get_ml_extra_install_hint
+
                     logging.error(
                         f"Whisper CLI '{whisper_cmd}' not found inside sandbox (exit code 127)."
                     )
                     return (
                         f"[STATUS:ERROR: Whisper CLI '{whisper_cmd}' not found. "
-                        "Install 'smart-autosorter[ml]' (uv sync --extra ml) and ensure 'whisper' is on PATH.]"
+                        f"Run: {get_ml_extra_install_hint()} and ensure 'whisper' is on PATH.]"
                     )
                 if process.returncode != 0:
                     logging.error(

@@ -109,18 +109,10 @@ Standalone binaries for Windows, macOS, and Linux (with `.sha256` checksums, Cyc
 
 **Package name note:** The Python distribution package name is `smart-autosorter`, which installs both the `sortify` and `smart-autosorter` CLI commands. Do not install the unrelated `sortify` package on PyPI. Prefer isolated tool installs (`uv tool install`, `pipx`, or `uvx`) over installing into a shared Python environment, as the `v0.1.0` wheel exposes the top-level `app` package.
 
-To run from source (or try the bundled `sandbox/demo_workspace` fixture directly), clone the repository with [uv](https://docs.astral.sh/uv/) (uv reads `.python-version` and installs Python 3.12 automatically):
+Preview the built-in 11-file demo workspace in any directory without cloning the repository, moving files, or downloading optional models:
 
 ```bash
-git clone https://github.com/fderuiter/sortify.git
-cd sortify
-uv sync
-```
-
-Preview the built-in demo workspace (`sandbox/demo_workspace`) without moving any files or downloading optional models:
-
-```bash
-uv run sortify scan --preset demo --decline-ai-consent --no-color
+uvx smart-autosorter scan --preset demo --decline-ai-consent --no-color
 ```
 
 Expected output:
@@ -160,30 +152,44 @@ Work/
     demo_tech.txt  [RULE: keyword "quarterly report"]
 ```
 
-Run the demo sort end-to-end in `sandbox/demo_workspace`, then roll every move back with `undo --latest`:
+Run the demo sort end-to-end, then roll every move back with `undo --latest`:
 
 ```bash
-uv run sortify --demo --decline-ai-consent --no-color
-uv run sortify undo --latest
+sortify --demo --decline-ai-consent --no-color
+sortify undo --latest
 ```
 
 Ready for interactive mode or a real folder?
 
 ```bash
-uv run sortify                            # launch the Textual TUI
-uv run sortify sort ~/Downloads --dry-run # preview a real folder without moving files
-uv run sortify sort ~/Downloads           # sort a real folder in place
-uv run sortify undo --latest              # roll back the most recent sort session
+sortify                            # launch the Textual TUI
+sortify sort ~/Downloads --dry-run # preview a real folder without moving files
+sortify sort ~/Downloads           # sort a real folder in place
+sortify undo --latest              # roll back the most recent sort session
 ```
 
 > [!TIP]
 > Always test new rules or folder layouts with `sortify scan <dir>` or `sort <dir> --dry-run` first. If you change your mind after a real run, `sortify undo --latest` replays the move ledger in reverse.
 
-For step-by-step offline CLI workflows using bundled fixtures and sample rule packs, see the workflow cookbooks:
+For step-by-step offline CLI workflows in isolated temporary workspaces, see the workflow cookbooks:
 
 - [Downloads Cleanup and Safe Rollback](docs/tutorials/cookbook_downloads_cleanup.md)
 - [Rule Migration and Export](docs/tutorials/cookbook_rule_migration.md)
 - [Background Daemon Monitoring](docs/tutorials/cookbook_daemon_monitoring.md)
+
+<details>
+<summary>Install from source (contributors)</summary>
+
+Clone the repository and install with [uv](https://docs.astral.sh/uv/) (uv reads `.python-version` and installs Python 3.12 automatically):
+
+```bash
+git clone https://github.com/fderuiter/sortify.git
+cd sortify
+uv sync
+uv run sortify --help
+```
+
+</details>
 
 <details>
 <summary>All 10 CLI subcommands</summary>
@@ -201,7 +207,7 @@ For step-by-step offline CLI workflows using bundled fixtures and sample rule pa
 | `model` | Check status, download, SHA-256 verify, or remove local ONNX model weights |
 | `config` | Inspect or update layered configuration values |
 
-Run `uv run sortify <subcommand> --help` for flags, profiles (`--profile`), and `--json` output options.
+Run `sortify <subcommand> --help` for flags, profiles (`--profile`), and `--json` output options.
 
 </details>
 

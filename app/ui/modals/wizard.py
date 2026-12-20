@@ -584,10 +584,12 @@ class WizardModal(ResponsiveModalScreen[None]):
             reason = bundle["detail"]
             if consent_enabled and not defer_download:
                 if not onnx_available:
+                    from app.core.model_registry import get_ml_extra_install_hint
+
                     return (
                         f"Model Status: [AI: Fallback] Unverified/incomplete weights ({reason}) — "
                         "skipping 80 MB download because 'onnxruntime' is absent; "
-                        "install 'smart-autosorter[ml]' (uv sync --extra ml) to enable semantic vectors "
+                        f"run {get_ml_extra_install_hint()} to enable semantic vectors "
                         "(local keyword/TF-IDF sorting is active)."
                     )
                 return (
@@ -600,11 +602,13 @@ class WizardModal(ResponsiveModalScreen[None]):
             )
         if consent_enabled and not defer_download:
             if not onnx_available:
+                from app.core.model_registry import get_ml_extra_install_hint
+
                 return (
                     "Model Status: [AI: Fallback] Missing local model weights — "
                     "skipping 80 MB download because 'onnxruntime' is not installed. "
-                    "Local keyword/TF-IDF sorting is active; install 'smart-autosorter[ml]' "
-                    "(uv sync --extra ml) to enable semantic vectors."
+                    f"Local keyword/TF-IDF sorting is active; run {get_ml_extra_install_hint()} "
+                    "to enable semantic vectors."
                 )
             return (
                 "Model Status: Missing local model weights — background download (~80 MB) "
@@ -1418,10 +1422,12 @@ class WizardModal(ResponsiveModalScreen[None]):
                 )
 
                 if not is_onnxruntime_available():
+                    from app.core.model_registry import get_ml_extra_install_hint
+
                     skip_msg = (
                         "Skipped ONNX model download ([AI: Fallback]): optional 'onnxruntime' "
-                        "is not installed. Local keyword/TF-IDF sorting is active; install "
-                        "'smart-autosorter[ml]' (uv sync --extra ml) for semantic vectors."
+                        "is not installed. Local keyword/TF-IDF sorting is active; run "
+                        f"{get_ml_extra_install_hint()} for semantic vectors."
                     )
                     logger.info(skip_msg)
                     self.announce(skip_msg)
