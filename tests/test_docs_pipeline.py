@@ -11,6 +11,7 @@ from scripts.generate_docs import (
     _format_key,
     audit_adr_status,
     audit_auto_merge_policy,
+    audit_contributor_uv_commands,
     audit_handwritten_docs,
     audit_model_hosts,
     audit_privacy_policy,
@@ -2699,3 +2700,96 @@ def test_generate_docs_check_no_build_and_build_reject_unsafe_mkdocs_yaml_before
             mock_mkdocs_build.assert_not_called()
             captured = capsys.readouterr()
             assert "Disallowed YAML tag" in captured.err
+
+
+def test_audit_contributor_uv_commands_clean():
+    """Verify repository contributor docs agree on uv sync --all-groups and valid uv run tools."""
+    assert audit_contributor_uv_commands() == []
+
+
+def test_audit_contributor_uv_commands_fails_on_dev_group_with_unscoped_mkdocs(
+    tmp_path,
+):
+    """Verify audit fails when a doc lists uv sync --group dev alongside unscoped uv run mkdocs serve."""
+    contributing = tmp_path / "CONTRIBUTING.md"
+    contributing.write_text(
+        "# Contributing\n\n"
+        "```bash\n"
+        "uv sync --group dev\n"
+        "uv run pytest -m 'not slow'\n"
+        "uv run mkdocs serve\n"
+        "```\n",
+        encoding="utf-8",
+    )
+    readme = tmp_path / "README.md"
+    readme.write_text(
+        "# Sortify\n\n```bash\nuv sync --all-groups\nuv run pytest\n```\n",
+        encoding="utf-8",
+    )
+    contributor = tmp_path / "contributor.md"
+    contributor.write_text(
+        "# Contributor Guide\n\n```bash\nuv sync --all-groups\nuv run pytest\n```\n",
+        encoding="utf-8",
+    )
+
+    errors = audit_contributor_uv_commands(
+        doc_paths=[str(contributing), str(readme), str(contributor)]
+    )
+    assert any(
+        "mkdocs" in e and "docs" in e and "uv sync --group dev" in e for e in errors
+    )
+    assert any("Conflicting primary 'uv sync' setup commands" in e for e in errors)
+
+    # Also verify audit_handwritten_docs surfaces the same failures
+    with patch(
+        "scripts.generate_docs.get_handwritten_docs",
+        return_value=[str(contributing), str(readme), str(contributor)],
+    ):
+        hw_errors = audit_handwritten_docs()
+        assert any("mkdocs" in e and "uv sync --group dev" in e for e in hw_errors)
+        assert any(
+            "Conflicting primary 'uv sync' setup commands" in e for e in hw_errors
+        )
+
+
+def test_audit_contributor_uv_commands_accepts_explicitly_scoped_group_and_ml_extra(
+    tmp_path,
+):
+    """Verify explicit --group docs on uv run passes and --extra ml does not trigger false conflicts."""
+    contributing = tmp_path / "CONTRIBUTING.md"
+    contributing.write_text(
+        "# Contributing\n\n"
+        "```bash\n"
+        "uv sync --group dev\n"
+        "uv sync --group dev --extra ml\n"
+        "uv run --group docs mkdocs serve\n"
+        "uv run pytest\n"
+        "```\n",
+        encoding="utf-8",
+    )
+    readme = tmp_path / "README.md"
+    readme.write_text(
+        "# Sortify\n\n```bash\nuv sync --group dev\nuv run sortify --help\n```\n",
+        encoding="utf-8",
+    )
+    contributor = tmp_path / "contributor.md"
+    contributor.write_text(
+        "# Contributor Guide\n\n```bash\nuv sync --group dev\nuv run python scripts/install_git_hooks.py\n```\n",
+        encoding="utf-8",
+    )
+
+    assert (
+        audit_contributor_uv_commands(
+            doc_paths=[str(contributing), str(readme), str(contributor)]
+        )
+        == []
+    )
+
+
+def test_audit_contributor_uv_commands_detects_missing_uv_sync(tmp_path):
+    """Verify audit flags a contributor doc that omits any uv sync command."""
+    doc = tmp_path / "CONTRIBUTING.md"
+    doc.write_text("# Contributing\n\n```bash\nuv run pytest\n```\n", encoding="utf-8")
+
+    errors = audit_contributor_uv_commands(doc_paths=[str(doc)])
+    assert any("missing primary 'uv sync' setup command" in e for e in errors)
