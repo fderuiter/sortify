@@ -21,6 +21,18 @@ from app.core.path_utils import scrub_user_home_paths
 _PACKAGE_SPEC_LOCK = threading.Lock()
 _PACKAGE_SPEC_CACHE: dict[tuple[str, tuple[str, ...], int], bool] = {}
 
+ML_EXTRA_INSTALL_COMMAND: str = "uv tool install 'smart-autosorter[ml]'"
+_ML_EXTRA_INSTALL_ALTERNATIVES: str = (
+    "uv tool install 'smart-autosorter[ml]' (or pipx install 'smart-autosorter[ml]')"
+)
+
+
+def get_ml_extra_install_hint(*, include_alternatives: bool = False) -> str:
+    """Return a concise, PyPI-compatible command hint for installing the optional ML extra."""
+    if include_alternatives:
+        return _ML_EXTRA_INSTALL_ALTERNATIVES
+    return ML_EXTRA_INSTALL_COMMAND
+
 
 def _is_package_spec_available(module_name: str) -> bool:
     """Check whether a module spec is discoverable without importing the module."""
@@ -152,7 +164,7 @@ def inspect_easyocr_runtime_state(settings: Any = None) -> dict[str, Any]:
         ready = False
         detail = (
             f"EasyOCR package not installed and no weights found in {display_dir}. "
-            "Install 'smart-autosorter[ml]' (uv sync --extra ml) and provision "
+            f"Run: {get_ml_extra_install_hint()} and provision "
             f"EasyOCR .pth weights into {display_dir} (or configure EasyOCR directory / EASYOCR_MODULE_PATH)."
         )
     elif not package_available:
@@ -160,7 +172,7 @@ def inspect_easyocr_runtime_state(settings: Any = None) -> dict[str, Any]:
         ready = False
         detail = (
             f"EasyOCR weights found in {display_dir}, but the 'easyocr' package is not installed. "
-            "Run 'uv sync --extra ml' to enable OCR."
+            f"Run: {get_ml_extra_install_hint()} to enable OCR."
         )
     else:
         status = "WEIGHTS_MISSING"
@@ -222,7 +234,7 @@ def inspect_whisper_runtime_state(settings: Any = None) -> dict[str, Any]:
         ready = False
         detail = (
             f"Whisper CLI ('{whisper_exe}') and FFmpeg ('{ffmpeg_exe}') not found. "
-            "Run 'uv sync --extra ml' to install openai-whisper and install FFmpeg "
+            f"Run: {get_ml_extra_install_hint()} to install openai-whisper and install FFmpeg "
             "via your OS package manager (e.g. apt/brew/winget install ffmpeg), or configure custom paths."
         )
     elif not whisper_available:
@@ -230,7 +242,7 @@ def inspect_whisper_runtime_state(settings: Any = None) -> dict[str, Any]:
         ready = False
         detail = (
             f"Whisper CLI ('{whisper_exe}') not found. "
-            "Run 'uv sync --extra ml' (installs openai-whisper) and ensure 'whisper' is on PATH or configured."
+            f"Run: {get_ml_extra_install_hint()} (installs openai-whisper) and ensure 'whisper' is on PATH or configured."
         )
     else:
         status = "MISSING_FFMPEG"

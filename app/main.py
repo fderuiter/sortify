@@ -925,9 +925,11 @@ def _prepare_cli_target_directory(
                 or getattr(settings, "AI_ASSISTED_NAMING", False)
             )
             if requested_ml:
+                from app.core.model_registry import get_ml_extra_install_hint
+
                 print(
                     "Warning: Machine learning features requested, but ML dependencies are not installed.\n"
-                    "To enable ML features, please install the 'ml' extra group: uv sync --extra ml (or pip install '.[ml]')\n"
+                    f"To enable ML features, run: {get_ml_extra_install_hint(include_alternatives=True)}\n"
                     "Proceeding in offline fallback mode.",
                     file=sys.stderr,
                 )

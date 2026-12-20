@@ -6,7 +6,11 @@ description: Offline CLI cookbook for registering watched folders, running dry-r
 
 This cookbook demonstrates how to register a folder for continuous background monitoring, verify a dry-run sweep with `daemon run-all --dry-run`, start a live watcher (`daemon start`), check watcher health (`daemon status`), and shut it down cleanly (`daemon stop`).
 
-All commands run offline (`--decline-ai-consent` and `PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring`) against an isolated temporary directory copied from `sandbox/dataset_golden` and isolated Sortify state directories (`AUTOSORTER_APP_DIR` and `SORTIFY_KEYS_DIR`), so no real user folders are watched or modified.
+All commands run offline (`--decline-ai-consent` and `PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring`) against an isolated temporary directory and isolated Sortify state directories (`AUTOSORTER_APP_DIR` and `SORTIFY_KEYS_DIR`), so no real user folders are watched or modified and no repository checkout is required.
+
+## Prerequisites
+
+- Install Sortify from PyPI (`uv tool install smart-autosorter` or `pipx install smart-autosorter`).
 
 ## 1. Create an Isolated Inbox Sandbox
 
@@ -17,7 +21,8 @@ export AUTOSORTER_APP_DIR="$SORTIFY_DAEMON_DIR/app"
 export SORTIFY_KEYS_DIR="$SORTIFY_DAEMON_DIR/keys"
 
 mkdir -p "$SORTIFY_DAEMON_DIR/inbox"
-cp sandbox/dataset_golden/* "$SORTIFY_DAEMON_DIR/inbox/"
+printf 'Quarterly invoice #1042 for consulting services.\n' > "$SORTIFY_DAEMON_DIR/inbox/invoice_q1.txt"
+printf 'item,amount\npaper,12\npens,5\n' > "$SORTIFY_DAEMON_DIR/inbox/supplies.csv"
 ```
 
 ## 2. Register the Watched Folder and Preview a Sweep
@@ -25,7 +30,7 @@ cp sandbox/dataset_golden/* "$SORTIFY_DAEMON_DIR/inbox/"
 Add the sandbox folder to `WATCH_DIRECTORIES` in the isolated settings store:
 
 ```bash
-uv run sortify daemon watch add "$SORTIFY_DAEMON_DIR/inbox" \
+sortify daemon watch add "$SORTIFY_DAEMON_DIR/inbox" \
   --decline-ai-consent --no-color
 ```
 
@@ -38,7 +43,7 @@ Added watched directory: /tmp/.../inbox
 Run a bounded one-shot dry-run sweep across all configured watch directories before starting a live watcher:
 
 ```bash
-uv run sortify daemon run-all --dry-run \
+sortify daemon run-all --dry-run \
   --decline-ai-consent --no-color
 ```
 
@@ -56,7 +61,7 @@ Pass `--json` to `daemon run-all --dry-run` for structured per-folder sweep outp
 Start an isolated watcher process for the sandbox inbox:
 
 ```bash
-uv run sortify daemon start "$SORTIFY_DAEMON_DIR/inbox" \
+sortify daemon start "$SORTIFY_DAEMON_DIR/inbox" \
   --decline-ai-consent --no-color
 ```
 
@@ -71,7 +76,7 @@ Daemon started (PID: <pid>) watching '/tmp/.../inbox'.
 Inspect the live watcher PID, uptime, queue depth, and active workers:
 
 ```bash
-uv run sortify daemon status "$SORTIFY_DAEMON_DIR/inbox" \
+sortify daemon status "$SORTIFY_DAEMON_DIR/inbox" \
   --decline-ai-consent --no-color
 ```
 
@@ -94,7 +99,7 @@ You can also inspect `daemon health`, `daemon metrics`, `daemon events`, or mana
 Shut down the sandbox watcher cleanly:
 
 ```bash
-uv run sortify daemon stop "$SORTIFY_DAEMON_DIR/inbox" \
+sortify daemon stop "$SORTIFY_DAEMON_DIR/inbox" \
   --decline-ai-consent --no-color
 ```
 

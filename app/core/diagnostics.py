@@ -453,9 +453,11 @@ def _probe_onnx_model_check(settings: Any) -> dict[str, Any]:
                 anchor="model-download-failures",
             )
         elif verified and not onnx_ready:
+            from app.core.model_registry import get_ml_extra_install_hint
+
             remediation = _build_remediation(
                 "ONNX weights are verified, but onnxruntime is missing; install the ml extra.",
-                cli_command="uv sync --extra ml",
+                cli_command=get_ml_extra_install_hint(),
                 tui_action="open_model_manager",
                 anchor="model-download-failures",
             )
@@ -524,10 +526,12 @@ def _probe_generative_naming_check(settings: Any) -> dict[str, Any]:
                 anchor="model-download-failures",
             )
         elif runtime_status == "MISSING_ML_EXTRA":
+            from app.core.model_registry import get_ml_extra_install_hint
+
             status = "fallback"
             remediation = _build_remediation(
                 "GGUF weights verified, but llama-cpp-python is missing; install the ml extra.",
-                cli_command="uv sync --extra ml",
+                cli_command=get_ml_extra_install_hint(),
                 tui_action="open_model_manager",
                 anchor="model-download-failures",
             )
@@ -598,10 +602,12 @@ def _probe_easyocr_check(settings: Any) -> dict[str, Any]:
                 anchor="model-download-failures",
             )
         else:
+            from app.core.model_registry import get_ml_extra_install_hint
+
             status = "fallback"
             remediation = _build_remediation(
                 "Install the ml extra and provision offline EasyOCR .pth weights to enable OCR.",
-                cli_command="uv sync --extra ml",
+                cli_command=get_ml_extra_install_hint(),
                 tui_action="open_model_manager",
                 anchor="model-download-failures",
             )
@@ -656,10 +662,12 @@ def _probe_whisper_check(settings: Any) -> dict[str, Any]:
                 anchor="settings-configuration",
             )
         elif not whisper_available:
+            from app.core.model_registry import get_ml_extra_install_hint
+
             status = "missing"
             remediation = _build_remediation(
                 "Install openai-whisper (ml extra) and configure whisper/ffmpeg paths in Model Manager.",
-                cli_command="uv sync --extra ml",
+                cli_command=get_ml_extra_install_hint(),
                 tui_action="open_model_manager",
                 anchor="settings-configuration",
             )

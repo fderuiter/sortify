@@ -124,10 +124,12 @@ def maybe_provision_model_for_cli_consent(
     prefetch_without_runtime = _flag_enabled(args, "prefetch_without_runtime")
     check_onnx = _resolve_downloader_attr("is_onnxruntime_available")
     if not check_onnx() and not prefetch_without_runtime:
+        from app.core.model_registry import get_ml_extra_install_hint
+
         skip_msg = (
             "Warning: Skipping automatic ONNX model download because optional 'onnxruntime' "
             "is not installed. Proceeding with local keyword/TF-IDF fallback. "
-            "Install 'smart-autosorter[ml]' (uv sync --extra ml) to enable semantic vectors, "
+            f"Run: {get_ml_extra_install_hint()} to enable semantic vectors, "
             "or pass '--prefetch-without-runtime' to pre-stage weights."
         )
         logger.warning(skip_msg)
@@ -427,10 +429,12 @@ def handle_model_command(args: argparse.Namespace, settings: AppSettings) -> boo
 
         check_onnx = _resolve_downloader_attr("is_onnxruntime_available")
         if not check_onnx() and not prefetch_without_runtime:
+            from app.core.model_registry import get_ml_extra_install_hint
+
             detail = (
                 "Skipped ONNX model download because optional 'onnxruntime' is not installed. "
-                "Local keyword/TF-IDF fallback is active. Install 'smart-autosorter[ml]' "
-                "(uv sync --extra ml) to enable semantic vectors, or pass "
+                f"Local keyword/TF-IDF fallback is active. Run: {get_ml_extra_install_hint()} "
+                "to enable semantic vectors, or pass "
                 "'--prefetch-without-runtime' to pre-stage weights for offline machines."
             )
             skipped_payload = {

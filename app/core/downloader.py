@@ -2075,12 +2075,14 @@ def inspect_generative_runtime_state(
             "verified and llama-cpp-python available."
         )
     elif gguf_valid and not llama_available:
+        from app.core.model_registry import get_ml_extra_install_hint
+
         ready = False
         status = "MISSING_ML_EXTRA"
         recovery_action = "INSTALL_ML_EXTRA"
         detail = (
             f"Local GGUF weights verified ({os.path.basename(gguf_file or 'model.gguf')}), "
-            "but llama-cpp-python is missing. Install 'smart-autosorter[ml]' (uv sync --extra ml)."
+            f"but llama-cpp-python is missing. Run: {get_ml_extra_install_hint()}."
         )
     else:
         ready = False

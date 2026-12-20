@@ -111,14 +111,17 @@ def check_ai_status(settings) -> tuple[bool, str | None]:
         ]
         marker_lite = any(c and os.path.exists(c) for c in lite_candidates)
 
+        from app.core.model_registry import get_ml_extra_install_hint
+
+        ml_hint = get_ml_extra_install_hint(include_alternatives=True)
         is_lite = os.environ.get("LITE_BUILD") == "1" or marker_lite
         if is_sandboxed and not is_lite:
             raise ValueError(
-                "Machine learning dependencies (PyTorch/EasyOCR) are missing in sandboxed execution. To enable ML features, install the 'ml' extra group: uv sync --extra ml or pip install '.[ml]'"
+                f"Machine learning dependencies (PyTorch/EasyOCR) are missing in sandboxed execution. To enable ML features, run: {ml_hint}"
             )
         return (
             False,
-            "Machine learning dependencies (PyTorch/EasyOCR) are not installed. Running in fallback state. To enable ML features, install the 'ml' extra group: uv sync --extra ml or pip install '.[ml]'",
+            f"Machine learning dependencies (PyTorch/EasyOCR) are not installed. Running in fallback state. To enable ML features, run: {ml_hint}",
         )
 
     from app.config import get_app_dir
