@@ -7,6 +7,7 @@ backwards compatibility against checked-in per-module API/CLI snapshot files und
 
 import argparse
 import ast
+import contextlib
 import difflib
 import json
 import os
@@ -80,8 +81,8 @@ def collect_tui_svg_snapshots(tests_dir=None):
                                         f"{snap_name}.svg",
                                     )
                                     svg_paths.add(os.path.realpath(svg_path))
-                except Exception:
-                    pass
+                except (OSError, UnicodeError, SyntaxError, ValueError):
+                    continue
 
     return svg_paths
 
@@ -98,7 +99,7 @@ def get_ast_value(node):
     """Safely extract literal values from AST nodes or fallback to unparsed code representation."""
     try:
         return ast.literal_eval(node)
-    except Exception:
+    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
         return ast.unparse(node)
 
 
@@ -259,7 +260,7 @@ def extract_module_signatures(file_path):
         with open(file_path, encoding="utf-8") as f:
             source = f.read()
         tree = ast.parse(source, filename=file_path)
-    except Exception as e:
+    except (OSError, UnicodeError, SyntaxError, ValueError) as e:
         print(f"Warning: Failed to parse AST for {file_path}: {e}", file=sys.stderr)
         return {"classes": [], "functions": []}
 
@@ -393,7 +394,14 @@ def _extract_cli_module_payload(full_path: str) -> dict:
         tree = ast.parse(source, filename=full_path)
         sigs = _extract_module_signatures_from_tree(tree)
         cli_calls = _extract_cli_from_tree(tree)
-    except Exception as e:
+    except (
+        OSError,
+        UnicodeError,
+        SyntaxError,
+        ValueError,
+        TypeError,
+        AttributeError,
+    ) as e:
         print(
             f"Warning: Failed to parse AST for {full_path}: {e}",
             file=sys.stderr,
@@ -932,7 +940,14 @@ def main():
             }
 
             if os.path.exists(snap_path) and not args.module_paths:
-                try:
+                with contextlib.suppress(
+                    OSError,
+                    UnicodeError,
+                    json.JSONDecodeError,
+                    ValueError,
+                    TypeError,
+                    KeyError,
+                ):
                     with open(snap_path, encoding="utf-8") as f:
                         existing_data = json.load(f)
                     is_v, _, existing_payload = verify_snapshot_integrity(
@@ -942,8 +957,6 @@ def main():
                         existing_payload, sort_keys=True
                     ) == json.dumps(payload, sort_keys=True):
                         continue
-                except Exception:
-                    pass
 
             os.makedirs(os.path.dirname(snap_path), exist_ok=True)
             with open(snap_path, "w", encoding="utf-8") as f:
@@ -994,7 +1007,7 @@ def main():
         try:
             with open(snap_path, encoding="utf-8") as f:
                 snapshot_data = json.load(f)
-        except Exception as e:
+        except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as e:
             print(
                 f"FAIL: Failed to parse snapshot JSON at {rel_snap}: {e}",
                 file=sys.stderr,

@@ -86,7 +86,7 @@ def main():
         subprocess.run(["uv", "--version"], capture_output=True, check=True)
         use_uv = True
         print("DEBUG: 'uv' is available, will run subprocesses via 'uv run python'")
-    except Exception as e:
+    except (subprocess.SubprocessError, OSError) as e:
         print(f"DEBUG: 'uv' is not available or failed: {e}")
 
     # Build the execution commands

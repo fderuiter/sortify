@@ -1480,7 +1480,7 @@ def test_is_browser_available_when_missing():
         assert is_browser_available(force_check=True) is False
 
     reset_browser_cache()
-    with patch("subprocess.run", side_effect=Exception("Browser launch error")):
+    with patch("subprocess.run", side_effect=OSError("Browser launch error")):
         assert is_browser_available(mmdc_cmd=["mmdc"], force_check=True) is False
 
 

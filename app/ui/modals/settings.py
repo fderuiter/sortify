@@ -8,10 +8,10 @@ import time
 from typing import Any, cast
 
 from textual import on
-from textual.app import ComposeResult
+from textual.app import AppError, ComposeResult, ScreenError
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
-from textual.css.query import NoMatches
+from textual.css.query import NoMatches, QueryError
 from textual.widgets import (
     Button,
     Input,
@@ -1531,7 +1531,9 @@ class SettingsModal(
             "#switch-ocr-gpu-enabled",
             "#switch-audio-gpu-enabled",
         ):
-            try:
+            with contextlib.suppress(
+                QueryError, AppError, ScreenError, RuntimeError, AttributeError
+            ):
                 sw = self.query_one(sw_id, Switch)
                 self._announced_switch_values[sw_id] = bool(sw.value)
                 self.watch(
@@ -1540,8 +1542,6 @@ class SettingsModal(
                     lambda val, sid=sw_id: self._announce_switch_toggle(sid, bool(val)),
                     init=False,
                 )
-            except Exception:
-                pass
         self.announce("Opened application settings dialog.")
 
     def _announce_switch_toggle(self, switch_id: str, value: bool) -> None:
@@ -1619,22 +1619,28 @@ class SettingsModal(
 
     @on(DensitySlider.Changed, "#slider-pdf-density-threshold")
     def _on_density_slider_changed(self, event: DensitySlider.Changed) -> None:
-        try:
+        with contextlib.suppress(
+            QueryError, AppError, ScreenError, RuntimeError, AttributeError, TypeError
+        ):
             inp = self.query_one("#input-pdf-density-threshold", Input)
             if inp.value != str(event.value):
                 inp.value = str(event.value)
-        except Exception:
-            pass
 
     @on(Input.Changed, "#input-pdf-density-threshold")
     def _on_density_input_changed(self, event: Input.Changed) -> None:
-        try:
+        with contextlib.suppress(
+            ValueError,
+            TypeError,
+            QueryError,
+            AppError,
+            ScreenError,
+            RuntimeError,
+            AttributeError,
+        ):
             val = int(event.value.strip())
             slider = self.query_one("#slider-pdf-density-threshold", DensitySlider)
             if slider.value != val and slider.min_value <= val <= slider.max_value:
                 slider.value = val
-        except Exception:
-            pass
 
     @on(Button.Pressed, "#btn-scrub-artifacts")
     def action_scrub_artifacts(self) -> None:

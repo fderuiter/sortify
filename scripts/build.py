@@ -562,7 +562,14 @@ def main(argv=None):
                     sys.exit(1)
                 else:
                     print(f"CPU-only PyTorch verified: {version}")
-            except Exception as e:
+            except (
+                ImportError,
+                OSError,
+                RuntimeError,
+                ValueError,
+                AttributeError,
+                TypeError,
+            ) as e:
                 print(f"Error during CPU-only PyTorch verification: {e}")
                 sys.exit(1)
 

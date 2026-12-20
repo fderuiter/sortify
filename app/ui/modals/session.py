@@ -16,7 +16,9 @@ from textual.containers import Horizontal, Vertical
 from textual.coordinate import Coordinate
 from textual.css.query import QueryError
 from textual.widgets import Button, Checkbox, DataTable, Input, Label, Select, Static
+from textual.widgets.data_table import CellDoesNotExist
 
+from app.core.exceptions import SortifyBaseError
 from app.core.path_utils import get_app_dir, scrub_user_home_paths
 from app.core.text_utils import sanitize_secret_patterns
 from app.ui.heading import Heading
@@ -628,18 +630,36 @@ class MultiSessionRecoveryModal(ResponsiveModalScreen[Any | None]):
         if not selected:
             return
         sid = selected.get("session_id", "Unknown")
+        from app.core.db_conn import DB_ERRORS
+
         app_clean = getattr(self.app, "_do_recovery_clean", None)
         if callable(app_clean):
             try:
                 app_clean(selected)
-            except Exception as e:
+            except (
+                SortifyBaseError,
+                *DB_ERRORS,
+                OSError,
+                ValueError,
+                TypeError,
+                RuntimeError,
+                LookupError,
+            ) as e:
                 logger.error(f"Error cleaning session {sid}: {e}")
         else:
             from app.core.session_catalog import forget_abandoned_session
 
             try:
                 forget_abandoned_session(selected)
-            except Exception as e:
+            except (
+                SortifyBaseError,
+                *DB_ERRORS,
+                OSError,
+                ValueError,
+                TypeError,
+                RuntimeError,
+                LookupError,
+            ) as e:
                 logger.error(f"Error cleaning session {sid}: {e}")
 
         self.announce(f"Cleaned session files for '{sid}'.")
@@ -1824,12 +1844,18 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
         """Toggle selection state for the currently focused table row."""
         dt = self.query_one("#rollback-items-table", DataTable)
         if dt.has_focus and dt.cursor_row is not None:
-            try:
+            with contextlib.suppress(
+                CellDoesNotExist,
+                QueryError,
+                LookupError,
+                ValueError,
+                TypeError,
+                RuntimeError,
+                AttributeError,
+            ):
                 row_key, _ = dt.coordinate_to_cell_key(Coordinate(dt.cursor_row, 0))
                 if row_key and row_key.value:
                     self._toggle_item_by_key(str(row_key.value))
-            except Exception:
-                pass
 
     def _toggle_item_by_key(self, key_str: str) -> None:
         target_id = None
@@ -3399,9 +3425,11 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
     ) -> None:
         """Execute session rollback asynchronously in background worker thread."""
         app_obj = getattr(self, "app", None)
-        try:
-            import sqlite3
+        import sqlite3
 
+        from app.core.db_conn import DB_ERRORS
+
+        try:
             from app.core.pipeline import (
                 RollbackOutcome,
                 SortPipeline,
@@ -3475,7 +3503,16 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     )
             else:
                 self._on_rollback_failure(session_id, outcome, refreshed_sessions)
-        except Exception as err:
+        except (
+            SortifyBaseError,
+            *DB_ERRORS,
+            sqlite3.Error,
+            OSError,
+            ValueError,
+            TypeError,
+            RuntimeError,
+            LookupError,
+        ) as err:
             if not (self.is_mounted or self.is_attached):
                 return
             from app.core.pipeline import RollbackOutcome
@@ -3587,12 +3624,12 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
             )
 
         self.announce(msg)
-        try:
+        with contextlib.suppress(
+            AppError, ScreenError, QueryError, RuntimeError, LookupError, AttributeError
+        ):
             from app.ui.notifications import notify
 
             notify(msg, type=notif_type)
-        except Exception:
-            pass
 
         self.query_one("#btn-cancel", Button).disabled = False
         self.query_one("#btn-export", Button).disabled = False
@@ -3631,12 +3668,12 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
 
         msg = f"Undo failed for session {session_id[:8]}...: {display_error}"
         self.announce(msg)
-        try:
+        with contextlib.suppress(
+            AppError, ScreenError, QueryError, RuntimeError, LookupError, AttributeError
+        ):
             from app.ui.notifications import notify
 
             notify(msg, type="error")
-        except Exception:
-            pass
 
         self.query_one("#btn-cancel", Button).disabled = False
         self.query_one("#btn-export", Button).disabled = False

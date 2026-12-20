@@ -1815,10 +1815,19 @@ def test_check_release_changes_skips_tool_only_pyproject_and_builds_packaging_ed
             f'"{sample_path}" = {{ {sample_rule} = {sample_ceiling + 1}',
             1,
         )
+        ruff_ceiling_removal_edit = "\n".join(
+            line
+            for line in base_pyproject.splitlines()
+            if not line.startswith(f'"{sample_path}" = ')
+        ) + ("\n" if base_pyproject.endswith("\n") else "")
     else:
         ruff_ceiling_edit = base_pyproject.replace(
             "[tool.sortify.ruff-exception-ceilings]\n",
             '[tool.sortify.ruff-exception-ceilings]\n"app/ui/example.py" = { BLE001 = 1 }\n',
+        )
+        ruff_ceiling_removal_edit = base_pyproject.replace(
+            "[tool.ruff.lint.per-file-ignores]\n",
+            '[tool.ruff.lint.per-file-ignores]\n"app/ui/example.py" = ["BLE001"]\n',
         )
 
     # Tool-only edits in lint/type/test/coverage/ratchet tables do NOT affect packaging
@@ -1846,9 +1855,7 @@ def test_check_release_changes_skips_tool_only_pyproject_and_builds_packaging_ed
         ),
         base_pyproject.replace('"app/core/mover.py" = 74', '"app/core/mover.py" = 76'),
         ruff_ceiling_edit,
-        base_pyproject.replace('"scripts/test_cli.py" = { BLE001 = 1 }\n', "").replace(
-            '"scripts/test_cli.py" = ["BLE001"]\n', ""
-        ),
+        ruff_ceiling_removal_edit,
     ]
     for edited in tool_only_edits:
         assert edited != base_pyproject

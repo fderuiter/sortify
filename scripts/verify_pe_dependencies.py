@@ -7,8 +7,11 @@ and native components is either a standard Windows system DLL or present in the 
 """
 
 import argparse
+import struct
 import sys
 from pathlib import Path
+
+import pefile
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -240,7 +243,13 @@ def verify_pe_dependencies(
 
         try:
             machine, imported_dlls = inspect_pe_binary(pe_file)
-        except Exception as e:
+        except (
+            pefile.PEFormatError,
+            OSError,
+            ValueError,
+            TypeError,
+            struct.error,
+        ) as e:
             print(
                 f"Error: Failed to parse PE binary '{rel_pe_path}': {e}",
                 file=sys.stderr,
