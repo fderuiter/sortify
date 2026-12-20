@@ -185,7 +185,7 @@ Clone the repository and install with [uv](https://docs.astral.sh/uv/) (uv reads
 ```bash
 git clone https://github.com/fderuiter/sortify.git
 cd sortify
-uv sync
+uv sync --all-groups
 uv run sortify --help
 ```
 
@@ -225,7 +225,7 @@ uv tool install 'smart-autosorter[ml]'
 # or with pipx:
 pipx install 'smart-autosorter[ml]' --pip-args="--extra-index-url https://download.pytorch.org/whl/cpu"
 # or from a source checkout:
-uv sync --extra ml
+uv sync --all-groups --extra ml
 ```
 
 If you install the `ml` extra directly with `pip` on Linux or Windows, pass `--extra-index-url https://download.pytorch.org/whl/cpu` because `pip` ignores `tool.uv.sources` in `pyproject.toml`:
@@ -292,7 +292,7 @@ Current focus areas:
 
 ## Contributing
 
-Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) for the full hook list, baseline update commands, and pull request conventions. The short version:
+Contributions are welcome. New contributors can start with the [5-Minute Quickstart](CONTRIBUTING.md#5-minute-quickstart) and [First PR and Good First Issues](CONTRIBUTING.md#first-pr-and-good-first-issues) track in [CONTRIBUTING.md](CONTRIBUTING.md). The short version:
 
 ```bash
 uv sync --all-groups

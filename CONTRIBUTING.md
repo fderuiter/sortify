@@ -1,19 +1,21 @@
 # Contributing
 
-Thanks for helping improve Sortify. This guide covers setting up a checkout, the checks every change has to pass, and how pull requests are reviewed.
+Thanks for helping improve Sortify. This guide starts with a 5-minute setup and beginner PR track, followed by full command, hook, and baseline-sync references.
 
-## Setup
+## 5-Minute Quickstart
 
 You need [uv](https://docs.astral.sh/uv/). It reads `.python-version` and installs Python 3.12 if you don't have it.
 
 ```bash
 git clone https://github.com/fderuiter/sortify.git
 cd sortify
-uv sync --group dev                          # app + dev group (add --group docs or --group build when needed)
+uv sync --all-groups                         # app + dev, docs, and build groups
 uv run python scripts/install_git_hooks.py   # install hooks (skips cleanly if Git sets core.hooksPath)
+uv run pytest -m "not slow"                  # run the fast test suite
+uv run mkdocs serve                          # preview the docs site at http://127.0.0.1:8000
 ```
 
-Add `--extra ml` to `uv sync` if you work on OCR, audio transcription, embeddings or LLM naming. Those libraries are imported lazily, so everything else runs without them.
+Add `--extra ml` to `uv sync --all-groups` if you work on OCR, audio transcription, embeddings or LLM naming. Those libraries are imported lazily, so everything else runs without them.
 
 Dependency groups (PEP 735, in `pyproject.toml`):
 
@@ -23,7 +25,29 @@ Dependency groups (PEP 735, in `pyproject.toml`):
 | `docs` | MkDocs site build |
 | `build` | PyInstaller executables (`scripts/build.py`) |
 
+## First PR and Good First Issues
+
+New to the repository? Browse open beginner-friendly issues on GitHub:
+
+- [Good first issues](https://github.com/fderuiter/sortify/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
+- [Help wanted issues](https://github.com/fderuiter/sortify/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22)
+
+Low-risk starter areas if you want to pick up a small first contribution:
+
+- **Documentation fixes:** typos, broken examples, or clearer explanations in `README.md`, `CONTRIBUTING.md`, and `docs/`.
+- **Unit tests:** edge-case test coverage in `tests/` for core utilities, rules, or CLI options.
+- **Small CLI helpers:** isolated formatting, help text, or validation improvements in `app/cli/`.
+
+Starter PR workflow:
+
+1. Create a feature branch from `main` (the `no-commit-to-branch` hook blocks commits on `main`).
+2. Make a focused change and run `uv run pytest -m "not slow"` plus `uv run python scripts/generate_docs.py --check --no-build --local-only`.
+3. Open a pull request using the lightweight **Docs and Starter PR Track** at the top of `.github/pull_request_template.md`.
+
 ## Everyday commands
+
+<details>
+<summary>Full everyday command reference (tests, linters, validators, and docs preview)</summary>
 
 ```bash
 uv run smart-autosorter --demo          # end-to-end sort in sandbox/demo_workspace (undo with `undo --latest`)
@@ -52,9 +76,14 @@ uv run mkdocs serve                     # preview the docs site at http://127.0.
 
 Headless runs probe an unavailable OS keyring at most once (within a 2-second timeout) before falling back to local `.key` files, `python -m app.ui.catalog --audit-only` defaults `PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring` automatically when unset, and `sandbox_cli.py` runs inside `sandbox/` without writing to `$HOME`. You can still set `PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring` in CI to skip backend discovery upfront.
 
+</details>
+
 ## What the hooks and CI check
 
-`.pre-commit-config.yaml` runs offline `uv run --no-sync` local hooks (with `verify-offline-lockfile` on `uv run --no-project`; run individual hygiene hooks via `uv run pre-commit run <hook-id> --all-files`): file hygiene (`pre-commit-hooks`), ruff (lint, format, and exception ceilings), staged and non-ignored working-tree secret detection (`gitleaks-dir` via `scripts/run_secret_scan.py` with `.gitleaks.toml`, delegating to `gitleaks` when installed on `PATH` and running parallel offline Python credential/entropy rules with `.cache/sortify-hooks/` content-hash caching otherwise; pass `--no-cache` for clean runs), workflow linting (`actionlint` provisioned via `actionlint-py` and executed by `scripts/run_actionlint.py` with `.github/actionlint.yaml`, falling back to offline YAML checks when `actionlint` is absent or `--offline` is passed), ty (3-OS type check via `ty-check` on staged Python/config files plus `ty-check-deletions` for staged `git rm` deletions), main-branch ruleset validation (`validate-ruleset`), parallel headless TUI catalog accessibility (`audit-tui-catalog`), offline lockfile verification (`verify-offline-lockfile`), plus the repo's own read-only validators in `scripts/` across the repository:
+`.pre-commit-config.yaml` runs offline `uv run --no-sync` local hooks (with `verify-offline-lockfile` on `uv run --no-project`; run individual hygiene hooks via `uv run pre-commit run <hook-id> --all-files`): file hygiene (`pre-commit-hooks`), ruff (lint, format, and exception ceilings), staged and non-ignored working-tree secret detection (`gitleaks-dir` via `scripts/run_secret_scan.py` with `.gitleaks.toml`, delegating to `gitleaks` when installed on `PATH` and running parallel offline Python credential/entropy rules with `.cache/sortify-hooks/` content-hash caching otherwise; pass `--no-cache` for clean runs), workflow linting (`actionlint` provisioned via `actionlint-py` and executed by `scripts/run_actionlint.py` with `.github/actionlint.yaml`, falling back to offline YAML checks when `actionlint` is absent or `--offline` is passed), ty (3-OS type check via `ty-check` on staged Python/config files plus `ty-check-deletions` for staged `git rm` deletions), main-branch ruleset validation (`validate-ruleset`), parallel headless TUI catalog accessibility (`audit-tui-catalog`), offline lockfile verification (`verify-offline-lockfile`), plus the repo's own read-only validators in `scripts/` across the repository.
+
+<details>
+<summary>Pre-commit hook reference table</summary>
 
 | Hook | Script | Fails when |
 |---|---|---|
@@ -78,11 +107,16 @@ Headless runs probe an unavailable OS keyring at most once (within a 2-second ti
 | `validate-release-notes` | `uv run --no-sync python scripts/validate_release_notes.py` | `README.md`, `docs/*.md`, or `docs/releases/*.md` recommends installing the unrelated `sortify` PyPI package instead of `[project].name` (`smart-autosorter`), or a release-note `pip` `[ml]` command omits `--extra-index-url https://download.pytorch.org/whl/cpu` |
 | `audit-tui-catalog` | `uv run --no-sync python -m app.ui.catalog --audit-only` | a registered Textual screen or modal in `app/ui/catalog.py` fails parallel headless accessibility checks (`inspect_tui_component`) |
 
+</details>
+
 CI (`.github/workflows/ci.yml`) runs the same checks, a dependency audit and secret scan, then the test suite on Linux (`ubuntu-latest`); cross-OS full test coverage on Windows and macOS runs nightly in `.github/workflows/maintenance.yml`, and cross-OS packaging runs in `.github/workflows/release.yml`. The fast suite must keep coverage of `app/` at 70% or above (`--cov-fail-under` in `ci.yml`, including branch coverage). The modules that move, undo and encrypt files must also stay above their own floors in `[tool.sortify.coverage-floors]` in `pyproject.toml`, checked by `scripts/check_coverage_floors.py`. Raise a floor when your tests raise its module. Tests run with a synchronous stand-in for the database write queue; mark a test `@pytest.mark.real_db_worker` to run it against the real asynchronous queue. The aggregate `Required CI` job is the merge gate.
 
 ## Updating baselines
 
 Read-only `--check` and `--verify` commands never overwrite tracked files on disk. When you change a baseline on purpose, run the explicit sync command and commit the result so reviewers can see the diff:
+
+<details>
+<summary>Baseline sync commands (config, Dependabot, docs, signatures, snapshots, ty, diagrams)</summary>
 
 - **Configuration schema:** `uv run python scripts/validate_config.py --sync` rewrites `app/config_schema.json` from `app/config.py`.
 - **Dependabot 0.x isolation groups:** `uv run python scripts/validate_lockfile_contracts.py --sync-dependabot` updates sorted 0.x package lists in `.github/dependabot.yml` from `uv.lock`.
@@ -91,6 +125,8 @@ Read-only `--check` and `--verify` commands never overwrite tracked files on dis
 - **TUI snapshots:** `UPDATE_SNAPSHOTS=1 uv run pytest tests/test_visual_snapshots.py -n 0` (rewrites baselines and removes any stale `.svg.actual` files; TUI snapshots run in `uv run pytest -m "not slow"`), then commit `tests/snapshots/tui_svg/`.
 - **Test type-check ceilings:** `uv run python scripts/check_ty_warnings.py --sync-baseline` rewrites `tests/ty_baseline.json` with deterministic `(file, rule)` ceilings across `linux`, `darwin`, and `win32`.
 - **Diagrams:** edit the spec in `scripts/diagram_schema.py`, then run `uv run python scripts/diagram_toolchain.py build` and commit the `.mmd` and `.svg` files in `docs/assets/diagrams/`. Rendering needs Node and mermaid-cli (`npm install -g @mermaid-js/mermaid-cli`, which also fetches the headless Chrome it uses). Without it the build keeps the existing SVGs and warns that a changed diagram is stale.
+
+</details>
 
 ## Code conventions
 

@@ -21,11 +21,14 @@ uv run python scripts/install_git_hooks.py
 
 Add `--extra ml` to also install the optional OCR, audio and embedding libraries.
 
-Once the setup is complete, verify your environment by running the test suite:
+Once the setup is complete, verify your environment by running the fast test suite or previewing the docs site:
 
 ```bash
 uv run pytest -m "not slow"
+uv run mkdocs serve
 ```
+
+New to the repository? Follow the [5-Minute Quickstart](https://github.com/fderuiter/sortify/blob/main/CONTRIBUTING.md#5-minute-quickstart) and pick a starter task from the [First PR and Good First Issues](https://github.com/fderuiter/sortify/blob/main/CONTRIBUTING.md#first-pr-and-good-first-issues) track in `CONTRIBUTING.md`.
 
 ## CLI Demo Mode
 

@@ -986,7 +986,7 @@ def get_handwritten_docs():
         "SECURITY.md",
     }
     docs = []
-    for root_file in ["README.md", "PRIVACY.md"]:
+    for root_file in ["README.md", "PRIVACY.md", "CONTRIBUTING.md"]:
         if os.path.exists(root_file):
             docs.append(root_file)
 
@@ -1669,6 +1669,386 @@ def audit_user_guide_cli_scopes(
     return errors
 
 
+CONTRIBUTOR_SETUP_DOCS: tuple[str, ...] = (
+    "CONTRIBUTING.md",
+    "README.md",
+    "docs/contributor.md",
+)
+
+_PACKAGE_EXECUTABLE_ALIASES: dict[str, tuple[str, ...]] = {
+    "actionlint-py": ("actionlint",),
+    "pre-commit-hooks": (),
+}
+
+_UV_SYNC_VALUE_FLAGS = frozenset(
+    {
+        "--group",
+        "--only-group",
+        "--extra",
+        "--python",
+        "-p",
+        "--directory",
+        "--project",
+        "--index-url",
+        "--extra-index-url",
+        "--index",
+        "--default-index",
+        "--cache-dir",
+        "--exclude-newer",
+        "--python-preference",
+        "-C",
+    }
+)
+
+_UV_RUN_VALUE_FLAGS = frozenset(
+    {
+        "--group",
+        "--only-group",
+        "--extra",
+        "--with",
+        "--with-requirements",
+        "--python",
+        "-p",
+        "--directory",
+        "--project",
+        "--env-file",
+        "--index-url",
+        "--extra-index-url",
+        "--index",
+        "--default-index",
+        "--script",
+        "--from",
+        "--cache-dir",
+        "--exclude-newer",
+        "--python-preference",
+        "-C",
+    }
+)
+
+
+def _normalize_dist_name(requirement: str) -> str | None:
+    """Extract and PEP-503 normalize the distribution name from a requirement string."""
+    match = re.match(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)", requirement)
+    if not match:
+        return None
+    return re.sub(r"[-_.]+", "-", match.group(1)).lower()
+
+
+def _load_pyproject_uv_executables(
+    pyproject_path: Path,
+) -> tuple[set[str], dict[str, set[str]]]:
+    """Load base and dependency-group CLI executables declared in pyproject.toml."""
+    import tomllib
+
+    data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+    project = data.get("project", {})
+    scripts = project.get("scripts", {}) if isinstance(project, dict) else {}
+    dependencies = project.get("dependencies", []) if isinstance(project, dict) else []
+
+    base_executables: set[str] = {"python", "python3"}
+    if isinstance(scripts, dict):
+        base_executables.update(str(name) for name in scripts)
+    if isinstance(dependencies, list):
+        for req in dependencies:
+            if isinstance(req, str):
+                norm = _normalize_dist_name(req)
+                if norm:
+                    base_executables.add(norm)
+
+    raw_groups = data.get("dependency-groups", {})
+    group_executables: dict[str, set[str]] = {}
+    if isinstance(raw_groups, dict):
+        for group_name, entries in raw_groups.items():
+            if not isinstance(group_name, str) or not isinstance(entries, list):
+                continue
+            execs: set[str] = set()
+            for entry in entries:
+                if isinstance(entry, str):
+                    norm = _normalize_dist_name(entry)
+                    if not norm:
+                        continue
+                    aliases = _PACKAGE_EXECUTABLE_ALIASES.get(norm)
+                    if aliases is None:
+                        execs.add(norm)
+                    else:
+                        execs.update(aliases)
+            group_executables[group_name] = execs
+
+        # Resolve PEP 735 {include-group = "..."} references if present.
+        for group_name, entries in raw_groups.items():
+            if not isinstance(group_name, str) or not isinstance(entries, list):
+                continue
+            for entry in entries:
+                if isinstance(entry, dict) and "include-group" in entry:
+                    included = entry["include-group"]
+                    if isinstance(included, str) and included in group_executables:
+                        group_executables[group_name].update(
+                            group_executables[included]
+                        )
+
+    return base_executables, group_executables
+
+
+def _extract_uv_shell_commands(content: str) -> list[str]:
+    """Extract shell command segments mentioning uv sync or uv run from Markdown."""
+    commands: list[str] = []
+    in_fence = False
+    is_shell_fence = False
+    shell_lines: list[str] = []
+    prose_lines: list[str] = []
+
+    for line in content.splitlines():
+        fence_match = re.match(r"^\s*```(\S*)\s*$", line)
+        if fence_match:
+            if not in_fence:
+                in_fence = True
+                lang = fence_match.group(1).lower()
+                is_shell_fence = lang in ("", "bash", "sh", "shell")
+                shell_lines = []
+            else:
+                if is_shell_fence and shell_lines:
+                    joined = re.sub(r"\\\r?\n", " ", "\n".join(shell_lines))
+                    for raw_line in joined.splitlines():
+                        stripped = raw_line.strip()
+                        if not stripped or stripped.startswith("#"):
+                            continue
+                        for segment in re.split(r"\s*(?:&&|\|\||;)\s*", stripped):
+                            seg = segment.strip()
+                            if seg and ("uv sync" in seg or "uv run" in seg):
+                                commands.append(seg)
+                in_fence = False
+                is_shell_fence = False
+                shell_lines = []
+            continue
+
+        if in_fence:
+            if is_shell_fence:
+                shell_lines.append(line)
+        else:
+            prose_lines.append(line)
+
+    prose = "\n".join(prose_lines)
+    for inline in re.findall(r"`([^`\n]+)`", prose):
+        for segment in re.split(r"\s*(?:&&|\|\||;)\s*", inline):
+            seg = segment.strip()
+            if seg and ("uv sync" in seg or "uv run" in seg):
+                commands.append(seg)
+
+    return commands
+
+
+def _strip_leading_env_assignments(tokens: list[str]) -> list[str]:
+    """Strip leading KEY=VALUE shell environment assignments from tokenized commands."""
+    idx = 0
+    while idx < len(tokens) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[idx]):
+        idx += 1
+    return tokens[idx:]
+
+
+def _parse_uv_sync_tokens(
+    tokens: list[str], all_groups: set[str]
+) -> tuple[str, set[str]]:
+    """Parse a tokenized `uv sync` command into (canonical_primary_cmd, synced_groups)."""
+    all_groups_flag = False
+    no_dev = False
+    explicit_groups: set[str] = set()
+    only_groups: set[str] = set()
+
+    idx = 2
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok == "--all-groups":
+            all_groups_flag = True
+        elif tok == "--no-dev":
+            no_dev = True
+        elif tok == "--group" and idx + 1 < len(tokens):
+            explicit_groups.add(tokens[idx + 1])
+            idx += 1
+        elif tok.startswith("--group="):
+            explicit_groups.add(tok.split("=", 1)[1])
+        elif tok == "--only-group" and idx + 1 < len(tokens):
+            only_groups.add(tokens[idx + 1])
+            idx += 1
+        elif tok.startswith("--only-group="):
+            only_groups.add(tok.split("=", 1)[1])
+        elif tok in _UV_SYNC_VALUE_FLAGS and idx + 1 < len(tokens):
+            idx += 1
+        idx += 1
+
+    if all_groups_flag:
+        return "uv sync --all-groups", set(all_groups)
+
+    if only_groups:
+        canonical = "uv sync " + " ".join(
+            f"--only-group {g}" for g in sorted(only_groups)
+        )
+        return canonical, set(only_groups)
+
+    default_dev = {"dev"} if (not no_dev and "dev" in all_groups) else set()
+    if explicit_groups:
+        parts = ["uv", "sync"]
+        if no_dev:
+            parts.append("--no-dev")
+        for g in sorted(explicit_groups):
+            parts.extend(["--group", g])
+        return " ".join(parts), set(explicit_groups) | default_dev
+
+    if no_dev:
+        return "uv sync --no-dev", set()
+    return "uv sync", default_dev
+
+
+def _parse_uv_run_tokens(
+    tokens: list[str],
+) -> tuple[str | None, set[str], bool]:
+    """Parse a tokenized `uv run` command into (executable, scoped_groups, scoped_all)."""
+    scoped_all = False
+    scoped_groups: set[str] = set()
+
+    idx = 2
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok == "--":
+            idx += 1
+            break
+        if tok == "--all-groups":
+            scoped_all = True
+        elif tok == "--group" and idx + 1 < len(tokens):
+            scoped_groups.add(tokens[idx + 1])
+            idx += 1
+        elif tok.startswith("--group="):
+            scoped_groups.add(tok.split("=", 1)[1])
+        elif tok == "--only-group" and idx + 1 < len(tokens):
+            scoped_groups.add(tokens[idx + 1])
+            idx += 1
+        elif tok.startswith("--only-group="):
+            scoped_groups.add(tok.split("=", 1)[1])
+        elif tok in ("-m", "--module"):
+            return "python", scoped_groups, scoped_all
+        elif tok in _UV_RUN_VALUE_FLAGS and idx + 1 < len(tokens):
+            idx += 1
+        elif tok.startswith("-"):
+            pass
+        else:
+            return Path(tok).name, scoped_groups, scoped_all
+        idx += 1
+
+    if idx < len(tokens):
+        return Path(tokens[idx]).name, scoped_groups, scoped_all
+    return None, scoped_groups, scoped_all
+
+
+def audit_contributor_uv_commands(
+    doc_paths: list[str] | tuple[str, ...] | None = None,
+    pyproject_path: str | Path = "pyproject.toml",
+) -> list[str]:
+    """Audit `uv sync` parity and `uv run` executables across contributor setup docs."""
+    import shlex
+
+    errors: list[str] = []
+    targets = list(CONTRIBUTOR_SETUP_DOCS if doc_paths is None else doc_paths)
+    pyproj = Path(pyproject_path)
+    if not pyproj.exists():
+        return [f"Missing pyproject.toml for uv command audit: {pyproj.as_posix()}"]
+
+    try:
+        base_executables, group_executables = _load_pyproject_uv_executables(pyproj)
+    except (OSError, ValueError) as exc:
+        return [f"Could not parse {pyproj.as_posix()} for uv command audit: {exc}"]
+
+    all_groups = set(group_executables.keys())
+    primary_sync_by_doc: dict[str, str] = {}
+
+    for raw_doc_path in targets:
+        p = Path(raw_doc_path)
+        label = p.as_posix()
+        if not p.exists():
+            errors.append(f"Missing contributor setup document: {label}")
+            continue
+        try:
+            content = p.read_text(encoding="utf-8")
+        except OSError as exc:
+            errors.append(f"Could not read contributor setup document {label}: {exc}")
+            continue
+
+        sync_commands: dict[str, set[str]] = {}
+        run_commands: list[tuple[str, str, set[str], bool]] = []
+
+        for raw_cmd in _extract_uv_shell_commands(content):
+            try:
+                tokens = shlex.split(raw_cmd, comments=True)
+            except ValueError:
+                continue
+            tokens = _strip_leading_env_assignments(tokens)
+            if len(tokens) < 2 or tokens[0] != "uv":
+                continue
+
+            subcmd = tokens[1]
+            if subcmd == "sync":
+                canonical, synced_groups = _parse_uv_sync_tokens(tokens, all_groups)
+                sync_commands[canonical] = synced_groups
+            elif subcmd == "run":
+                executable, scoped_groups, scoped_all = _parse_uv_run_tokens(tokens)
+                if executable is not None:
+                    run_commands.append(
+                        (raw_cmd, executable, scoped_groups, scoped_all)
+                    )
+
+        if not sync_commands:
+            errors.append(f"{label}: missing primary 'uv sync' setup command")
+            doc_synced_groups: set[str] = set()
+        else:
+            if len(sync_commands) > 1:
+                errors.append(
+                    f"{label}: conflicting 'uv sync' commands declared "
+                    f"({', '.join(sorted(sync_commands))})"
+                )
+            primary_cmd = sorted(sync_commands)[0]
+            primary_sync_by_doc[label] = primary_cmd
+            doc_synced_groups = set.intersection(*sync_commands.values())
+
+        for raw_cmd, executable, scoped_groups, scoped_all in run_commands:
+            effective_groups = (
+                set(all_groups) if scoped_all else (doc_synced_groups | scoped_groups)
+            )
+            available = set(base_executables)
+            for grp in effective_groups:
+                available.update(group_executables.get(grp, set()))
+
+            if executable not in available:
+                provider_groups = sorted(
+                    grp
+                    for grp, execs in group_executables.items()
+                    if executable in execs
+                )
+                synced_desc = (
+                    primary_sync_by_doc[label]
+                    if label in primary_sync_by_doc
+                    else "no 'uv sync' command"
+                )
+                if provider_groups:
+                    errors.append(
+                        f"{label}: '{raw_cmd}' requires executable '{executable}' "
+                        f"(provided by dependency group(s): {', '.join(provider_groups)}), "
+                        f"which is not installed by '{synced_desc}'"
+                    )
+                else:
+                    errors.append(
+                        f"{label}: '{raw_cmd}' references unknown executable '{executable}' "
+                        f"not declared in {pyproj.as_posix()}"
+                    )
+
+    if len(set(primary_sync_by_doc.values())) > 1:
+        summary = ", ".join(
+            f"{doc} -> '{cmd}'" for doc, cmd in sorted(primary_sync_by_doc.items())
+        )
+        errors.append(
+            f"Conflicting primary 'uv sync' setup commands across contributor docs: {summary}"
+        )
+
+    return errors
+
+
 def audit_handwritten_docs(local_only: bool = True):
     """Audit external links and relative codebase path references in handwritten docs."""
     import re
@@ -1768,6 +2148,19 @@ def audit_handwritten_docs(local_only: bool = True):
             errors.extend(
                 audit_user_guide_cli_scopes(content=content, doc_path=doc_path)
             )
+
+    # 8. Contributor setup uv sync / uv run consistency check
+    contributor_docs = [
+        doc_path
+        for doc_path in handwritten_docs
+        if (
+            os.path.basename(doc_path) in ("CONTRIBUTING.md", "README.md")
+            or doc_path.replace("\\", "/").endswith("docs/contributor.md")
+            or os.path.basename(doc_path) == "contributor.md"
+        )
+    ]
+    if contributor_docs:
+        errors.extend(audit_contributor_uv_commands(doc_paths=contributor_docs))
 
     return errors
 
