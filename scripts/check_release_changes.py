@@ -78,6 +78,7 @@ PACKAGING_SORTIFY_SUBTABLES: frozenset[str] = frozenset()
 # Allowlisted sub-tables under [tool.sortify] that hold only lint/test/type ratchets.
 NON_PACKAGING_SORTIFY_SUBTABLES = frozenset(
     {
+        "broad-suppress-ceilings",
         "coverage-floors",
         "ruff-exception-ceilings",
         "ty-warning-ceilings",

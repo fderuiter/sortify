@@ -148,7 +148,7 @@ def test_grammar_compilation_fail_fast_cached():
 
     with patch.dict("sys.modules", {"llama_cpp": mock_llama_module}):
         with patch("llama_cpp.LlamaGrammar.from_string") as mock_from_string:
-            mock_from_string.side_effect = Exception("Syntax error in grammar")
+            mock_from_string.side_effect = ValueError("Syntax error in grammar")
 
             input_queue.put(task_invalid_1)
             input_queue.put(task_invalid_2)
