@@ -11,6 +11,8 @@
 <p>Local, offline-first file organizer that sorts folders by rules and content clustering, with full undo.</p>
 
 <p>
+  <a href="https://pypi.org/project/smart-autosorter/"><img src="https://img.shields.io/pypi/v/smart-autosorter?style=flat" alt="PyPI version" /></a>
+  <a href="https://github.com/fderuiter/sortify/releases"><img src="https://img.shields.io/github/v/release/fderuiter/sortify?style=flat" alt="GitHub Release" /></a>
   <a href="https://github.com/fderuiter/sortify/actions/workflows/ci.yml"><img src="https://github.com/fderuiter/sortify/actions/workflows/ci.yml/badge.svg?event=pull_request" alt="CI Pipeline" /></a>
   <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.12%2B-0178d4?style=flat" alt="Python 3.12+" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-1a7f37?style=flat" alt="License GPL-3.0-only" /></a>

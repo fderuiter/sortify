@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 name = "smart-autosorter"
 version = "0.1.0"
 description = "Local, offline-first document organizer that sorts folders by rules and content clustering"
-readme = "README.md"
+dynamic = ["readme"]
 requires-python = ">=3.12,<4"
 license = "GPL-3.0-only"
 license-files = ["LICENSE"]
@@ -91,6 +91,18 @@ smart-autosorter = "app.main:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["app"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/app",
+    "/hatch_build.py",
+    "/LICENSE",
+    "/pyproject.toml",
+    "/README.md",
+]
+
+[tool.hatch.metadata.hooks.custom]
+path = "hatch_build.py"
 
 [tool.ruff]
 line-length = 88
@@ -242,7 +254,7 @@ build = [
 # Contributor tooling under `scripts/` is audited separately by
 # `scripts/check_dependencies.py` with `dev`, `docs`, and `build` allowed.
 known_first_party = ["app", "scripts", "sandbox_cli"]
-extend_exclude = ["^scripts/"]
+extend_exclude = ["^scripts/", "^hatch_build\\.py$"]
 
 [tool.deptry.package_module_name_map]
 llama-cpp-python = "llama_cpp"
