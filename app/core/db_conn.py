@@ -151,10 +151,8 @@ def _close_evicted_connection(key, conn):
     for rk in [k for k, v in _raw_key_to_abs.items() if (v, k[1]) == key]:
         _raw_key_to_abs.pop(rk, None)
     if conn:
-        try:
+        with contextlib.suppress(*_SUPPRESSED_CONN_ERRORS):
             conn.close()
-        except Exception:
-            pass
 
 
 _connection_cache = BoundedMemoryCache(max_size=50, on_evict=_close_evicted_connection)
@@ -207,10 +205,8 @@ def clear_connection_cache(only_current_and_inactive: bool = True):
                 conn = _connection_cache.pop(key, None)
                 if conn:
                     should_collect = True
-                    try:
+                    with contextlib.suppress(*_SUPPRESSED_CONN_ERRORS):
                         conn.close()
-                    except Exception:
-                        pass
             for rk in [
                 k
                 for k in _raw_key_to_abs
@@ -220,13 +216,11 @@ def clear_connection_cache(only_current_and_inactive: bool = True):
         else:
             for k, conn in _connection_cache.items():
                 try:
-                    try:
+                    with contextlib.suppress(*_SUPPRESSED_CONN_ERRORS):
                         conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-                    except Exception:
-                        pass
                     conn.close()
-                except Exception:
-                    pass
+                except _SUPPRESSED_CONN_ERRORS as exc:
+                    logger.debug("Ignoring connection close error for %s: %s", k, exc)
             _connection_cache.clear()
             _raw_key_to_abs.clear()
             with _path_locks_lock:
@@ -247,10 +241,8 @@ def clear_dead_thread_connections():
             if thread_id not in active_thread_ids:
                 conn = _connection_cache.pop(key, None)
                 if conn:
-                    try:
+                    with contextlib.suppress(*_SUPPRESSED_CONN_ERRORS):
                         conn.close()
-                    except Exception:
-                        pass
         for rk in [k for k in _raw_key_to_abs if k[1] not in active_thread_ids]:
             _raw_key_to_abs.pop(rk, None)
 
@@ -429,8 +421,8 @@ def _open_connection_unlocked(db_path: str, abs_path: str, cache_key):
     try:
         if os.path.exists(abs_path) and os.path.getsize(abs_path) > 0:
             db_existed = True
-    except Exception:
-        pass
+    except OSError as exc:
+        logger.debug("Could not stat database path %s: %s", abs_path, exc)
 
     from contextlib import closing
 
@@ -446,7 +438,7 @@ def _open_connection_unlocked(db_path: str, abs_path: str, cache_key):
                     with closing(conn.cursor()) as cursor:
                         pragma_val = _format_pragma_key(raw_key)
                         cursor.execute(f"PRAGMA key = {pragma_val}")
-                except Exception as pragma_err:
+                except (*DB_ERRORS, OSError, RuntimeError, ValueError) as pragma_err:
                     logger.warning(
                         f"PRAGMA key configuration encountered error in fallback context: {pragma_err}"
                     )
@@ -511,10 +503,8 @@ def _open_connection_unlocked(db_path: str, abs_path: str, cache_key):
 
     except Exception as e:
         if conn:
-            try:
+            with contextlib.suppress(*_SUPPRESSED_CONN_ERRORS):
                 conn.close()
-            except Exception:
-                pass
 
         err_msg_lower = str(e).lower()
         is_sqlite_or_db_err = _is_sqlite_or_db_error(e)
@@ -550,8 +540,12 @@ def _open_connection_unlocked(db_path: str, abs_path: str, cache_key):
                                 with open(sidecar, "rb") as f_in:
                                     with open(f"{temp_db_path}{ext}", "wb") as f_out:
                                         f_out.write(f_in.read())
-                            except Exception:
-                                pass
+                            except OSError as sidecar_err:
+                                logger.debug(
+                                    "Skipping sidecar copy %s during decryption probe: %s",
+                                    sidecar,
+                                    sidecar_err,
+                                )
 
                     temp_conn = None
                     assert sqlite3 is not None
@@ -572,7 +566,7 @@ def _open_connection_unlocked(db_path: str, abs_path: str, cache_key):
                             timeout=5.0,
                         )
                         determined_is_decryption_err = False
-                    except Exception as temp_e:
+                    except _SUPPRESSED_CONN_ERRORS as temp_e:
                         temp_err_msg = str(temp_e).lower()
                         if _is_decryption_exception(temp_e) or (
                             "disk i/o error" in temp_err_msg
@@ -580,10 +574,8 @@ def _open_connection_unlocked(db_path: str, abs_path: str, cache_key):
                             determined_is_decryption_err = True
                     finally:
                         if temp_conn:
-                            try:
+                            with contextlib.suppress(*_SUPPRESSED_CONN_ERRORS):
                                 temp_conn.close()
-                            except Exception:
-                                pass
                             temp_conn = None
 
                     is_decryption_err = determined_is_decryption_err
@@ -592,9 +584,18 @@ def _open_connection_unlocked(db_path: str, abs_path: str, cache_key):
                         from app.core.resilient_file_ops import resilient_rmtree
 
                         resilient_rmtree(temp_dir, ignore_errors=True)
-                    except Exception:
-                        pass
-            except Exception:
+                    except (ImportError, OSError, RuntimeError) as cleanup_err:
+                        logger.debug(
+                            "Failed to clean up temp decryption probe dir %s: %s",
+                            temp_dir,
+                            cleanup_err,
+                        )
+            except (OSError, RuntimeError, *DB_ERRORS) as probe_err:
+                logger.debug(
+                    "Temp database decryption probe aborted for %s: %s",
+                    db_path,
+                    probe_err,
+                )
                 is_decryption_err = False
 
         # Clear all local variables to break traceback-held reference cycles on Windows GHA
@@ -624,10 +625,8 @@ def _open_connection_unlocked(db_path: str, abs_path: str, cache_key):
     with _cache_lock:
         if cache_key in _connection_cache:
             if conn:
-                try:
+                with contextlib.suppress(*_SUPPRESSED_CONN_ERRORS):
                     conn.close()
-                except Exception:
-                    pass
             return _connection_cache[cache_key]
         _connection_cache[cache_key] = conn
         return conn

@@ -12,10 +12,14 @@ import pytest
 import yaml
 
 from scripts.check_ruff_exception_ceilings import (
+    BROAD_SUPPRESS_RULE,
     REPO_ROOT,
     SOURCE_ROOTS,
     check,
+    check_broad_suppress,
     check_per_file_ignores,
+    find_broad_suppress_violations,
+    load_broad_suppress_ceilings,
     load_ceilings,
     main,
 )
@@ -403,3 +407,163 @@ def test_ci_and_precommit_register_ruff_exception_ceilings() -> None:
     )
     assert ceiling_step is not None
     assert "--github-annotations" in ceiling_step["run"]
+
+
+@pytest.mark.parametrize(
+    ("source", "expected_snippet"),
+    [
+        (
+            "import contextlib\n"
+            "def f():\n"
+            "    with contextlib.suppress(Exception):\n"
+            "        pass\n",
+            "contextlib.suppress(Exception)",
+        ),
+        (
+            "import contextlib\n"
+            "def f():\n"
+            "    with contextlib.suppress(BaseException):\n"
+            "        pass\n",
+            "contextlib.suppress(BaseException)",
+        ),
+        (
+            "from contextlib import suppress\n"
+            "def f():\n"
+            "    with suppress(Exception):\n"
+            "        pass\n",
+            "contextlib.suppress(Exception)",
+        ),
+        (
+            "from contextlib import suppress\n"
+            "def f():\n"
+            "    with suppress(BaseException):\n"
+            "        pass\n",
+            "contextlib.suppress(BaseException)",
+        ),
+        (
+            "import contextlib as cl\n"
+            "def f():\n"
+            "    with cl.suppress(OSError, Exception):\n"
+            "        pass\n",
+            "contextlib.suppress(Exception)",
+        ),
+        (
+            "from contextlib import suppress as sup\n"
+            "def f():\n"
+            "    with sup(ValueError, BaseException):\n"
+            "        pass\n",
+            "contextlib.suppress(BaseException)",
+        ),
+        (
+            "import builtins, contextlib\n"
+            "def f():\n"
+            "    with contextlib.suppress(builtins.Exception):\n"
+            "        pass\n",
+            "contextlib.suppress(builtins.Exception)",
+        ),
+    ],
+)
+def test_find_broad_suppress_detects_all_broad_forms(
+    tmp_path: Path, source: str, expected_snippet: str
+) -> None:
+    mod = tmp_path / "app" / "sample.py"
+    mod.parent.mkdir(parents=True)
+    mod.write_text(source, encoding="utf-8")
+
+    findings = find_broad_suppress_violations(tmp_path)
+    assert len(findings) == 1
+    assert findings[0]["code"] == BROAD_SUPPRESS_RULE
+    assert findings[0]["filename"] == "app/sample.py"
+    assert expected_snippet in findings[0]["message"]
+
+
+def test_find_broad_suppress_allows_typed_suppress_and_ignores_tests(
+    tmp_path: Path,
+) -> None:
+    app_mod = tmp_path / "app" / "typed.py"
+    app_mod.parent.mkdir(parents=True)
+    app_mod.write_text(
+        "import contextlib\n"
+        "from contextlib import suppress\n"
+        "def ok():\n"
+        "    with contextlib.suppress(OSError, ValueError):\n"
+        "        pass\n"
+        "    with suppress(KeyError):\n"
+        "        pass\n",
+        encoding="utf-8",
+    )
+    test_mod = tmp_path / "tests" / "test_ok.py"
+    test_mod.parent.mkdir(parents=True)
+    test_mod.write_text(
+        "from contextlib import suppress\nwith suppress(Exception):\n    pass\n",
+        encoding="utf-8",
+    )
+
+    assert find_broad_suppress_violations(tmp_path) == []
+
+
+def test_check_broad_suppress_ratchet_and_ceiling_loader(tmp_path: Path) -> None:
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text(
+        '[tool.sortify.broad-suppress-ceilings]\n"app/legacy.py" = 0\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="positive integer"):
+        load_broad_suppress_ceilings(pyproject)
+
+    mod = tmp_path / "app" / "legacy.py"
+    mod.parent.mkdir(parents=True)
+    mod.write_text(
+        "import contextlib\nwith contextlib.suppress(Exception):\n    pass\n",
+        encoding="utf-8",
+    )
+    findings = find_broad_suppress_violations(tmp_path)
+
+    # Unlisted file with broad suppress fails
+    unlisted_failures = check_broad_suppress(findings, {}, repo_root=tmp_path)
+    assert any(
+        "app/legacy.py (BROAD_SUPPRESS): 1 broad contextlib.suppress violation(s) exceeds its ceiling of 0"
+        in f
+        for f in unlisted_failures
+    )
+
+    # Matching ceiling passes
+    assert (
+        check_broad_suppress(findings, {"app/legacy.py": 1}, repo_root=tmp_path) == []
+    )
+
+    # Stale higher ceiling prompts lowering
+    stale_failures = check_broad_suppress(
+        findings, {"app/legacy.py": 2}, repo_root=tmp_path
+    )
+    assert any("lower app/legacy.py to 1" in f for f in stale_failures)
+
+    # Zero findings with active ceiling prompts removal
+    zero_failures = check_broad_suppress([], {"app/legacy.py": 1}, repo_root=tmp_path)
+    assert any("remove app/legacy.py" in f for f in zero_failures)
+
+
+def test_main_rejects_broad_suppress_and_emits_github_annotation(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text(
+        "[tool.ruff.lint.per-file-ignores]\n"
+        '"scripts/*" = ["D"]\n\n'
+        "[tool.sortify.ruff-exception-ceilings]\n",
+        encoding="utf-8",
+    )
+    mod = tmp_path / "app" / "bypass.py"
+    mod.parent.mkdir(parents=True)
+    mod.write_text(
+        "from contextlib import suppress\n\n"
+        "def hide() -> None:\n"
+        "    with suppress(Exception):\n"
+        "        int('bad')\n",
+        encoding="utf-8",
+    )
+
+    assert main(["prog", "--github-annotations"], repo_root=tmp_path) == 1
+    out = capsys.readouterr().out
+    assert "::error file=app/bypass.py,title=ruff exception ceiling::" in out
+    assert "BROAD_SUPPRESS" in out

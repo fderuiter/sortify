@@ -47,7 +47,7 @@ def _parse_embedded_datetime(raw: Any) -> datetime | None:
     if isinstance(raw, datetime):
         dt = raw
         if dt.tzinfo is not None:
-            with contextlib.suppress(Exception):
+            with contextlib.suppress(OSError, OverflowError, ValueError):
                 dt = dt.astimezone().replace(tzinfo=None)
             if dt.tzinfo is not None:
                 dt = dt.replace(tzinfo=None)
@@ -129,7 +129,9 @@ def extract_embedded_date(file_path: str | os.PathLike[str]) -> datetime | None:
                 exif = img.getexif() if hasattr(img, "getexif") else None
                 exif_ifd: dict[Any, Any] = {}
                 if exif:
-                    with contextlib.suppress(Exception):
+                    with contextlib.suppress(
+                        AttributeError, KeyError, TypeError, ValueError, OSError
+                    ):
                         if hasattr(exif, "get_ifd"):
                             exif_ifd = dict(exif.get_ifd(0x8769) or {})
                     # Priority: DateTimeOriginal (36867), DateTimeDigitized (36868), DateTime (306)
@@ -1315,15 +1317,21 @@ class PdfExtractor:
                                 return bitmap.to_pil()
                             finally:
                                 if hasattr(bitmap, "close"):
-                                    with contextlib.suppress(Exception):
+                                    with contextlib.suppress(
+                                        OSError, RuntimeError, AttributeError, TypeError
+                                    ):
                                         bitmap.close()
                         finally:
                             if hasattr(page, "close"):
-                                with contextlib.suppress(Exception):
+                                with contextlib.suppress(
+                                    OSError, RuntimeError, AttributeError, TypeError
+                                ):
                                     page.close()
                 finally:
                     if hasattr(pdf, "close"):
-                        with contextlib.suppress(Exception):
+                        with contextlib.suppress(
+                            OSError, RuntimeError, AttributeError, TypeError
+                        ):
                             pdf.close()
         except Exception as e:
             logging.warning(

@@ -952,7 +952,7 @@ class FileRenamerEngine:
                 norm_after = os.path.normpath(after_sep).replace("\\", "/")
                 doc_by_norm.setdefault(norm_after, raw_txt)
             if base_dir and os.path.isabs(str(raw_fp)):
-                with contextlib.suppress(Exception):
+                with contextlib.suppress(OSError, ValueError, TypeError):
                     rel_fp = safe_relpath(str(raw_fp), base_dir).replace("\\", "/")
                     if not rel_fp.startswith(".."):
                         doc_by_norm.setdefault(

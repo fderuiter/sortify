@@ -156,13 +156,13 @@ def _get_compiled_home_patterns(
     if home_dir_str:
         home_dirs.append(home_dir_str)
 
-    # Reached from the log filter, which must never raise: stay blind here.
-    with contextlib.suppress(Exception):
+    # Reached from the log filter, which must never raise on malformed environments.
+    with contextlib.suppress(OSError, RuntimeError, ValueError):
         ph = str(Path.home())
         if ph and ph not in home_dirs:
             home_dirs.append(ph)
 
-    with contextlib.suppress(Exception):
+    with contextlib.suppress(OSError, RuntimeError, ValueError):
         eu = os.path.expanduser("~")
         if eu and eu not in home_dirs:
             home_dirs.append(eu)
@@ -223,7 +223,7 @@ def _get_compiled_home_patterns(
             + r"[\/\\]+".join([re.escape(p) for p in body_parts])
             + r"(?=[\\/]|[^a-zA-Z0-9_-]|$)"
         )
-        with contextlib.suppress(Exception):
+        with contextlib.suppress(re.error, TypeError, ValueError):
             patterns.append(re.compile(pattern_str, flags=re.IGNORECASE))
 
     return tuple(patterns)

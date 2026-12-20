@@ -19,6 +19,7 @@ Usage: uv run python scripts/check_ruff_exception_ceilings.py [ruff_report.json]
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import shutil
 import subprocess
@@ -33,6 +34,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SOURCE_ROOTS: tuple[str, ...] = ("app", "scripts", ".agents", "sandbox_cli.py")
 EXCEPTION_RULES: tuple[str, ...] = ("BLE001", "S110", "SIM105")
 EXCEPTION_RULE_SET = frozenset(EXCEPTION_RULES)
+BROAD_SUPPRESS_RULE = "BROAD_SUPPRESS"
+BROAD_EXCEPTION_NAMES = frozenset({"Exception", "BaseException"})
 WILDCARD_CHARS = frozenset({"*", "?", "["})
 
 
@@ -114,6 +117,268 @@ def load_ceilings(pyproject: Path) -> dict[str, dict[str, int]]:
             parsed_rules[rule] = limit
         ceilings[norm_path] = parsed_rules
     return ceilings
+
+
+def load_broad_suppress_ceilings(pyproject: Path) -> dict[str, int]:
+    """Load per-file ceilings for legacy broad contextlib.suppress(Exception|BaseException) calls."""
+    with open(pyproject, "rb") as fh:
+        config = tomllib.load(fh)
+    raw = config.get("tool", {}).get("sortify", {}).get("broad-suppress-ceilings", {})
+    if not isinstance(raw, dict):
+        raise ValueError(
+            "[tool.sortify.broad-suppress-ceilings] must be a table mapping file paths "
+            "to positive integers"
+        )
+
+    ceilings: dict[str, int] = {}
+    for path, limit in raw.items():
+        norm_path = str(path).replace("\\", "/")
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+            raise ValueError(
+                f"{norm_path}: broad-suppress ceiling must be a positive integer, "
+                f"got {limit!r}"
+            )
+        ceilings[norm_path] = limit
+    return ceilings
+
+
+def _extract_broad_exception_name(node: ast.expr) -> str | None:
+    if isinstance(node, ast.Name) and node.id in BROAD_EXCEPTION_NAMES:
+        return node.id
+    if (
+        isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "builtins"
+        and node.attr in BROAD_EXCEPTION_NAMES
+    ):
+        return f"builtins.{node.attr}"
+    if isinstance(node, ast.Starred) and isinstance(node.value, (ast.Tuple, ast.List)):
+        for elt in node.value.elts:
+            found = _extract_broad_exception_name(elt)
+            if found is not None:
+                return found
+    return None
+
+
+def _collect_broad_suppress_in_source(
+    source: str, norm_path: str
+) -> list[dict[str, Any]]:
+    """Return synthetic diagnostic records for broad contextlib.suppress calls in a Python source string."""
+    try:
+        tree = ast.parse(source, filename=norm_path)
+    except SyntaxError as exc:
+        return [
+            {
+                "code": None,
+                "message": f"Failed to parse syntax while scanning contextlib.suppress: {exc.msg}",
+                "filename": norm_path,
+                "location": {"row": exc.lineno or 1, "column": exc.offset or 1},
+            }
+        ]
+
+    contextlib_aliases: set[str] = set()
+    suppress_aliases: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "contextlib":
+                    contextlib_aliases.add(alias.asname or "contextlib")
+        elif isinstance(node, ast.ImportFrom) and node.module == "contextlib":
+            for alias in node.names:
+                if alias.name == "suppress":
+                    suppress_aliases.add(alias.asname or "suppress")
+
+    if not contextlib_aliases and not suppress_aliases:
+        return []
+
+    findings: list[dict[str, Any]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        is_suppress_call = (
+            isinstance(node.func, ast.Name) and node.func.id in suppress_aliases
+        ) or (
+            isinstance(node.func, ast.Attribute)
+            and node.func.attr == "suppress"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id in contextlib_aliases
+        )
+
+        if not is_suppress_call:
+            continue
+
+        broad_args: list[str] = []
+        for arg in node.args:
+            found = _extract_broad_exception_name(arg)
+            if found is not None:
+                broad_args.append(found)
+        if broad_args:
+            args_label = ", ".join(broad_args)
+            findings.append(
+                {
+                    "code": BROAD_SUPPRESS_RULE,
+                    "message": (
+                        f"Do not use broad contextlib.suppress({args_label}); "
+                        "narrow to specific exception types or log the failure"
+                    ),
+                    "filename": norm_path,
+                    "location": {
+                        "row": getattr(node, "lineno", 1),
+                        "column": getattr(node, "col_offset", 0) + 1,
+                    },
+                }
+            )
+    findings.sort(
+        key=lambda item: (item["location"]["row"], item["location"]["column"])
+    )
+    return findings
+
+
+def find_broad_suppress_violations(
+    repo_root: Path,
+    targets: Sequence[str] = SOURCE_ROOTS,
+) -> list[dict[str, Any]]:
+    """Scan non-test Python files under ``targets`` for broad contextlib.suppress calls."""
+    root = repo_root.resolve()
+    findings: list[dict[str, Any]] = []
+    seen_paths: set[Path] = set()
+
+    for target in targets:
+        target_path = root / target
+        if not target_path.exists():
+            continue
+        if target_path.is_file():
+            py_files = [target_path] if target_path.suffix == ".py" else []
+        else:
+            py_files = sorted(target_path.rglob("*.py"))
+
+        for py_file in py_files:
+            resolved = py_file.resolve()
+            if resolved in seen_paths:
+                continue
+            seen_paths.add(resolved)
+            norm_path = _normalize_path(str(resolved), root)
+            if _is_tests_path(norm_path):
+                continue
+            try:
+                source = py_file.read_text(encoding="utf-8")
+            except OSError as exc:
+                findings.append(
+                    {
+                        "code": None,
+                        "message": f"Failed to read file while scanning contextlib.suppress: {exc}",
+                        "filename": norm_path,
+                        "location": {"row": 1, "column": 1},
+                    }
+                )
+                continue
+            if "suppress" not in source:
+                continue
+            findings.extend(_collect_broad_suppress_in_source(source, norm_path))
+
+    return findings
+
+
+def check_broad_suppress(
+    findings: Sequence[Mapping[str, Any]],
+    ceilings: Mapping[str, int] | None = None,
+    repo_root: Path | None = None,
+    *,
+    enforce_ratchet: bool = True,
+) -> list[str]:
+    """Return failure messages for broad contextlib.suppress(Exception|BaseException) violations or stale ceilings."""
+    root = (repo_root or REPO_ROOT).resolve()
+    normalized_ceilings: dict[str, int] = {
+        _normalize_path(path, root): int(limit)
+        for path, limit in (ceilings or {}).items()
+    }
+
+    failures: list[str] = []
+    forbidden_modules: set[str] = set()
+    for module in sorted(normalized_ceilings):
+        if _is_wildcard_pattern(module):
+            forbidden_modules.add(module)
+            failures.append(
+                f"{module}: wildcard paths are forbidden in "
+                "[tool.sortify.broad-suppress-ceilings]"
+            )
+        elif _is_tests_path(module):
+            forbidden_modules.add(module)
+            failures.append(
+                f"{module}: ceilings are forbidden for tests/ in "
+                "[tool.sortify.broad-suppress-ceilings]"
+            )
+
+    counts: Counter[str] = Counter()
+    diagnostics_by_module: defaultdict[str, list[str]] = defaultdict(list)
+
+    for item in findings:
+        raw_path = str(item.get("filename", "<unknown>"))
+        norm_path = _normalize_path(raw_path, root)
+        if _is_tests_path(norm_path):
+            continue
+        code = item.get("code")
+        formatted = _format_diagnostic(item, norm_path)
+        if code == BROAD_SUPPRESS_RULE:
+            counts[norm_path] += 1
+            diagnostics_by_module[norm_path].append(formatted)
+        else:
+            failures.append(f"error: {formatted}")
+
+    for module in sorted(counts):
+        raw_ceiling = (
+            0 if module in forbidden_modules else normalized_ceilings.get(module, 0)
+        )
+        ceiling = raw_ceiling if raw_ceiling > 0 else 0
+        actual = counts[module]
+        if actual <= ceiling:
+            continue
+
+        details = "; ".join(diagnostics_by_module[module][:5])
+        if module not in normalized_ceilings or module in forbidden_modules:
+            failures.append(
+                f"{module} ({BROAD_SUPPRESS_RULE}): {actual} broad contextlib.suppress "
+                f"violation(s) exceeds its ceiling of 0 "
+                f"(unlisted files must remain violation-free: {details})"
+            )
+        else:
+            failures.append(
+                f"{module} ({BROAD_SUPPRESS_RULE}): {actual} broad contextlib.suppress "
+                f"violation(s) exceeds its ceiling of {ceiling} ({details})"
+            )
+
+    for module, ceiling in sorted(normalized_ceilings.items()):
+        if module in forbidden_modules:
+            continue
+        if repo_root is not None and not (root / module).is_file():
+            failures.append(
+                f"{module}: file does not exist (remove stale ceiling from "
+                "[tool.sortify.broad-suppress-ceilings])"
+            )
+            continue
+        if ceiling <= 0:
+            failures.append(
+                f"{module} ({BROAD_SUPPRESS_RULE}): invalid ceiling {ceiling}; "
+                "remove zero-count entries from [tool.sortify.broad-suppress-ceilings]"
+            )
+            continue
+        if not enforce_ratchet:
+            continue
+
+        actual = counts.get(module, 0)
+        if actual == 0:
+            failures.append(
+                f"{module} ({BROAD_SUPPRESS_RULE}): 0 violations is below its ceiling of "
+                f"{ceiling}; remove {module} from [tool.sortify.broad-suppress-ceilings]"
+            )
+        elif actual < ceiling:
+            failures.append(
+                f"{module} ({BROAD_SUPPRESS_RULE}): {actual} violation(s) is below its "
+                f"ceiling of {ceiling}; lower {module} to {actual} in "
+                "[tool.sortify.broad-suppress-ceilings]"
+            )
+
+    return failures
 
 
 def check_per_file_ignores(
@@ -474,6 +739,7 @@ def main(argv: list[str] | None = None, *, repo_root: Path | None = None) -> int
 
     try:
         ceilings = load_ceilings(pyproject_path)
+        broad_suppress_ceilings = load_broad_suppress_ceilings(pyproject_path)
     except (OSError, tomllib.TOMLDecodeError, ValueError) as exc:
         print(f"Error loading ceilings from {pyproject_path}: {exc}", file=sys.stderr)
         return 1
@@ -483,6 +749,7 @@ def main(argv: list[str] | None = None, *, repo_root: Path | None = None) -> int
     )
 
     report_data: list[dict[str, Any]]
+    broad_suppress_failures: list[str] = []
     if args.report is not None:
         report_path: Path = args.report
         if not report_path.exists():
@@ -521,12 +788,23 @@ def main(argv: list[str] | None = None, *, repo_root: Path | None = None) -> int
             return 1
         report_data = maybe_report
         check_root = root
+        broad_suppress_findings = find_broad_suppress_violations(root)
+        broad_suppress_failures = check_broad_suppress(
+            broad_suppress_findings,
+            broad_suppress_ceilings,
+            repo_root=root,
+            enforce_ratchet=True,
+        )
 
-    failures = config_failures + check(
-        report_data,
-        ceilings,
-        repo_root=check_root,
-        enforce_ratchet=True,
+    failures = (
+        config_failures
+        + check(
+            report_data,
+            ceilings,
+            repo_root=check_root,
+            enforce_ratchet=True,
+        )
+        + broad_suppress_failures
     )
 
     for module, rule_ceilings in sorted(ceilings.items()):

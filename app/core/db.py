@@ -20,6 +20,7 @@ from app.core.db_conn import (
     filepath_where_clause as _filepath_where_clause,
 )
 from app.core.db_worker import DBWorker
+from app.core.exceptions import CacheError, CryptoError, SortifyBaseError
 from app.core.migrations import (
     Migration,
     _is_migrated_in_scope,
@@ -951,8 +952,10 @@ class Database:
         if hasattr(self, "matrix_lru_cache") and self.matrix_lru_cache:
             try:
                 self.matrix_lru_cache.invalidate(base_dir)
-            except Exception:
-                pass
+            except (CacheError, RuntimeError, KeyError, AttributeError) as exc:
+                logging.debug(
+                    "Failed to invalidate matrix LRU cache for %s: %s", base_dir, exc
+                )
 
     @staticmethod
     def _norm_ephemeral_root(root_dir: str | None) -> str:
@@ -1265,7 +1268,17 @@ class Database:
                         if enc_text:
                             try:
                                 decrypted_text = self.crypto.decrypt_text(enc_text)
-                            except Exception:
+                            except (
+                                CryptoError,
+                                ValueError,
+                                TypeError,
+                                UnicodeError,
+                            ) as exc:
+                                logging.debug(
+                                    "Failed to decrypt cached text for %s: %s",
+                                    db_fp,
+                                    exc,
+                                )
                                 decrypted_text = ""
                         entry = {
                             "file_hash": db_hash or "",
@@ -1385,7 +1398,10 @@ class Database:
                 try:
                     counts = self.compute_term_frequencies(ext_text)
                     return (b_dir, f_path), counts
-                except Exception:
+                except (ValueError, TypeError, RuntimeError) as exc:
+                    logging.debug(
+                        "Failed to precompute term frequencies for %s: %s", f_path, exc
+                    )
                     return (b_dir, f_path), {}
             return (b_dir, f_path), None
 
@@ -1567,8 +1583,13 @@ class Database:
                                     if v and v not in cand_set:
                                         cand_set.add(v)
                                         candidate_filepaths.append(v)
-                            except Exception:
-                                pass
+                            except (OSError, ValueError, TypeError) as exc:
+                                logging.debug(
+                                    "Could not relativize target path %s against %s: %s",
+                                    p,
+                                    s,
+                                    exc,
+                                )
 
                 if multi_root:
                     for s in sources:
@@ -1913,14 +1934,34 @@ class Database:
                     if enc_text:
                         try:
                             dec_text = self.crypto.decrypt_text(enc_text)
-                        except Exception:
+                        except (
+                            CryptoError,
+                            ValueError,
+                            TypeError,
+                            UnicodeError,
+                        ) as exc:
+                            logging.debug(
+                                "Failed to decrypt text during verified target update for %s: %s",
+                                fp,
+                                exc,
+                            )
                             dec_text = None
                         if dec_text and self._is_tfidf_eligible(fp, dec_text):
                             precomputed_counts_map[fp] = self.compute_term_frequencies(
                                 dec_text
                             )
-            except Exception:
-                pass
+            except (
+                *DB_ERRORS,
+                SortifyBaseError,
+                OSError,
+                ValueError,
+                TypeError,
+            ) as exc:
+                logging.debug(
+                    "Failed to precompute TF-IDF counts for hash %s: %s",
+                    file_hash,
+                    exc,
+                )
 
         def _write():
             conn = get_db_connection(self.db_path)
@@ -2083,8 +2124,18 @@ class Database:
                         ext_text = doc["extracted_text"]
                 if ext_text and self._is_tfidf_eligible(new_filepath, ext_text):
                     precomputed_counts = self.compute_term_frequencies(ext_text)
-            except Exception:
-                pass
+            except (
+                *DB_ERRORS,
+                SortifyBaseError,
+                OSError,
+                ValueError,
+                TypeError,
+            ) as exc:
+                logging.debug(
+                    "Failed to precompute TF-IDF counts for moved path %s: %s",
+                    new_filepath,
+                    exc,
+                )
 
         def _write():
             counts = precomputed_counts
@@ -2153,7 +2204,7 @@ class Database:
                         if row and row[0]:
                             try:
                                 decrypted_text = self.crypto.decrypt_text(row[0])
-                            except Exception:
+                            except (CryptoError, ValueError, TypeError, UnicodeError):
                                 decrypted_text = None
                     if eff_positive_dir and self._is_tfidf_eligible(
                         new_filepath, decrypted_text
@@ -2184,7 +2235,12 @@ class Database:
                                         decrypted_text = self.crypto.decrypt_text(
                                             row[0]
                                         )
-                                    except Exception:
+                                    except (
+                                        CryptoError,
+                                        ValueError,
+                                        TypeError,
+                                        UnicodeError,
+                                    ):
                                         decrypted_text = None
                             if decrypted_text and self._is_tfidf_eligible(
                                 new_filepath, decrypted_text
@@ -2347,8 +2403,18 @@ class Database:
                     ext_text = doc["extracted_text"]
                     if self._is_tfidf_eligible(filepath, ext_text):
                         precomputed_counts = self.compute_term_frequencies(ext_text)
-            except Exception:
-                pass
+            except (
+                *DB_ERRORS,
+                SortifyBaseError,
+                OSError,
+                ValueError,
+                TypeError,
+            ) as exc:
+                logging.debug(
+                    "Failed to precompute TF-IDF counts for verified path %s: %s",
+                    filepath,
+                    exc,
+                )
 
         where_clause, fp_params = _filepath_where_clause(filepath)
         inserted_missing = False
@@ -2480,7 +2546,7 @@ class Database:
                     if row and row[0]:
                         try:
                             decrypted_text = self.crypto.decrypt_text(row[0])
-                        except Exception:
+                        except (CryptoError, ValueError, TypeError, UnicodeError):
                             decrypted_text = None
                         if decrypted_text and self._is_tfidf_eligible(
                             filepath, decrypted_text
@@ -2626,7 +2692,7 @@ class Database:
             return None
         try:
             return self.crypto.decrypt_text(enc_text)
-        except Exception:
+        except (CryptoError, ValueError, TypeError, UnicodeError):
             return None
 
     def _compute_tfidf_from_db_row(
@@ -3270,8 +3336,12 @@ class Database:
                                 norm_fp = fp.replace("\\", "/")
                                 enc_text_by_fp[norm_fp] = enc_text
                                 fps_by_hash[f_hash].append(norm_fp)
-                    except Exception:
-                        pass
+                    except (*DB_ERRORS, OSError, ValueError) as exc:
+                        logging.debug(
+                            "Failed to batch-load document text by hash for %s: %s",
+                            base_dir,
+                            exc,
+                        )
 
                 dp_moves = dp_moves_by_base.get(base_dir, ())
                 if dp_moves:
@@ -3297,8 +3367,12 @@ class Database:
                                 )
                                 for fp, enc_text in cursor.fetchall():
                                     enc_text_by_fp[fp.replace("\\", "/")] = enc_text
-                        except Exception:
-                            pass
+                        except (*DB_ERRORS, OSError, ValueError) as exc:
+                            logging.debug(
+                                "Failed to batch-load document text for moved paths in %s: %s",
+                                base_dir,
+                                exc,
+                            )
 
                 tf_by_src: dict[str, Any] = {}
 
@@ -3346,7 +3420,7 @@ class Database:
                             query_paths.append(fp)
                             if "/" in fp:
                                 query_paths.append(fp.replace("/", "\\"))
-                        with contextlib.suppress(Exception):
+                        with contextlib.suppress(*DB_ERRORS, OSError, ValueError):
                             if conn_read is None:
                                 conn_read = get_db_connection(self.db_path)
                             for chunk in _iter_chunks(
@@ -3722,7 +3796,14 @@ class Database:
                 try:
                     decrypted = self.crypto.decrypt_vector(row[0])
                     return json.loads(decrypted)
-                except Exception:
+                except (
+                    CryptoError,
+                    json.JSONDecodeError,
+                    ValueError,
+                    TypeError,
+                    UnicodeError,
+                ) as exc:
+                    logging.debug("Corrupted vector detected for %s: %s", filepath, exc)
                     self.track_corrupted_vector(base_dir, filepath)
                     return None
             return None
@@ -3758,7 +3839,18 @@ class Database:
                         try:
                             decrypted = self.crypto.decrypt_vector(enc_vector)
                             results[filepath] = json.loads(decrypted)
-                        except Exception:
+                        except (
+                            CryptoError,
+                            json.JSONDecodeError,
+                            ValueError,
+                            TypeError,
+                            UnicodeError,
+                        ) as exc:
+                            logging.debug(
+                                "Corrupted vector detected in batch for %s: %s",
+                                filepath,
+                                exc,
+                            )
                             self.track_corrupted_vector(base_dir, filepath)
         return results
 
@@ -3927,8 +4019,12 @@ class Database:
                 from app.core.crypto import zero_vector_buffer
 
                 zero_vector_buffer(existing_vec)
-        except Exception:
-            pass
+        except (*DB_ERRORS, SortifyBaseError, OSError, ValueError, TypeError) as exc:
+            logging.debug(
+                "Could not zero existing vector buffer for %s before purge: %s",
+                norm_fp,
+                exc,
+            )
 
         def _write():
             conn = get_db_connection(self.db_path)
@@ -3942,8 +4038,12 @@ class Database:
         if hasattr(self, "matrix_lru_cache") and self.matrix_lru_cache:
             try:
                 self.matrix_lru_cache.invalidate(base_dir)
-            except Exception:
-                pass
+            except (CacheError, RuntimeError, KeyError, AttributeError) as exc:
+                logging.debug(
+                    "Failed to invalidate matrix LRU cache during vector purge for %s: %s",
+                    base_dir,
+                    exc,
+                )
         self.worker.execute_write(_write)
 
     def get_document_vectors_count(self) -> int:
@@ -3959,7 +4059,7 @@ class Database:
                 cursor = conn.execute("SELECT COUNT(*) FROM document_vectors")
                 row = cursor.fetchone()
                 return row[0] if row else 0
-        except Exception as e:
+        except (*DB_ERRORS, OSError, RuntimeError) as e:
             logging.debug(f"Error fetching document vectors count: {e}")
             return 0
 
@@ -3980,8 +4080,11 @@ class Database:
         if hasattr(self, "matrix_lru_cache") and self.matrix_lru_cache:
             try:
                 self.matrix_lru_cache.invalidate(None)
-            except Exception:
-                pass
+            except (CacheError, RuntimeError, KeyError, AttributeError) as exc:
+                logging.debug(
+                    "Failed to invalidate matrix LRU cache when clearing all vectors: %s",
+                    exc,
+                )
 
         self.worker.execute_write(_write)
 
@@ -3994,7 +4097,13 @@ class Database:
             try:
                 instance.clear_all_document_vectors()
                 scrubbed_paths.add(os.path.abspath(instance.db_path))
-            except Exception as e:
+            except (
+                *DB_ERRORS,
+                SortifyBaseError,
+                OSError,
+                RuntimeError,
+                ValueError,
+            ) as e:
                 logging.debug(
                     f"Failed to clear document vectors on instance {instance}: {e}"
                 )
@@ -4010,7 +4119,14 @@ class Database:
             ):
                 with acquire_services() as services:
                     services.db.clear_all_document_vectors()
-        except Exception as e:
+        except (
+            *DB_ERRORS,
+            SortifyBaseError,
+            OSError,
+            RuntimeError,
+            ValueError,
+            ImportError,
+        ) as e:
             logging.debug(f"Failed to scrub default database vectors: {e}")
 
     def get_documents_missing_vectors(
@@ -4388,7 +4504,7 @@ class Database:
             if row[7]:
                 try:
                     audit = json.loads(row[7])
-                except Exception:
+                except (json.JSONDecodeError, TypeError):
                     audit = []
             return {
                 "job_id": row[0],
@@ -4562,7 +4678,7 @@ class Database:
                 if row[7]:
                     try:
                         audit = json.loads(row[7])
-                    except Exception:
+                    except (json.JSONDecodeError, TypeError):
                         audit = []
                 results.append(
                     {

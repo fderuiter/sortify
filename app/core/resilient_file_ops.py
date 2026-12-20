@@ -16,8 +16,9 @@ import sys
 import threading
 import time
 import uuid
+import zlib
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from typing import Any
 
 from app.core.exceptions import PartialMoveError
@@ -103,7 +104,8 @@ def _load_native_noreplace():
                 return ctypes.get_errno()
 
             _native_noreplace_fn = _call
-    except Exception:
+    except (OSError, AttributeError, ValueError, TypeError) as exc:
+        logging.debug("Native exclusive rename unavailable: %s", exc)
         _native_noreplace_fn = None
     return _native_noreplace_fn
 
@@ -137,10 +139,8 @@ def _rename_noreplace(src: str, dst: str) -> None:
         try:
             os.rename(src, dst)
         except OSError:
-            try:
+            with suppress(OSError):
                 os.rmdir(dst)
-            except OSError:
-                pass
             raise
         return
 
@@ -288,8 +288,10 @@ def _cross_volume_atomic_move(src: str, dst: str) -> None:
                     resilient_rmtree(stage_path, ignore_errors=True)
                 else:
                     resilient_remove(stage_path)
-            except Exception:
-                pass
+            except (OSError, RuntimeError) as cleanup_err:
+                logging.debug(
+                    "Failed to clean up staging path %s: %s", stage_path, cleanup_err
+                )
         # Files rmtree already removed from src exist only in dst now, so keep it.
         if removing_source_tree:
             raise PartialMoveError(
@@ -303,8 +305,10 @@ def _cross_volume_atomic_move(src: str, dst: str) -> None:
                     resilient_rmtree(dst, ignore_errors=True)
                 else:
                     resilient_remove(dst)
-            except Exception:
-                pass
+            except (OSError, RuntimeError) as cleanup_err:
+                logging.debug(
+                    "Failed to clean up unverified target %s: %s", dst, cleanup_err
+                )
         raise
 
 
@@ -715,7 +719,7 @@ def atomic_quarantine_relocation(
             ) != os.path.abspath(actual_dest):
                 try:
                     resilient_move(actual_dest, src_str)
-                except Exception as rollback_err:
+                except (OSError, PartialMoveError, RuntimeError) as rollback_err:
                     logging.error(
                         f"Failed to rollback file relocation from {actual_dest} to {src_str}: {rollback_err}"
                     )
@@ -743,10 +747,8 @@ def resilient_remove(path):
         except (OSError, PermissionError) as e:
             # During deletion failures caused by read-only permission locks,
             # dynamically adjust file permission attributes.
-            try:
+            with suppress(OSError):
                 os.chmod(path, stat.S_IWRITE)
-            except Exception:
-                pass
 
             try:
                 # Try again immediately after chmod within the same attempt
@@ -789,20 +791,14 @@ def resilient_rmtree(path, ignore_errors=False):
         return
 
     def _handle_error(func, p, exc_info):
-        try:
+        with suppress(OSError):
             os.chmod(p, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
-        except Exception:
-            pass
         parent = os.path.dirname(p)
         if parent and os.path.exists(parent):
-            try:
+            with suppress(OSError):
                 os.chmod(parent, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
-            except Exception:
-                pass
-        try:
+        with suppress(OSError):
             func(p)
-        except Exception:
-            pass
 
     max_attempts = 1 if ignore_errors else MAX_ATTEMPTS
     for attempt in range(max_attempts):
@@ -973,7 +969,20 @@ def resilient_file_hash(
             if RETRY_DELAY > 0:
                 time.sleep(RETRY_DELAY)
             continue
-        except Exception:
+        except (
+            zipfile.BadZipFile,
+            zipfile.LargeZipFile,
+            zlib.error,
+            struct.error,
+            ValueError,
+            EOFError,
+            RuntimeError,
+        ) as parse_err:
+            logging.debug(
+                "Media/archive header parsing failed for %s (%s); falling back to whole-file hash.",
+                file_path,
+                parse_err,
+            )
             # Fallback to standard whole-file hashing if parsing fails
             try:
                 hasher = hashlib.sha256()
@@ -1592,7 +1601,5 @@ def send_to_os_trash(
 def _set_posix_mode(path: str, mode: int) -> None:
     """Set POSIX file permissions mode if on non-Windows platform."""
     if sys.platform != "win32":
-        try:
+        with suppress(OSError):
             os.chmod(path, mode)
-        except OSError:
-            pass

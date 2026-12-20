@@ -542,8 +542,12 @@ class KeyAuditLedger:
                 if meta_json:
                     try:
                         parsed_meta = json.loads(meta_json)
-                    except Exception:
-                        pass
+                    except (json.JSONDecodeError, TypeError) as exc:
+                        logger.debug(
+                            "Failed to parse ledger audit metadata JSON for event %s: %s",
+                            r[0],
+                            exc,
+                        )
                 results.append(
                     {
                         "event_id": r[0],

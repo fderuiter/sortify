@@ -30,8 +30,8 @@ class DBWorker:
             install()
             _thread_local.sandboxed = True
             _thread_local.reason = "database worker execution"
-        except Exception:
-            pass
+        except (ImportError, AttributeError, RuntimeError) as exc:
+            logger.debug("Network guard setup skipped for DBWorker thread: %s", exc)
 
         while True:
             item = self.q.get()
@@ -51,8 +51,8 @@ class DBWorker:
                     or threading.current_thread().name.startswith("GlobalSharedWorker")
                 ):
                     _thread_local.in_shared_worker_pool = True
-            except Exception:
-                pass
+            except (ImportError, AttributeError, RuntimeError) as exc:
+                logger.debug("Failed to update worker pool thread-local flag: %s", exc)
 
             try:
                 result = func(*args, **kwargs)
@@ -71,8 +71,10 @@ class DBWorker:
                     from app.core.shared_registry import _thread_local
 
                     _thread_local.in_shared_worker_pool = was_in_pool
-                except Exception:
-                    pass
+                except (ImportError, AttributeError, RuntimeError) as exc:
+                    logger.debug(
+                        "Failed to restore worker pool thread-local flag: %s", exc
+                    )
                 self.q.task_done()
 
         # Ensure all database connections opened by this worker thread are closed
@@ -97,8 +99,8 @@ class DBWorker:
                     or threading.current_thread().name.startswith("GlobalSharedWorker")
                     or threading.current_thread().name.startswith("DBWorker")
                 )
-            except Exception:
-                pass
+            except (ImportError, AttributeError, RuntimeError) as exc:
+                logger.debug("Failed to inspect worker pool thread-local flag: %s", exc)
             self.q.put((func, args, kwargs, result_q, in_pool))
         return result_q
 
@@ -136,8 +138,10 @@ class DBWorker:
                     or threading.current_thread().name.startswith("GlobalSharedWorker")
                     or threading.current_thread().name.startswith("DBWorker")
                 )
-            except Exception:
-                pass
+            except (ImportError, AttributeError, RuntimeError) as exc:
+                logger.debug(
+                    "Failed to inspect async worker pool thread-local flag: %s", exc
+                )
             self.q.put((func, args, kwargs, None, in_pool))
 
     def submit_background_job(self, func, *args, **kwargs):
@@ -161,8 +165,11 @@ class DBWorker:
                 from app.core.semantic_embeddings import SemanticEmbeddingManager
 
                 SemanticEmbeddingManager.stop_all()
-            except Exception:
-                pass
+            except (ImportError, AttributeError, RuntimeError, OSError) as exc:
+                logger.debug(
+                    "Failed to stop semantic embedding managers during DBWorker shutdown: %s",
+                    exc,
+                )
 
         with self._lock:
             if self._stopped:

@@ -15,7 +15,11 @@ from pathlib import Path
 from typing import Any
 
 from app.core.db_conn import DB_ERRORS, filepath_where_clause, get_db_connection
-from app.core.exceptions import InvalidStateTransitionError
+from app.core.exceptions import (
+    InvalidStateTransitionError,
+    PartialMoveError,
+    SortifyBaseError,
+)
 from app.core.lifecycle import LifecycleTelemetryMixin
 from app.core.migrations import (
     Migration,
@@ -519,7 +523,13 @@ def _restore_trapped_branch_files(
                 os.makedirs(os.path.dirname(restore_dst), exist_ok=True)
                 resilient_move(trapped_src, restore_dst)
                 restored_count += 1
-            except Exception as err:
+            except (
+                OSError,
+                PartialMoveError,
+                RuntimeError,
+                ValueError,
+                *DB_ERRORS,
+            ) as err:
                 logging.error(
                     f"Failed to restore trapped branch file {trapped_src}: {err}"
                 )
@@ -726,7 +736,11 @@ class HistoryManager:
                 from app.config import AppSettings
 
                 settings_obj = AppSettings()
-            except Exception:
+            except (ImportError, OSError, ValueError, TypeError, RuntimeError) as exc:
+                logging.debug(
+                    "Falling back to default retention settings on session start: %s",
+                    exc,
+                )
                 settings_obj = None
         if settings_obj is not None:
             policies = getattr(settings_obj, "RETENTION_POLICIES", None)
@@ -797,7 +811,10 @@ class HistoryManager:
 
                 app_settings = AppSettings()
                 retention_days = getattr(app_settings, "SNAPSHOT_RETENTION_DAYS", 30)
-            except Exception:
+            except (ImportError, OSError, ValueError, TypeError, RuntimeError) as exc:
+                logging.debug(
+                    "Falling back to default snapshot retention days: %s", exc
+                )
                 retention_days = 30
 
         cutoff_timestamp = time.time() - (float(retention_days) * 86400.0)
@@ -878,7 +895,14 @@ class HistoryManager:
                                 break
                         if retained_by_policy:
                             break
-                except Exception as ex:
+                except (
+                    *DB_ERRORS,
+                    OSError,
+                    ValueError,
+                    TypeError,
+                    AttributeError,
+                    RuntimeError,
+                ) as ex:
                     logging.warning(
                         f"Error evaluating policies during session pruning: {ex}"
                     )
@@ -891,12 +915,10 @@ class HistoryManager:
                 "snapshot_documents",
                 "step_ledger",
             ):
-                try:
+                with contextlib.suppress(*DB_ERRORS):
                     conn.execute(
                         f"DELETE FROM {legacy_table} WHERE session_id = ?", (sid,)
                     )
-                except DB_ERRORS:
-                    pass
             conn.execute("DELETE FROM moves WHERE session_id = ?", (sid,))
             conn.execute("DELETE FROM sessions WHERE session_id = ?", (sid,))
             _purge_overwrite_backups(base_dir, sid)
@@ -999,8 +1021,10 @@ class HistoryManager:
                     if ts:
                         try:
                             ts_iso = datetime.fromtimestamp(ts, tz=UTC).isoformat()
-                        except Exception:
-                            pass
+                        except (OSError, OverflowError, ValueError, TypeError) as exc:
+                            logging.debug(
+                                "Could not format audit timestamp %r: %s", ts, exc
+                            )
                     if state_val in ("done", "verified"):
                         audit_status = "completed"
                     elif state_val == EXPORTED_TO_TRASH:
@@ -1336,8 +1360,12 @@ class HistoryManager:
                 if isinstance(meta, dict):
                     for br in meta.get("batch_roots") or []:
                         _add_candidate_root(br)
-        except Exception:
-            pass
+        except (*DB_ERRORS, json.JSONDecodeError, TypeError, ValueError) as exc:
+            logging.debug(
+                "Could not read batch_roots from lifecycle audit for session %s: %s",
+                session_id,
+                exc,
+            )
         if docs_conn is not None:
             try:
                 doc_base_rows = docs_conn.execute(
@@ -1566,7 +1594,14 @@ class HistoryManager:
                             f"Undo conflict: {move.dst} is occupied; restored the file "
                             f"an overwrite displaced to {put_back} instead."
                         )
-            except Exception as err:
+            except (
+                OSError,
+                PartialMoveError,
+                SortifyBaseError,
+                RuntimeError,
+                ValueError,
+                *DB_ERRORS,
+            ) as err:
                 logging.error(f"Failed to undo move {session_id}#{move.seq}: {err}")
                 failures.append(err)
 
@@ -1700,7 +1735,12 @@ class HistoryManager:
                             "incomplete_undo": True,
                         },
                     )
-                except Exception as st_err:
+                except (
+                    InvalidStateTransitionError,
+                    *DB_ERRORS,
+                    RuntimeError,
+                    ValueError,
+                ) as st_err:
                     logging.warning(
                         f"Could not transition session {session_id} to failed: {st_err}"
                     )
@@ -1734,7 +1774,12 @@ class HistoryManager:
                             "incomplete_undo": True,
                         },
                     )
-                except Exception as st_err:
+                except (
+                    InvalidStateTransitionError,
+                    *DB_ERRORS,
+                    RuntimeError,
+                    ValueError,
+                ) as st_err:
                     logging.warning(
                         f"Could not transition session {session_id} to partially_rolled_back: {st_err}"
                     )
@@ -1776,8 +1821,11 @@ class HistoryManager:
             )
             if sens_evaluator and hasattr(sens_evaluator, "clear_cache"):
                 sens_evaluator.clear_cache()
-        except Exception:
-            pass
+        except (ImportError, AttributeError, RuntimeError, SortifyBaseError) as exc:
+            logging.debug(
+                "Skipped clearing shared classifier/evaluator caches after undo: %s",
+                exc,
+            )
         return restored
 
     def rollback(
@@ -1817,8 +1865,17 @@ class HistoryManager:
                     self._transition_session_status(
                         session_id, FAILED_STATUS, error_details=str(exc)
                     )
-                except Exception:
-                    pass
+                except (
+                    InvalidStateTransitionError,
+                    *DB_ERRORS,
+                    RuntimeError,
+                    ValueError,
+                ) as st_err:
+                    logging.debug(
+                        "Failed to mark session %s as failed after rollback error: %s",
+                        session_id,
+                        st_err,
+                    )
             raise
 
     def flush_staged_duplicates(
