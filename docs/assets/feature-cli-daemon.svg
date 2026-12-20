@@ -16,7 +16,7 @@
 
   <rect x="157" y="20" width="126" height="80" rx="8" fill="var(--card)" stroke="var(--acc)" stroke-width="1.5" />
   <text x="169" y="45" class="m" font-size="11.5" fill="var(--acc)">CLI</text>
-  <text x="169" y="65" class="s" font-size="11" fill="var(--txt)">10 subcommands</text>
+  <text x="169" y="65" class="s" font-size="11" fill="var(--txt)">12 subcommands</text>
   <text x="169" y="82" class="s" font-size="11" fill="var(--mut)">--json &amp; scripts</text>
 
   <rect x="298" y="20" width="126" height="80" rx="8" fill="var(--card)" stroke="var(--cyn)" stroke-width="1.5" />

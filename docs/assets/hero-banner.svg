@@ -95,7 +95,7 @@
       <text x="12" y="16" class="mono" font-size="11.5" fill="var(--primary)">Textual TUI</text>
 
       <rect x="120" y="0" width="128" height="24" rx="6" fill="var(--panel)" stroke="var(--panel-border)" stroke-width="1.2" />
-      <text x="132" y="16" class="mono" font-size="11.5" fill="var(--accent)">10 CLI Commands</text>
+      <text x="132" y="16" class="mono" font-size="11.5" fill="var(--accent)">12 CLI Commands</text>
 
       <rect x="258" y="0" width="124" height="24" rx="6" fill="var(--panel)" stroke="var(--panel-border)" stroke-width="1.2" />
       <text x="270" y="16" class="mono" font-size="11.5" fill="var(--green)">SQLCipher Undo</text>

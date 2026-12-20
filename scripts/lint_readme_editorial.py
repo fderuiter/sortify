@@ -102,6 +102,128 @@ GITHUB_ALERT_RE = re.compile(
     re.MULTILINE,
 )
 
+CLI_COUNT_CLAIM_RE = re.compile(
+    r"\b(\d+)(?:-(?:Command|Subcommand)\s+CLI|\s+CLI\s+(?:Commands?|subcommands?)|\s+subcommands?)\b",
+    re.IGNORECASE,
+)
+
+USER_GUIDE_GLOBAL_SUBCOMMANDS_RE = re.compile(
+    r"Global flags\b[^\n]*?\bsubcommand\s*\(([^)]+)\)",
+    re.IGNORECASE,
+)
+
+
+def get_live_cli_subcommands() -> set[str]:
+    """Return the set of top-level CLI subcommands registered by app.main.build_parser()."""
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from app.main import build_parser
+
+    parser = build_parser()
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            return set(action.choices.keys())
+    return set()
+
+
+def _format_rel_path(path: Path) -> str:
+    """Format a path relative to REPO_ROOT when possible."""
+    try:
+        return path.relative_to(REPO_ROOT).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
+def lint_cli_count_claims(path: Path, expected_count: int) -> list[str]:
+    """Verify numeric CLI command/subcommand counts in README.md or SVG banners match live count."""
+    errors: list[str] = []
+    rel = _format_rel_path(path)
+    text = path.read_text(encoding="utf-8")
+    is_svg = path.suffix.lower() == ".svg"
+    searchable = text if is_svg else strip_fenced_code(text)
+
+    for line_no, line in enumerate(searchable.splitlines(), start=1):
+        check_line = html.unescape(line).replace("\u00a0", " ") if is_svg else line
+        for match in CLI_COUNT_CLAIM_RE.finditer(check_line):
+            claimed = int(match.group(1))
+            if claimed != expected_count:
+                errors.append(
+                    f"{rel}:{line_no}: stale CLI subcommand count '{match.group(0)}' "
+                    f"(expected {expected_count} from app.main.build_parser())"
+                )
+    return errors
+
+
+def lint_readme_subcommand_table(
+    path: Path, expected_subcommands: set[str]
+) -> list[str]:
+    """Verify README.md subcommand table contains every live top-level CLI subcommand."""
+    rel = _format_rel_path(path)
+    text = strip_fenced_code(path.read_text(encoding="utf-8"))
+    lines = text.splitlines()
+
+    table_start: int | None = None
+    for idx, line in enumerate(lines):
+        if re.match(r"^\|\s*Subcommand\s*\|", line, re.IGNORECASE):
+            table_start = idx
+            break
+
+    if table_start is None:
+        return [
+            f"{rel}: missing CLI subcommand table ('| Subcommand | ...') matching app.main.build_parser()"
+        ]
+
+    documented: set[str] = set()
+    for line in lines[table_start + 1 :]:
+        stripped = line.strip()
+        if not stripped.startswith("|"):
+            break
+        if re.match(r"^\|\s*[-:]+", stripped):
+            continue
+        row_match = re.match(r"^\|\s*`([a-z0-9_-]+)`\s*\|", stripped)
+        if row_match:
+            documented.add(row_match.group(1))
+
+    errors: list[str] = []
+    missing = sorted(expected_subcommands - documented)
+    extra = sorted(documented - expected_subcommands)
+    if missing:
+        errors.append(
+            f"{rel}: CLI subcommand table missing live subcommand(s): {', '.join(missing)}"
+        )
+    if extra:
+        errors.append(
+            f"{rel}: CLI subcommand table lists unknown subcommand(s): {', '.join(extra)}"
+        )
+    return errors
+
+
+def lint_user_guide_subcommand_list(
+    path: Path, expected_subcommands: set[str]
+) -> list[str]:
+    """Verify docs/user_guide.md global-flags subcommand list matches live CLI subcommands."""
+    rel = _format_rel_path(path)
+    text = strip_fenced_code(path.read_text(encoding="utf-8"))
+    match = USER_GUIDE_GLOBAL_SUBCOMMANDS_RE.search(text)
+    if not match:
+        return [
+            f"{rel}: missing global-flags subcommand list matching app.main.build_parser()"
+        ]
+
+    documented = set(re.findall(r"`([a-z0-9_-]+)`", match.group(1)))
+    errors: list[str] = []
+    missing = sorted(expected_subcommands - documented)
+    extra = sorted(documented - expected_subcommands)
+    if missing:
+        errors.append(
+            f"{rel}: global-flags subcommand list missing live subcommand(s): {', '.join(missing)}"
+        )
+    if extra:
+        errors.append(
+            f"{rel}: global-flags subcommand list contains unknown subcommand(s): {', '.join(extra)}"
+        )
+    return errors
+
 
 def strip_fenced_code(text: str) -> str:
     """Replace fenced code blocks with blank lines to avoid false positives on code."""
@@ -284,6 +406,63 @@ def main() -> int:
         )
     for target in brand_only_targets:
         all_errors.extend(lint_retired_brands(target))
+
+    readme_path = (REPO_ROOT / "README.md").resolve()
+    user_guide_path = (REPO_ROOT / "docs" / "user_guide.md").resolve()
+    top_assets_dir = (REPO_ROOT / "docs" / "assets").resolve()
+
+    cli_count_targets: list[Path] = []
+    check_readme_table = False
+    check_user_guide_list = False
+
+    if args.paths:
+        for target in strict_targets:
+            if target == readme_path or target.name == "README.md":
+                cli_count_targets.append(target)
+                check_readme_table = True
+            elif target == user_guide_path or target.name == "user_guide.md":
+                check_user_guide_list = True
+            elif (
+                target.suffix.lower() == ".svg"
+                and target.parent.resolve() == top_assets_dir
+            ):
+                cli_count_targets.append(target)
+    else:
+        if readme_path.is_file():
+            cli_count_targets.append(readme_path)
+            check_readme_table = True
+        if user_guide_path.is_file():
+            check_user_guide_list = True
+        if top_assets_dir.is_dir():
+            cli_count_targets.extend(
+                p.resolve() for p in sorted(top_assets_dir.glob("*.svg"))
+            )
+
+    if cli_count_targets or check_readme_table or check_user_guide_list:
+        live_subcommands = get_live_cli_subcommands()
+        expected_count = len(live_subcommands)
+        for target in cli_count_targets:
+            all_errors.extend(lint_cli_count_claims(target, expected_count))
+        if check_readme_table:
+            readme_targets = [
+                t
+                for t in (strict_targets if args.paths else [readme_path])
+                if t == readme_path or t.name == "README.md"
+            ]
+            for target in readme_targets:
+                all_errors.extend(
+                    lint_readme_subcommand_table(target, live_subcommands)
+                )
+        if check_user_guide_list:
+            guide_targets = [
+                t
+                for t in (strict_targets if args.paths else [user_guide_path])
+                if t == user_guide_path or t.name == "user_guide.md"
+            ]
+            for target in guide_targets:
+                all_errors.extend(
+                    lint_user_guide_subcommand_list(target, live_subcommands)
+                )
 
     total_checked = len(strict_targets) + len(brand_only_targets)
     if all_errors:

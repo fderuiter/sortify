@@ -46,6 +46,8 @@ Declining is fine. Sorting still works offline using TF-IDF keyword clustering (
 
 ### In the terminal interface
 The wizard opens automatically on first launch of `sortify`:
+
+![First-Run Setup Wizard in the Textual TUI](assets/tui/wizard_modal.svg)
 1. **AI Consent & Live Model Status**: Use `[Tab]` / `[Shift+Tab]` to focus the AI Consent switch (`#switch-consent`), then press `[Space]` or `[Enter]` to toggle consent. The wizard inspects your local model directory and ONNX Runtime availability on launch and shows whether semantic AI is **Verified** (`[AI: Active]`), **Downloading**, **Missing**, or in `[AI: Fallback]` when `smart-autosorter[ml]` (`onnxruntime`) is not installed (`#lbl-wizard-model-status`).
 2. **Proxy & Deferred Download Options**: Optionally enter a corporate HTTP/HTTPS proxy URL (`#input-wizard-proxy`) or check **Defer model download (metered or offline network)** (`#chk-defer-download`) to skip background transfers and sort immediately using offline keyword/TF-IDF rules.
 3. **Workspace Directory & Quick Presets**: Enter the target directory path (`#input-dir`), or choose a quick preset button:
@@ -74,6 +76,8 @@ By default, workspace scans (`scan`, `sort`, and the TUI) inspect **top-level fi
 2. Press `[Ctrl+B]` to choose one or more source folders, then `[Ctrl+S]` to scan. The proposed folder tree appears; nothing has moved yet. If top-level scanning finds `0` matching files because subfolders were skipped at `Max Scan Depth = 0`, press `[D]` (or select the subfolder-scan tree action) to rescan nested subfolders at depth `5`.
 3. Review the plan. `[Ctrl+F]` searches the tree (press `[Enter]`, `[Down]`, or `[Esc]` inside the search box to return focus to the tree while keeping the filter active, and press `[Esc]` again on the tree to clear the filter), `[Space]` selects items for batch edits, `[X]` / `[I]` excludes or includes items in the plan, `[Ctrl+L]` locks a file in place, `[F2]` renames a file or folder category node, `[Ctrl+N]` creates a folder, `[E]` runs an offline routing explanation inline for the focused file, and `[Ctrl+R]` opens the active rule manager modal (pre-selecting the focused file when one is highlighted). Press `[R]` to reassign selected files or the active item to a target folder (if a text input field such as the search box is focused, defocus it first before pressing `[F2]`, `[Ctrl+R]`, `[E]`, or `[R]`; see [Keyboard Shortcuts](keyboard_shortcuts.md)). You can also press `[Ctrl+K]` to open the [Command Palette](#command-palette) for command discovery and to trigger all system actions without memorizing keybindings.
 4. Press `[Ctrl+E]` to execute. You can review duplicates first, and an audit report is shown when the moves finish.
+
+![Populated sorting plan in the Textual TUI](assets/tui/tui_populated_plan.svg)
 
 Press `[Ctrl+K]` for the command palette, `[Ctrl+U]` for the Quarantine Vault, `[Ctrl+G]` for the Model Manager, `[?]` or `[F1]` for the full list of shortcuts, and `[Ctrl+Q]` to quit. Every shortcut is also listed in [Keyboard Shortcuts](keyboard_shortcuts.md).
 
@@ -104,7 +108,7 @@ sortify sort ~/Downloads --preserve-hierarchy  # keep relative subfolder paths (
 sortify sort ~/Downloads --dest-dir ~/Sorted
 ```
 
-Global flags (`--json`, `-q` / `--quiet`, `--no-color`, `--accept-ai-consent`, `--decline-ai-consent`, `--defer-model-download`, `--skip-wizard`, `--non-interactive`, and `--settings-file` / `--profile`) work identically whether placed before or after any top-level or nested subcommand (`sort`, `scan`, `config`, `daemon`, `undo`, `drop`, `ledger`, `quarantine`, `model`, and `rules`).
+Global flags (`--json`, `-q` / `--quiet`, `--no-color`, `--accept-ai-consent`, `--decline-ai-consent`, `--defer-model-download`, `--skip-wizard`, `--non-interactive`, and `--settings-file` / `--profile`) work identically whether placed before or after any top-level or nested subcommand (`sort`, `scan`, `config`, `daemon`, `diagnostics`, `undo`, `drop`, `ledger`, `quarantine`, `review`, `model`, and `rules`).
 
 TUI launch flags (`--tui` / `--interactive`) apply only at the root command (for example `sortify --tui`) or with the `sort`, `scan`, and `drop` subcommands; combining them with other subcommands exits with an error.
 
@@ -180,6 +184,8 @@ In the TUI, `[Ctrl+Y]` opens the history view.
 ## Settings
 
 View settings with `sortify config --show`, and change one with `config --set KEY VALUE`. Settings are stored in `~/.autosorter/settings.json`; command-line flags override them for a single run. In the TUI, `[Ctrl+O]` opens the settings dialog.
+
+![Application Settings dialog in the Textual TUI](assets/tui/settings_modal.svg)
 
 ### Exclusion list (stop words)
 Stop words are common terms (e.g. 'the', 'and', 'for') ignored when analyzing document text. They don't filter file types. List and set settings accept either a comma-separated string or a JSON array:

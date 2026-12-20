@@ -16,6 +16,20 @@ This document is automatically generated. Do not edit manually.
 
 ![UI Component Hierarchy](assets/diagrams/ui_component_hierarchy.svg)
 
+## Terminal UI Snapshots
+
+### Populated Sorting Plan
+
+![Populated Sorting Plan TUI](assets/tui/tui_populated_plan.svg)
+
+### First-Run Setup Wizard Modal
+
+![First-Run Setup Wizard Modal](assets/tui/wizard_modal.svg)
+
+### Application Settings Modal
+
+![Application Settings Modal](assets/tui/settings_modal.svg)
+
 ## `app.ui.a11y`
 
 ::: app.ui.a11y

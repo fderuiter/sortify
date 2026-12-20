@@ -182,3 +182,130 @@ def test_main_rejects_retired_brand_in_nested_doc_and_svg(
     )
     assert "banned AI vocabulary" not in captured.err
     assert "forbidden U+2014" not in captured.err
+
+
+def test_lint_cli_count_claims_accepts_matching_and_rejects_stale_counts(
+    tmp_path: Path,
+) -> None:
+    """CLI count linter accepts matching counts and flags stale counts in Markdown and SVG."""
+    from scripts.lint_readme_editorial import lint_cli_count_claims
+
+    good_md = tmp_path / "README.md"
+    good_md.write_text(
+        "<h3>TUI, 12-Command CLI, and Daemon</h3>\n"
+        "<p>Script across 12 CLI subcommands.</p>\n"
+        "<summary>All 12 CLI subcommands</summary>\n",
+        encoding="utf-8",
+    )
+    assert lint_cli_count_claims(good_md, expected_count=12) == []
+
+    stale_md = tmp_path / "STALE_README.md"
+    stale_md.write_text(
+        "<h3>TUI, 10-Command CLI, and Daemon</h3>\n"
+        "<p>Script across 10 CLI subcommands.</p>\n",
+        encoding="utf-8",
+    )
+    md_errors = lint_cli_count_claims(stale_md, expected_count=12)
+    assert len(md_errors) == 2
+    assert all("stale CLI subcommand count" in err for err in md_errors)
+
+    good_svg = tmp_path / "hero-banner.svg"
+    good_svg.write_text(
+        "<svg><text>12 CLI Commands</text><text>12 subcommands</text></svg>\n",
+        encoding="utf-8",
+    )
+    assert lint_cli_count_claims(good_svg, expected_count=12) == []
+
+    stale_svg = tmp_path / "stale-banner.svg"
+    stale_svg.write_text(
+        "<svg><text>10 CLI Commands</text><text>10 subcommands</text></svg>\n",
+        encoding="utf-8",
+    )
+    svg_errors = lint_cli_count_claims(stale_svg, expected_count=12)
+    assert len(svg_errors) == 2
+    assert "10 CLI Commands" in svg_errors[0]
+    assert "10 subcommands" in svg_errors[1]
+
+
+def test_lint_readme_subcommand_table_detects_missing_and_extra_commands(
+    tmp_path: Path,
+) -> None:
+    """README subcommand table check enforces exact parity with live subcommands."""
+    from scripts.lint_readme_editorial import lint_readme_subcommand_table
+
+    expected = {"sort", "scan", "diagnostics", "review"}
+    good_readme = tmp_path / "README.md"
+    good_readme.write_text(
+        "| Subcommand | What it does |\n"
+        "|---|---|\n"
+        "| `sort` | Sort files |\n"
+        "| `scan` | Scan files |\n"
+        "| `diagnostics` | Diagnostics |\n"
+        "| `review` | Review queue |\n",
+        encoding="utf-8",
+    )
+    assert lint_readme_subcommand_table(good_readme, expected) == []
+
+    drifted_readme = tmp_path / "DRIFT_README.md"
+    drifted_readme.write_text(
+        "| Subcommand | What it does |\n"
+        "|---|---|\n"
+        "| `sort` | Sort files |\n"
+        "| `scan` | Scan files |\n"
+        "| `legacy` | Removed command |\n",
+        encoding="utf-8",
+    )
+    errors = lint_readme_subcommand_table(drifted_readme, expected)
+    assert len(errors) == 2
+    assert "diagnostics, review" in errors[0]
+    assert "legacy" in errors[1]
+
+
+def test_lint_user_guide_subcommand_list_detects_missing_and_extra_commands(
+    tmp_path: Path,
+) -> None:
+    """User guide global-flags subcommand list check enforces exact parity."""
+    from scripts.lint_readme_editorial import lint_user_guide_subcommand_list
+
+    expected = {"sort", "scan", "diagnostics", "review"}
+    good_guide = tmp_path / "user_guide.md"
+    good_guide.write_text(
+        "Global flags (`--json`) work identically whether placed before or after "
+        "any top-level or nested subcommand (`sort`, `scan`, `diagnostics`, and `review`).\n",
+        encoding="utf-8",
+    )
+    assert lint_user_guide_subcommand_list(good_guide, expected) == []
+
+    drifted_guide = tmp_path / "drifted_user_guide.md"
+    drifted_guide.write_text(
+        "Global flags (`--json`) work identically whether placed before or after "
+        "any top-level or nested subcommand (`sort`, `scan`, and `obsolete`).\n",
+        encoding="utf-8",
+    )
+    errors = lint_user_guide_subcommand_list(drifted_guide, expected)
+    assert len(errors) == 2
+    assert "diagnostics, review" in errors[0]
+    assert "obsolete" in errors[1]
+
+
+def test_main_skips_cross_file_cli_parity_for_unrelated_explicit_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Passing an unrelated explicit file skips README/user_guide/banner CLI parity checks."""
+    import scripts.lint_readme_editorial as linter
+
+    # Create a broken README.md that would fail CLI parity if checked
+    (tmp_path / "README.md").write_text(
+        "# Sortify\n\n10 CLI subcommands\n", encoding="utf-8"
+    )
+    unrelated = tmp_path / "CONTRIBUTING.md"
+    unrelated.write_text("# Contributing\n\nLocal workflow notes.\n", encoding="utf-8")
+
+    monkeypatch.setattr(linter, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr("sys.argv", ["lint_readme_editorial.py", "CONTRIBUTING.md"])
+
+    assert main() == 0
+    captured = capsys.readouterr()
+    assert "Editorial lint passed (1 file(s) checked, 0 issues)." in captured.out
