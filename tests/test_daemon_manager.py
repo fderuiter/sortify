@@ -1260,7 +1260,9 @@ def test_daemon_watch_manager_remove_aborts_on_ipc_stop_error_or_alive_process(
 
                 # 1. IPC stop TimeoutError aborts removal
                 scenario["stop_behavior"] = "timeout"
-                await pilot.click("#btn-daemon-remove")
+                await _click_button_when_ready(
+                    pilot, modal, "#btn-daemon-remove", max_polls=60
+                )
                 await settle_tui(app, pilot)
                 assert watch_resolved in modal._watch_dirs
                 assert watch_resolved in settings.WATCH_DIRECTORIES
@@ -1270,7 +1272,9 @@ def test_daemon_watch_manager_remove_aborts_on_ipc_stop_error_or_alive_process(
 
                 # 2. IPC stop OSError aborts removal
                 scenario["stop_behavior"] = "oserror"
-                await pilot.click("#btn-daemon-remove")
+                await _click_button_when_ready(
+                    pilot, modal, "#btn-daemon-remove", max_polls=60
+                )
                 await settle_tui(app, pilot)
                 assert watch_resolved in modal._watch_dirs
                 assert watch_resolved in settings.WATCH_DIRECTORIES
@@ -1281,7 +1285,9 @@ def test_daemon_watch_manager_remove_aborts_on_ipc_stop_error_or_alive_process(
                 # 3. IPC stop succeeds but process stays alive -> aborts removal
                 scenario["stop_behavior"] = "succeed_stay_alive"
                 scenario["alive"] = True
-                await pilot.click("#btn-daemon-remove")
+                await _click_button_when_ready(
+                    pilot, modal, "#btn-daemon-remove", max_polls=60
+                )
                 await settle_tui(app, pilot)
                 assert watch_resolved in modal._watch_dirs
                 assert watch_resolved in settings.WATCH_DIRECTORIES
@@ -1292,7 +1298,9 @@ def test_daemon_watch_manager_remove_aborts_on_ipc_stop_error_or_alive_process(
 
                 # 4. IPC stop succeeds and is_process_alive returns False -> removal succeeds
                 scenario["stop_behavior"] = "succeed_and_exit"
-                await pilot.click("#btn-daemon-remove")
+                await _click_button_when_ready(
+                    pilot, modal, "#btn-daemon-remove", max_polls=60
+                )
                 await settle_tui(app, pilot)
                 assert watch_resolved not in modal._watch_dirs
                 assert watch_resolved not in settings.WATCH_DIRECTORIES
