@@ -910,7 +910,7 @@ usage: sortify config [-h] [--settings-file SETTINGS_FILE | --profile PROFILE]
                       [--accept-ai-consent | --decline-ai-consent]
                       [--defer-model-download] [--prefetch-without-runtime]
                       [--skip-wizard] [--non-interactive] [--show]
-                      [--set KEY VALUE] [--list-profiles]
+                      [--set KEY VALUE] [--list-profiles] [-y] [--dry-run]
 
 options:
   -h, --help            show this help message and exit
@@ -942,6 +942,10 @@ options:
   --set KEY VALUE       Set configuration KEY to VALUE
   --list-profiles       List available named configuration profiles under
                         ~/.autosorter/profiles/
+  -y, --yes             Confirm destructive configuration changes (such as
+                        revoking AI consent) without prompting
+  --dry-run             Preview configuration changes without persisting
+                        settings or removing local AI artifacts
 ```
 
 ##### `undo`

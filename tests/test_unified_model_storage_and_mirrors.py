@@ -194,9 +194,14 @@ def test_prepare_offline_and_hydrate_yields_verified_and_ai_active_in_session(
         for fpath in staged_dir.iterdir():
             zf.write(fpath, arcname=f"model/{fpath.name}")
 
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    settings.AI_CONSENT_GRANTED = True
+
     # Hydrate into canonical get_app_dir() / "model"
     assert (
-        OfflineModelLoader.hydrate_sidecar_models(sidecar_zip_path=str(zip_path))
+        OfflineModelLoader.hydrate_sidecar_models(
+            sidecar_zip_path=str(zip_path), settings=settings
+        )
         is True
     )
     canonical_model_dir = get_app_dir() / "model"
@@ -208,8 +213,6 @@ def test_prepare_offline_and_hydrate_yields_verified_and_ai_active_in_session(
     assert bundle_info["verified"] is True
     assert Path(bundle_info["model_dir"]).resolve() == canonical_model_dir.resolve()
 
-    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
-    settings.AI_CONSENT_GRANTED = True
     with patch("app.core.downloader.is_onnxruntime_available", return_value=True):
         runtime = get_ai_runtime_state(settings=settings)
         assert runtime["verified"] is True

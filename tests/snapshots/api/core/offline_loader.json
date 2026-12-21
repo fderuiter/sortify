@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "6bfb089599a596842870022a59ded7d656f653f2770d24b891f4bc74902ea3b7"
+    "checksum": "d764974454c1490ccfabcded475e3f1799aa12d4a2f7ae2dcf45f9609414665c"
   },
   "classes": [
     {
@@ -136,6 +136,11 @@
               "annotation": "Callable[..., Any] | None",
               "default": "None",
               "name": "progress_callback"
+            },
+            {
+              "annotation": "Any",
+              "default": "None",
+              "name": "settings"
             }
           ],
           "returns": "bool"
@@ -221,6 +226,11 @@
               "annotation": "Callable[..., Any] | None",
               "default": "None",
               "name": "progress_callback"
+            },
+            {
+              "annotation": "Any",
+              "default": "None",
+              "name": "settings"
             }
           ],
           "returns": "str"

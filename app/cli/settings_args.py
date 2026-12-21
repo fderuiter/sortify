@@ -391,6 +391,84 @@ def _apply_silent_transient_override(
     setattr(settings_model, name, value)
 
 
+def apply_transient_ai_disable(settings: AppSettings) -> None:
+    """Disable AI consent and AI-assisted naming in memory without persisting or scrubbing vectors."""
+    if hasattr(settings, "override"):
+        settings.override("AI_CONSENT_GRANTED", False)
+        settings.override("AI_ASSISTED_NAMING", False)
+        return
+    _apply_silent_transient_override(settings, "AI_CONSENT_GRANTED", False)
+    _apply_silent_transient_override(settings, "AI_ASSISTED_NAMING", False)
+
+
+def revoke_ai_consent_cli(
+    settings: AppSettings,
+    args: argparse.Namespace,
+    *,
+    source_label: str = "--decline-ai-consent",
+    allow_readonly_skip: bool = True,
+) -> bool:
+    """Handle CLI AI consent revocation with dry-run, confirmation, and core cleanup.
+
+    Returns ``True`` if persistent revocation was executed, or ``False`` if it was
+    skipped because of ``--dry-run`` or a read-only CLI invocation.
+    """
+    is_dry_run = _extract_bool_arg(args, "dry_run")
+    is_readonly = allow_readonly_skip and _is_readonly_cli_invocation(args)
+    if is_dry_run or is_readonly:
+        apply_transient_ai_disable(settings)
+        if not _extract_bool_arg(args, "quiet"):
+            mode_label = "dry-run preview" if is_dry_run else "read-only command"
+            print(
+                f"Note: {source_label} skipped persistent revocation during "
+                f"{mode_label}; settings.json, SQLite vectors, and local model "
+                f"weights were not modified.",
+                file=sys.stderr,
+            )
+        return False
+
+    vector_count, footprint_mb, has_artifacts = _inspect_local_ai_artifacts()
+    if has_artifacts:
+        from app.cli.confirmation import require_confirmation
+
+        require_confirmation(
+            "Revoke AI consent, scrub stored document vectors, and purge "
+            "local model cache? [y/N]: ",
+            args=args,
+            settings=settings,
+            non_interactive_message=(
+                "Declining AI consent will disable AI, scrub stored document "
+                "vectors, and purge writable local model cache files. "
+                "Confirmation is required in non-interactive mode."
+            ),
+            hint=(
+                "Re-run with --yes (-y) to confirm consent revocation and "
+                "artifact removal, or --dry-run to preview without changes."
+            ),
+            cancel_message=(
+                "AI consent revocation cancelled; existing settings and "
+                "local AI artifacts were preserved."
+            ),
+            preview_lines=[
+                f"Stored SQLite document vectors to scrub: {vector_count}",
+                f"Local AI model cache to purge: {footprint_mb:.2f} MB",
+            ],
+            quiet=_extract_bool_arg(args, "quiet"),
+            extra={
+                "vector_count": vector_count,
+                "model_cache_mb": round(footprint_mb, 2),
+            },
+        )
+    from app.core.consent import revoke_ai_consent_core
+
+    revoke_ai_consent_core(
+        settings,
+        persist_settings=lambda: _persist_settings_sync(settings),
+        async_purge=False,
+    )
+    return True
+
+
 def apply_global_cli_flags(settings: AppSettings, args: argparse.Namespace) -> None:
     """Apply global AI consent, wizard-bypass, and non-interactive CLI/env flags."""
     accept_consent = _extract_bool_arg(args, "accept_ai_consent")
@@ -407,70 +485,19 @@ def apply_global_cli_flags(settings: AppSettings, args: argparse.Namespace) -> N
         _persist_settings_sync(settings)
     elif decline_consent:
         if not bool(getattr(settings, "_decline_ai_consent_handled", False)):
-            is_dry_run = _extract_bool_arg(args, "dry_run")
-            is_readonly = _is_readonly_cli_invocation(args)
-            if is_dry_run or is_readonly:
-                _apply_silent_transient_override(settings, "AI_CONSENT_GRANTED", False)
-                _apply_silent_transient_override(settings, "AI_ASSISTED_NAMING", False)
-                if not _extract_bool_arg(args, "quiet"):
-                    mode_label = (
-                        "dry-run preview" if is_dry_run else "read-only command"
-                    )
-                    print(
-                        f"Note: --decline-ai-consent skipped persistent revocation during "
-                        f"{mode_label}; settings.json, SQLite vectors, and local model "
-                        f"weights were not modified.",
-                        file=sys.stderr,
-                    )
-            else:
-                vector_count, footprint_mb, has_artifacts = (
-                    _inspect_local_ai_artifacts()
-                )
-                if has_artifacts:
-                    from app.cli.confirmation import require_confirmation
-
-                    require_confirmation(
-                        "Revoke AI consent, scrub stored document vectors, and purge "
-                        "local model cache? [y/N]: ",
-                        args=args,
-                        settings=settings,
-                        non_interactive_message=(
-                            "Declining AI consent will disable AI, scrub stored document "
-                            "vectors, and purge writable local model cache files. "
-                            "Confirmation is required in non-interactive mode."
-                        ),
-                        hint=(
-                            "Re-run with --yes (-y) to confirm consent revocation and "
-                            "artifact removal, or --dry-run to preview without changes."
-                        ),
-                        cancel_message=(
-                            "AI consent revocation cancelled; existing settings and "
-                            "local AI artifacts were preserved."
-                        ),
-                        preview_lines=[
-                            f"Stored SQLite document vectors to scrub: {vector_count}",
-                            f"Local AI model cache to purge: {footprint_mb:.2f} MB",
-                        ],
-                        quiet=_extract_bool_arg(args, "quiet"),
-                        extra={
-                            "vector_count": vector_count,
-                            "model_cache_mb": round(footprint_mb, 2),
-                        },
-                    )
-                from app.core.consent import revoke_ai_consent_core
-
-                revoke_ai_consent_core(
-                    settings,
-                    persist_settings=lambda: _persist_settings_sync(settings),
-                    async_purge=False,
-                )
+            revoke_ai_consent_cli(
+                settings,
+                args,
+                source_label="--decline-ai-consent",
+                allow_readonly_skip=True,
+            )
             object.__setattr__(settings, "_decline_ai_consent_handled", True)
     elif env_consent is not None:
         env_consent_clean = env_consent.strip().lower()
         if env_consent_clean in ("1", "true", "yes", "on"):
             settings.override("AI_CONSENT_GRANTED", True)
         elif env_consent_clean in ("0", "false", "no", "off"):
-            settings.override("AI_CONSENT_GRANTED", False)
+            apply_transient_ai_disable(settings)
 
     # Bypass TUI onboarding wizard when consent or skip flags are provided,
     # while only enabling non-interactive mode when explicitly requested.
@@ -487,7 +514,7 @@ def apply_global_cli_flags(settings: AppSettings, args: argparse.Namespace) -> N
     ):
         object.__setattr__(settings, "_skip_wizard", True)
         if settings.AI_CONSENT_GRANTED is None:
-            settings.override("AI_CONSENT_GRANTED", False)
+            apply_transient_ai_disable(settings)
 
     if non_interactive_flag or is_non_interactive_env:
         object.__setattr__(settings, "_non_interactive", True)

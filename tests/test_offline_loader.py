@@ -570,8 +570,12 @@ def test_sidecar_model_hydration_success(tmp_path, monkeypatch):
     def progress_cb(update):
         progress_updates.append(update)
 
+    from types import SimpleNamespace
+
     resolved = OfflineModelLoader.resolve_model_path(
-        "model", progress_callback=progress_cb
+        "model",
+        progress_callback=progress_cb,
+        settings=SimpleNamespace(AI_CONSENT_GRANTED=True),
     )
 
     assert os.path.exists(resolved)
@@ -606,11 +610,62 @@ def test_sidecar_hydration_tampered_weights_error(tmp_path, monkeypatch):
         },
     )
 
+    from types import SimpleNamespace
+
     with pytest.raises(OfflineModelLoadError, match="(?i)integrity check"):
         OfflineModelLoader.hydrate_sidecar_models(
             sidecar_zip_path=str(sidecar_zip),
             target_dir=str(target_home / ".smart-autosorter" / "offline_bundle"),
+            settings=SimpleNamespace(AI_CONSENT_GRANTED=True),
         )
+
+
+@pytest.mark.parametrize("consent_value", [False, None])
+def test_sidecar_hydration_and_resolve_blocked_without_ai_consent(
+    consent_value, tmp_path, monkeypatch, isolated_home
+):
+    """hydrate_sidecar_models and resolve_model_path block extraction whenever AI_CONSENT_GRANTED is not True."""
+    from types import SimpleNamespace
+
+    sidecar = tmp_path / "smart-autosorter-models.zip"
+    payload = b'{"model_type": "minilm"}'
+    _write_sidecar(sidecar, {"model/config.json": payload})
+    monkeypatch.setenv("SMART_AUTOSORTER_MODELS_ZIP", str(sidecar))
+
+    OfflineModelLoader.register_model("model", expected_files=["config.json"])
+    registry = SharedModelRegistry.get_instance()
+    registry.register_expected_hashes(
+        "model_download", {"config.json": _sha256(payload)}
+    )
+    denied_settings = SimpleNamespace(AI_CONSENT_GRANTED=consent_value)
+    target_dir = tmp_path / "unhydrated_target"
+
+    # 1. Explicit settings passed to hydrate_sidecar_models
+    with pytest.raises(OfflineModelLoadError, match="(?i)consent"):
+        OfflineModelLoader.hydrate_sidecar_models(
+            sidecar_zip_path=str(sidecar),
+            target_dir=str(target_dir),
+            settings=denied_settings,
+        )
+    assert not target_dir.exists()
+
+    # 2. Fallback to active registry settings when settings omitted
+    registry.bind_settings(denied_settings)
+    with pytest.raises(OfflineModelLoadError, match="(?i)consent"):
+        OfflineModelLoader.hydrate_sidecar_models(
+            sidecar_zip_path=str(sidecar),
+            target_dir=str(target_dir),
+        )
+    assert not target_dir.exists()
+
+    # 3. resolve_model_path skips dynamic hydration and leaves target unhydrated
+    with pytest.raises(ModelWeightsNotFoundError):
+        OfflineModelLoader.resolve_model_path("model", settings=denied_settings)
+    assert not (isolated_home / ".autosorter" / "model").exists()
+
+    with pytest.raises(ModelWeightsNotFoundError):
+        OfflineModelLoader.resolve_model_path("model")
+    assert not (isolated_home / ".autosorter" / "model").exists()
 
 
 def _write_sidecar(zip_path, files):

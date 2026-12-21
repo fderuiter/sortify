@@ -1630,21 +1630,39 @@ def handle_config_command(args: argparse.Namespace, settings: AppSettings):
 
     restart_required_keys: list[str] = []
     if getattr(args, "set", None):
+        from app.cli.settings_args import revoke_ai_consent_cli
         from app.config import DAEMON_RESTART_REQUIRED_KEYS
 
+        is_dry_run = bool(getattr(args, "dry_run", False))
         for key, value in args.set:
             key_upper = key.upper()
             if hasattr(settings._settings_model, key_upper):
                 curr_val = getattr(settings, key_upper)
                 try:
                     new_val = _parse_config_cli_value(key_upper, value, curr_val)
-                    setattr(settings, key_upper, new_val)
-                    settings.flush()
-                    if (
-                        key_upper in DAEMON_RESTART_REQUIRED_KEYS
-                        and key_upper not in restart_required_keys
-                    ):
-                        restart_required_keys.append(key_upper)
+                    if key_upper == "AI_CONSENT_GRANTED" and new_val is False:
+                        revoked = revoke_ai_consent_cli(
+                            settings,
+                            args,
+                            source_label="config --set AI_CONSENT_GRANTED false",
+                            allow_readonly_skip=False,
+                        )
+                        if (
+                            revoked
+                            and key_upper in DAEMON_RESTART_REQUIRED_KEYS
+                            and key_upper not in restart_required_keys
+                        ):
+                            restart_required_keys.append(key_upper)
+                    elif is_dry_run:
+                        settings.override(key_upper, new_val)
+                    else:
+                        setattr(settings, key_upper, new_val)
+                        settings.flush()
+                        if (
+                            key_upper in DAEMON_RESTART_REQUIRED_KEYS
+                            and key_upper not in restart_required_keys
+                        ):
+                            restart_required_keys.append(key_upper)
                 except Exception as ex:
                     if key_upper == "PROXY":
                         display_value = redact_proxy_url(value)
@@ -2312,6 +2330,11 @@ def build_parser(prog: str | None = "sortify") -> argparse.ArgumentParser:
         action="store_true",
         default=False,
         help="List available named configuration profiles under ~/.autosorter/profiles/",
+    )
+    add_confirmation_args(
+        parser_config,
+        yes_help="Confirm destructive configuration changes (such as revoking AI consent) without prompting",
+        dry_run_help="Preview configuration changes without persisting settings or removing local AI artifacts",
     )
 
     # Subcommand: undo (consolidated in app.cli.undo_cli; global flags only)

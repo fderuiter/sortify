@@ -263,8 +263,9 @@ def test_model_manager_background_hydration_and_thread_safe_delete(
         sidecar_zip_path: str | None = None,
         target_dir: str | None = None,
         progress_callback: object = None,
+        settings: object = None,
     ) -> bool:
-        del cls, sidecar_zip_path, target_dir
+        del cls, sidecar_zip_path, target_dir, settings
         hydrate_thread_ids.append(threading.get_ident())
         hydrate_started.set()
         if callable(progress_callback):

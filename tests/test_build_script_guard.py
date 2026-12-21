@@ -780,6 +780,7 @@ def test_package_sidecar_models_hydrates_without_unverified_files(
 ):
     """Verify archives produced by package_sidecar_models hydrate cleanly without extracting requirements.txt."""
     import hashlib
+    from types import SimpleNamespace
 
     from app.core.offline_loader import OfflineModelLoader
     from app.core.shared_registry import SharedModelRegistry
@@ -819,6 +820,7 @@ def test_package_sidecar_models_hydrates_without_unverified_files(
         assert OfflineModelLoader.hydrate_sidecar_models(
             sidecar_zip_path=str(zip_path),
             target_dir=str(hydrated_dir),
+            settings=SimpleNamespace(AI_CONSENT_GRANTED=True),
         )
         assert sorted(p.name for p in hydrated_dir.iterdir()) == ["easyocr", "model"]
         assert not (hydrated_dir / "requirements.txt").exists()
