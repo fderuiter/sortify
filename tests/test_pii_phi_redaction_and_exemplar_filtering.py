@@ -23,6 +23,7 @@ from app.core.file_renamer import ContextExtractor
 from app.core.model_registry import SharedModelRegistry
 from app.core.path_utils import scrub_pii_from_filename
 from app.core.quarantine_interceptor import scrub_pii_from_text
+from tests.synthetic_secrets import make_stripe_key
 
 
 @pytest.fixture(autouse=True)
@@ -209,6 +210,7 @@ def test_shared_pii_phi_patterns_are_reused_across_modules():
 def test_scrub_inference_prompt_redacts_pii_phi_and_preserves_structure():
     """Verify scrub_inference_prompt redacts all PII/PHI/secrets with typed placeholders while preserving prompt structure."""
     home_fwd = str(Path.home()).replace("\\", "/")
+    synthetic_stripe_key = make_stripe_key("abcdef1234567890abcdef12")
     prompt = (
         "Here are some historical examples of documents and their corresponding user-corrected folder names:\n\n"
         "Example 1:\n"
@@ -219,7 +221,7 @@ def test_scrub_inference_prompt_redacts_pii_phi_and_preserves_structure():
         f"Documents: Source {home_fwd}/clinic/summary.txt | "
         "SSN 123-45-6789 | Email jane.doe@hospital.org | Phone (555) 234-5678 | "
         "MRN-998877 | Confidential Medical Report for Subject 4092 | "
-        "api_key=sk_live_abcdef1234567890abcdef12 | "
+        f"api_key={synthetic_stripe_key} | "
         "Annual cardiology billing ledger and insurance receipts | "
         "Diagnosis: Type 2 Diabetes Mellitus.\n"
         "Folder Name:"
@@ -246,7 +248,7 @@ def test_scrub_inference_prompt_redacts_pii_phi_and_preserves_structure():
         "Confidential Medical Report",
         "Subject 4092",
         "Diagnosis: Type 2 Diabetes Mellitus.",
-        "sk_live_abcdef1234567890abcdef12",
+        synthetic_stripe_key,
     ):
         assert leaked not in scrubbed
 

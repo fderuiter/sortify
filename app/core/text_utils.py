@@ -508,32 +508,38 @@ def scrub_pii_and_phi(
         )
 
     if _PII_CANDIDATE_RE.search(result) is not None:
-        ssn_rep = "[REDACTED_SSN]" if pii_sub is None else pii_sub
-        card_rep = "[REDACTED_CARD]" if pii_sub is None else pii_sub
-        phone_rep = "[REDACTED_PHONE]" if pii_sub is None else pii_sub
-        email_rep = "[REDACTED_EMAIL]" if pii_sub is None else pii_sub
-        phi_rep = clinical_placeholder if pii_sub is None else pii_sub
-
         if "-" in result:
-            result = SSN_PATTERN.sub(ssn_rep, result)
+            result = SSN_PATTERN.sub(
+                "[REDACTED_SSN]" if pii_sub is None else pii_sub, result
+            )
 
         if any(c.isdigit() for c in result):
-            result = _redact_credit_cards(result, card_rep)
-            result = PHONE_PATTERN.sub(phone_rep, result)
+            result = _redact_credit_cards(
+                result, "[REDACTED_CARD]" if pii_sub is None else pii_sub
+            )
+            result = PHONE_PATTERN.sub(
+                "[REDACTED_PHONE]" if pii_sub is None else pii_sub, result
+            )
 
         if "@" in result:
-            result = EMAIL_PATTERN.sub(email_rep, result)
+            result = EMAIL_PATTERN.sub(
+                "[REDACTED_EMAIL]" if pii_sub is None else pii_sub, result
+            )
 
-        result = MEDICAL_ID_PATTERN.sub(phi_rep, result)
-        result = PATIENT_SUBJECT_ID_PATTERN.sub(phi_rep, result)
-        result = CLINICAL_PII_PATTERN.sub(phi_rep, result)
+        phi_mask = clinical_placeholder if pii_sub is None else pii_sub
+        result = MEDICAL_ID_PATTERN.sub(phi_mask, result)
+        result = PATIENT_SUBJECT_ID_PATTERN.sub(phi_mask, result)
+        result = CLINICAL_PII_PATTERN.sub(phi_mask, result)
 
     if ":" in result or "=" in result:
-        secret_rep = "[REDACTED_SECRET]" if pii_sub is None else pii_sub
-        result = INLINE_SECRET_ASSIGNMENT_PATTERN.sub(secret_rep, result)
+        result = INLINE_SECRET_ASSIGNMENT_PATTERN.sub(
+            "[REDACTED_SECRET]" if pii_sub is None else pii_sub, result
+        )
 
-    secret_replacement = "[REDACTED_SECRET]" if replacement is None else replacement
-    result = sanitize_secret_patterns(result, replacement=secret_replacement)
+    result = sanitize_secret_patterns(
+        result,
+        replacement="[REDACTED_SECRET]" if replacement is None else replacement,
+    )
 
     if strip_mode:
         result = " ".join(result.split())
