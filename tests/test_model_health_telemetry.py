@@ -90,9 +90,13 @@ def test_archive_corruption_raises_explicit_exception_and_records_telemetry(tmp_
 
     target_dir = tmp_path / "extract_target"
 
+    from types import SimpleNamespace
+
     with pytest.raises(ArchiveCorruptionError) as exc_info:
         OfflineModelLoader.hydrate_sidecar_models(
-            sidecar_zip_path=str(corrupt_zip), target_dir=str(target_dir)
+            sidecar_zip_path=str(corrupt_zip),
+            target_dir=str(target_dir),
+            settings=SimpleNamespace(AI_CONSENT_GRANTED=True),
         )
 
     assert (

@@ -43,6 +43,12 @@ def get_vector_count(db: Any = None) -> int:
     try:
         if db is not None and hasattr(db, "get_document_vectors_count"):
             return int(db.get_document_vectors_count())
+        from app.config import get_app_dir
+        from app.core.store import STORE_FILENAME
+
+        if not (get_app_dir() / STORE_FILENAME).exists():
+            return 0
+
         from app.core.services import acquire_services
 
         with acquire_services() as services:
