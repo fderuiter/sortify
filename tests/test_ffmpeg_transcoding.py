@@ -225,3 +225,102 @@ def test_transcoding_failure_returns_error(tmp_path, monkeypatch):
         mock_spawn.assert_called_once()
         assert mock_spawn.call_args[0][0][0] == "ffmpeg"
         assert "FFmpeg transcoding failed" in text
+
+
+def test_transcoded_mp3_isolates_ffmpeg_and_whisper_and_cleans_all_artifacts(
+    tmp_path, monkeypatch
+):
+    import sys
+
+    from app.core.env_helper import spawn_background_process as real_spawn
+
+    caller_cwd = tmp_path / "caller_cwd"
+    recordings = caller_cwd / "recordings"
+    recordings.mkdir(parents=True)
+    mp3_file = recordings / "meeting.mp3"
+    mp3_file.write_bytes(b"fake mp3 audio content")
+    monkeypatch.chdir(caller_cwd)
+
+    whisper_stub = tmp_path / "whisper_mp3_stub.py"
+    whisper_stub.write_text(
+        """import pathlib
+import sys
+
+args = sys.argv[1:]
+output_dir = "."
+audio_path = None
+value_flags = {"--output_format", "--device", "--model_dir", "--output_dir", "-o"}
+
+i = 0
+while i < len(args):
+    arg = args[i]
+    if arg in ("--output_dir", "-o") and i + 1 < len(args):
+        output_dir = args[i + 1]
+        i += 2
+        continue
+    if arg in value_flags and i + 1 < len(args):
+        i += 2
+        continue
+    if not arg.startswith("-") and audio_path is None:
+        audio_path = arg
+    i += 1
+
+audio_file = pathlib.Path(audio_path)
+assert audio_file.is_file(), f"missing transcoded audio: {audio_path}"
+out_file = pathlib.Path(output_dir) / f"{audio_file.stem}.txt"
+out_file.write_text("Transcoded meeting notes\\n", encoding="utf-8")
+print("[00:00.000 --> 00:02.000] Transcoded meeting notes", flush=True)
+""",
+        encoding="utf-8",
+    )
+
+    settings = _consented_audio_settings(tmp_path, monkeypatch)
+    settings.WHISPER_CMD = [sys.executable, "-u", str(whisper_stub)]
+
+    ffmpeg_cwds: list[str] = []
+    whisper_cwds: list[str] = []
+    transcoded_paths: list[str] = []
+
+    def mock_spawn(cmd, *args, **kwargs):
+        cwd = kwargs.get("cwd")
+        if cmd[0] == "ffmpeg":
+            assert cwd is not None
+            assert os.path.basename(cwd).startswith("sortify_audio_")
+            assert cmd[3] == str(mp3_file.resolve())
+            out_path = cmd[8]
+            assert os.path.dirname(out_path) == cwd
+            ffmpeg_cwds.append(cwd)
+            transcoded_paths.append(out_path)
+            create_compliant_wav(out_path)
+
+            proc = MagicMock()
+            proc.communicate.return_value = ("", "")
+            proc.returncode = 0
+            return proc
+
+        assert cwd is not None
+        assert cwd == ffmpeg_cwds[0]
+        assert "--output_dir" in cmd
+        assert cmd[cmd.index("--output_dir") + 1] == cwd
+        whisper_cwds.append(cwd)
+        kwargs["sandbox"] = False
+        return real_spawn(cmd, *args, **kwargs)
+
+    rel_mp3 = os.path.join("recordings", "meeting.mp3")
+    with (
+        patch("shutil.which", return_value="/usr/bin/ffmpeg"),
+        patch("app.core.env_helper.spawn_background_process", side_effect=mock_spawn),
+    ):
+        text = AudioExtractor().extract(rel_mp3, settings=settings)
+
+    assert "Transcoded meeting notes" in text
+    assert len(ffmpeg_cwds) == 1
+    assert len(whisper_cwds) == 1
+    assert len(transcoded_paths) == 1
+
+    work_dir = ffmpeg_cwds[0]
+    assert not os.path.exists(transcoded_paths[0])
+    assert not os.path.exists(work_dir)
+    assert list(caller_cwd.glob("*.txt")) == []
+    assert list(recordings.glob("*.txt")) == []
+    assert [p.name for p in recordings.iterdir()] == ["meeting.mp3"]
