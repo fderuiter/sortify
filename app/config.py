@@ -2583,7 +2583,12 @@ class AppSettings:
 
 
 def _on_ai_consent_changed_core(key: str, value: Any) -> None:
-    """Core observer callback: unload all in-memory AI models and scrub database vectors when consent is revoked or disabled."""
+    """Core observer callback: unload in-memory AI models when consent is disabled.
+
+    Destructive artifact cleanup (SQLite vector scrubbing and model cache purging)
+    is handled explicitly by ``app.core.consent.revoke_ai_consent_core`` so
+    transient overrides and dry-run previews never delete stored vectors.
+    """
     if value is not True:
         try:
             from app.core.shared_registry import SharedModelRegistry
@@ -2592,16 +2597,6 @@ def _on_ai_consent_changed_core(key: str, value: Any) -> None:
         except Exception as e:
             logging.debug(
                 f"Failed to unload in-memory models on consent change: {e}",
-                exc_info=True,
-            )
-
-        try:
-            from app.core.db import Database
-
-            Database.scrub_all_vectors()
-        except Exception as e:
-            logging.debug(
-                f"Failed to scrub database vectors on consent change: {e}",
                 exc_info=True,
             )
 

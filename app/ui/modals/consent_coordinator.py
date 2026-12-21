@@ -43,8 +43,14 @@ def prompt_consent_revocation(
     on_confirm: Callable[[], None],
     on_cancel: Callable[[], None],
     db: Any = None,
+    prior_consent: bool = True,
+    on_no_artifacts: Callable[[], None] | None = None,
 ) -> bool:
     """Schedule off-thread inspection and push ``ConsentRevocationModal`` when ready.
+
+    When ``prior_consent`` is ``False``, ``on_no_artifacts`` is provided, and neither
+    stored document vectors nor local model cache files exist, ``on_no_artifacts``
+    is invoked instead of pushing ``ConsentRevocationModal``.
 
     Returns ``True`` when the inspection worker was scheduled, ``False`` otherwise.
     """
@@ -78,6 +84,15 @@ def prompt_consent_revocation(
         ):
             return
 
+        if (
+            not prior_consent
+            and v_count <= 0
+            and footprint_mb <= 0.0
+            and on_no_artifacts is not None
+        ):
+            on_no_artifacts()
+            return
+
         from app.ui.modals.settings import ConsentRevocationModal
 
         app.push_screen(
@@ -95,6 +110,31 @@ def prompt_consent_revocation(
     except (RuntimeError, LookupError, AttributeError):
         return False
     return True
+
+
+def prompt_consent_revocation_if_needed(
+    screen: Any,
+    *,
+    prior_consent: bool,
+    on_confirm: Callable[[], None],
+    on_cancel: Callable[[], None],
+    on_no_artifacts: Callable[[], None],
+    db: Any = None,
+) -> bool:
+    """Inspect local AI artifacts once off the UI thread and prompt only when needed.
+
+    Displays ``ConsentRevocationModal`` when ``prior_consent`` is ``True`` or local
+    document vectors / cached model weights exist; otherwise runs ``on_no_artifacts``
+    directly without blocking the Textual UI thread.
+    """
+    return prompt_consent_revocation(
+        screen,
+        on_confirm=on_confirm,
+        on_cancel=on_cancel,
+        db=db,
+        prior_consent=prior_consent,
+        on_no_artifacts=on_no_artifacts,
+    )
 
 
 def execute_scrub_and_purge(

@@ -1223,10 +1223,10 @@ class WizardModal(ResponsiveModalScreen[None]):
             self._complete_finish(chosen_dir, proxy_val, consent=True)
             return
 
-        from app.core.consent import (
-            disable_ai_consent_settings,
-            get_model_cache_footprint_mb,
-            get_vector_count,
+        from app.core.consent import disable_ai_consent_settings
+        from app.ui.modals.consent_coordinator import (
+            prompt_consent_revocation_if_needed,
+            revoke_ai_consent,
         )
 
         app_db = None
@@ -1234,40 +1234,39 @@ class WizardModal(ResponsiveModalScreen[None]):
             app_db = getattr(self.app, "db", None)
 
         prior_consent = getattr(self.settings, "AI_CONSENT_GRANTED", None) is True
-        has_vectors = get_vector_count(app_db) > 0
-        has_local_weights = get_model_cache_footprint_mb() > 0.0
 
-        if prior_consent or has_vectors or has_local_weights:
-            from app.ui.modals.consent_coordinator import (
-                prompt_consent_revocation,
-                revoke_ai_consent,
+        def _on_confirm() -> None:
+            revoke_ai_consent(self, self.settings, db=app_db)
+            self._complete_finish(chosen_dir, proxy_val, consent=False)
+
+        def _on_cancel() -> None:
+            if prior_consent:
+                with contextlib.suppress(NoMatches, LookupError, AttributeError):
+                    self.query_one("#switch-consent", Switch).value = True
+                self._refresh_model_status_label()
+            self.announce(
+                "AI consent revocation cancelled; existing consent and local AI "
+                "artifacts were preserved.",
+                priority="polite",
             )
 
-            def _on_confirm() -> None:
-                revoke_ai_consent(self, self.settings, db=app_db)
-                self._complete_finish(chosen_dir, proxy_val, consent=False)
+        def _on_no_artifacts() -> None:
+            disable_ai_consent_settings(self.settings)
+            self._complete_finish(chosen_dir, proxy_val, consent=False)
 
-            def _on_cancel() -> None:
-                if prior_consent:
-                    with contextlib.suppress(NoMatches, LookupError, AttributeError):
-                        self.query_one("#switch-consent", Switch).value = True
-                    self._refresh_model_status_label()
-                self.announce(
-                    "AI consent revocation cancelled; existing consent and local AI "
-                    "artifacts were preserved.",
-                    priority="polite",
-                )
-
-            prompt_consent_revocation(
-                self,
-                on_confirm=_on_confirm,
-                on_cancel=_on_cancel,
-                db=app_db,
-            )
-            return
-
-        disable_ai_consent_settings(self.settings)
-        self._complete_finish(chosen_dir, proxy_val, consent=False)
+        scheduled = prompt_consent_revocation_if_needed(
+            self,
+            prior_consent=prior_consent,
+            on_confirm=_on_confirm,
+            on_cancel=_on_cancel,
+            on_no_artifacts=_on_no_artifacts,
+            db=app_db,
+        )
+        if not scheduled:
+            if not prior_consent:
+                _on_no_artifacts()
+            else:
+                _on_cancel()
 
     def _complete_finish(
         self,

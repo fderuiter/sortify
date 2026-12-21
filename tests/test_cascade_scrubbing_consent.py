@@ -47,7 +47,9 @@ def test_db_get_document_vectors_count_and_clear_all(tmp_path):
 
 
 def test_revoking_consent_triggers_database_vector_scrubbing(tmp_path):
-    """Verify revoking AI consent in configuration triggers Database.scrub_all_vectors and clear_all_document_vectors."""
+    """Verify explicit revoke_ai_consent_core scrubs vectors while bare AppSettings assignment does not."""
+    from app.core.consent import revoke_ai_consent_core
+
     settings_file = str(tmp_path / "settings.json")
     settings = AppSettings(filepath=settings_file)
     settings.AI_CONSENT_GRANTED = True
@@ -67,10 +69,12 @@ def test_revoking_consent_triggers_database_vector_scrubbing(tmp_path):
 
         assert db.get_document_vectors_count() == 2
 
-        # Revoke AI consent via AppSettings
+        # Bare AppSettings mutation unloads in-memory models only and does not scrub vectors
         settings.AI_CONSENT_GRANTED = False
+        assert db.get_document_vectors_count() == 2
 
-        # Verify document_vectors table is scrubbed completely
+        # Explicit core revocation scrubs document_vectors completely
+        revoke_ai_consent_core(settings, db=db, async_purge=False)
         assert db.get_document_vectors_count() == 0
     finally:
         worker.stop()
@@ -467,7 +471,7 @@ async def test_tui_cancelling_consent_revocation_reverts_switch(tmp_path, monkey
 def test_consent_revocation_unloads_models_and_scrubs_vectors_once(
     tmp_path, monkeypatch
 ):
-    """Revoking AI_CONSENT_GRANTED via setattr or override must unload models and scrub vectors once."""
+    """Disabling AI_CONSENT_GRANTED via setattr or override unloads models without calling Database.scrub_all_vectors."""
     settings_file = str(tmp_path / "settings.json")
     settings = AppSettings(filepath=settings_file)
     settings.AI_CONSENT_GRANTED = True
@@ -501,20 +505,17 @@ def test_consent_revocation_unloads_models_and_scrubs_vectors_once(
 
         settings.AI_CONSENT_GRANTED = False
         assert unload_calls == 1
-        assert scrub_calls == 1
-        assert db.get_document_vectors_count() == 0
+        assert scrub_calls == 0
+        assert db.get_document_vectors_count() == 1
 
         settings.AI_CONSENT_GRANTED = True
         assert unload_calls == 1
-        assert scrub_calls == 1
-
-        db.upsert_document_vectors(base_dir, [("doc2.txt", [0.4, 0.5, 0.6])])
-        assert db.get_document_vectors_count() == 1
+        assert scrub_calls == 0
 
         settings.override("AI_CONSENT_GRANTED", False)
         assert unload_calls == 2
-        assert scrub_calls == 2
-        assert db.get_document_vectors_count() == 0
+        assert scrub_calls == 0
+        assert db.get_document_vectors_count() == 1
     finally:
         if settings._save_timer:
             settings._save_timer.cancel()

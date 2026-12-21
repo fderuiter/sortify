@@ -212,11 +212,24 @@ class OfflineModelLoader:
         return cls._deduplicate_paths(candidates)
 
     @classmethod
+    def _resolve_active_settings(cls, settings: Any = None) -> Any:
+        """Return explicit or active settings, failing closed to ``None`` on errors."""
+        if settings is not None:
+            return settings
+        try:
+            from app.core.shared_registry import SharedModelRegistry
+
+            return SharedModelRegistry.get_instance()._resolve_settings(None)
+        except (ImportError, OSError, RuntimeError, ValueError, AttributeError):
+            return None
+
+    @classmethod
     def hydrate_sidecar_models(
         cls,
         sidecar_zip_path: str | None = None,
         target_dir: str | None = None,
         progress_callback: Callable[..., Any] | None = None,
+        settings: Any = None,
     ) -> bool:
         """Extract and verify sidecar model weights archive into local user profile directory.
 
@@ -229,13 +242,24 @@ class OfflineModelLoader:
             ONNX weights hydrate into ``get_app_dir() / "model"``).
         progress_callback : Callable, optional
             Callback for reporting hydration progress and status updates.
+        settings : Any, optional
+            Active ``AppSettings`` instance used to enforce fail-closed AI consent.
+            Falls back to the active registry/default settings when omitted.
 
         Returns
         -------
         bool
             True if hydration and hash verification succeeded.
         """
+        from app.core.consent import is_ai_consent_granted
         from app.core.progress import emit_progress
+
+        active_settings = cls._resolve_active_settings(settings)
+        if not is_ai_consent_granted(active_settings):
+            raise OfflineModelLoadError(
+                "Offline sidecar model hydration blocked: AI consent is not granted. "
+                "Pass --accept-ai-consent or enable AI consent in settings first."
+            )
 
         if target_dir is None:
             try:
@@ -450,7 +474,10 @@ class OfflineModelLoader:
 
     @classmethod
     def resolve_model_path(
-        cls, model_id: str, progress_callback: Callable[..., Any] | None = None
+        cls,
+        model_id: str,
+        progress_callback: Callable[..., Any] | None = None,
+        settings: Any = None,
     ) -> str:
         """Resolve the local path of a model by checking pre-defined fallback search directories.
 
@@ -460,6 +487,9 @@ class OfflineModelLoader:
             The model ID to locate.
         progress_callback : Callable, optional
             Optional callback to report hydration/verification progress.
+        settings : Any, optional
+            Active ``AppSettings`` instance used to guard dynamic sidecar hydration.
+            Falls back to the active registry/default settings when omitted.
 
         Returns
         -------
@@ -550,20 +580,30 @@ class OfflineModelLoader:
         found_zip = cls._find_existing_sidecar_zip()
 
         if found_zip:
-            logger.info(
-                f"Sidecar package detected at '{found_zip}'. Hydrating model weights..."
-            )
-            try:
-                hydrated = cls.hydrate_sidecar_models(
-                    sidecar_zip_path=found_zip,
-                    progress_callback=progress_callback,
+            from app.core.consent import is_ai_consent_granted
+
+            active_settings = cls._resolve_active_settings(settings)
+            if not is_ai_consent_granted(active_settings):
+                logger.warning(
+                    "Skipping dynamic sidecar model hydration for '%s': AI consent is not granted.",
+                    model_id,
                 )
-                if hydrated:
-                    found_path = check_paths(searched_paths)
-                    if found_path:
-                        return found_path
-            except Exception as e:
-                logger.error(f"Sidecar model hydration failed: {e}", exc_info=True)
+            else:
+                logger.info(
+                    f"Sidecar package detected at '{found_zip}'. Hydrating model weights..."
+                )
+                try:
+                    hydrated = cls.hydrate_sidecar_models(
+                        sidecar_zip_path=found_zip,
+                        progress_callback=progress_callback,
+                        settings=active_settings,
+                    )
+                    if hydrated:
+                        found_path = check_paths(searched_paths)
+                        if found_path:
+                            return found_path
+                except Exception as e:
+                    logger.error(f"Sidecar model hydration failed: {e}", exc_info=True)
 
         raise ModelWeightsNotFoundError(
             model_id, cls._deduplicate_paths(searched_paths)

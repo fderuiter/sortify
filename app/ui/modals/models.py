@@ -2136,6 +2136,7 @@ class ModelManagerModal(
             hydrated = OfflineModelLoader.hydrate_sidecar_models(
                 sidecar_zip_path=zip_path,
                 progress_callback=_on_progress,
+                settings=self.settings,
             )
             self.dispatch_to_ui(self._finish_hydrate_offline_zip, hydrated, None)
         except (

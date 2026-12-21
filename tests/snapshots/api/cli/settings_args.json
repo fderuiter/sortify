@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "fb03eb28d854423ec0db7a1de46e0fe8c8f3f66e61ec62c1dd36d46ee0b5e73b"
+    "checksum": "f7762b6cb0cc679cc2449c644473ae20ff521dea81fc4d7b757810e33d41ea17"
   },
   "classes": [
     {
@@ -442,6 +442,19 @@
     {
       "async": false,
       "decorators": [],
+      "name": "apply_transient_ai_disable",
+      "parameters": [
+        {
+          "annotation": "AppSettings",
+          "default": null,
+          "name": "settings"
+        }
+      ],
+      "returns": "None"
+    },
+    {
+      "async": false,
+      "decorators": [],
       "name": "build_global_subparser_parent",
       "parameters": [
         {
@@ -478,6 +491,34 @@
         }
       ],
       "returns": "list[str]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "revoke_ai_consent_cli",
+      "parameters": [
+        {
+          "annotation": "AppSettings",
+          "default": null,
+          "name": "settings"
+        },
+        {
+          "annotation": "argparse.Namespace",
+          "default": null,
+          "name": "args"
+        },
+        {
+          "annotation": "str",
+          "default": "'--decline-ai-consent'",
+          "name": "source_label"
+        },
+        {
+          "annotation": "bool",
+          "default": "True",
+          "name": "allow_readonly_skip"
+        }
+      ],
+      "returns": "bool"
     },
     {
       "async": false,

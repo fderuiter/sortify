@@ -512,3 +512,246 @@ def test_model_manager_offline_zip_hydration_enforces_consent_without_requiring_
                 assert mock_hydrate_ok.call_args.kwargs["sidecar_zip_path"] == zip_path
 
     asyncio.run(_run())
+
+
+def test_offline_loader_has_no_ui_or_textual_imports() -> None:
+    """Guardrail: app/core/offline_loader.py must not import textual or app.ui."""
+    import ast
+
+    loader_path = (
+        Path(__file__).resolve().parent.parent / "app" / "core" / "offline_loader.py"
+    )
+    tree = ast.parse(loader_path.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                assert not alias.name.startswith("textual")
+                assert not alias.name.startswith("app.ui")
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            assert not mod.startswith("textual")
+            assert not mod.startswith("app.ui")
+
+
+def test_scan_dry_run_with_env_false_or_skip_wizard_disables_transiently_without_scrubbing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC 1: scan --dry-run with SORTIFY_AI_CONSENT=false or --skip-wizard disables AI in memory with zero scrub_all_vectors calls."""
+    import os
+
+    from app.core.model_registry import SharedModelRegistry
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _model_dir, weight_file, db, worker = _seed_local_ai_artifacts(
+        tmp_path, monkeypatch
+    )
+    try:
+        parser = build_parser()
+
+        # Case 1: SORTIFY_AI_CONSENT=false
+        settings_file = tmp_path / "settings_env.json"
+        settings_env = AppSettings(filepath=str(settings_file))
+        settings_env.AI_CONSENT_GRANTED = True
+        settings_env.AI_ASSISTED_NAMING = True
+        settings_env.flush()
+        original_env_text = settings_file.read_text(encoding="utf-8")
+
+        registry = SharedModelRegistry.get_instance()
+        registry._models["onnx_dummy"] = MagicMock()
+
+        args_env = parser.parse_args(["scan", str(workspace)])
+        with (
+            patch.dict(os.environ, {"SORTIFY_AI_CONSENT": "false"}),
+            patch.object(
+                Database, "scrub_all_vectors", wraps=Database.scrub_all_vectors
+            ) as mock_scrub,
+        ):
+            apply_global_cli_flags(settings_env, args_env)
+
+        mock_scrub.assert_not_called()
+        assert settings_env.AI_CONSENT_GRANTED is False
+        assert settings_env.AI_ASSISTED_NAMING is False
+        assert registry._models == {}
+        assert settings_file.read_text(encoding="utf-8") == original_env_text
+        assert db.get_document_vectors_count() == 1
+        assert weight_file.exists()
+
+        # Case 2: --skip-wizard when AI_CONSENT_GRANTED is None
+        settings_skip_file = tmp_path / "settings_skip.json"
+        settings_skip = AppSettings(filepath=str(settings_skip_file))
+        settings_skip._settings_model.AI_CONSENT_GRANTED = None
+        settings_skip._settings_model.AI_ASSISTED_NAMING = True
+
+        registry._models["onnx_skip"] = MagicMock()
+        args_skip = parser.parse_args(["scan", str(workspace), "--skip-wizard"])
+        with patch.object(
+            Database, "scrub_all_vectors", wraps=Database.scrub_all_vectors
+        ) as mock_scrub_skip:
+            apply_global_cli_flags(settings_skip, args_skip)
+
+        mock_scrub_skip.assert_not_called()
+        assert settings_skip.AI_CONSENT_GRANTED is False
+        assert settings_skip.AI_ASSISTED_NAMING is False
+        assert registry._models == {}
+        assert db.get_document_vectors_count() == 1
+        assert weight_file.exists()
+    finally:
+        worker.stop()
+
+
+def test_config_set_ai_consent_false_requires_confirmation_respects_dry_run_and_revokes_with_yes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """AC 2 & AC 3: config --set AI_CONSENT_GRANTED false enforces confirmation, respects --dry-run, and runs full revocation with --yes."""
+    from app.main import handle_config_command
+
+    _model_dir, weight_file, db, worker = _seed_local_ai_artifacts(
+        tmp_path, monkeypatch
+    )
+    try:
+        settings_file = tmp_path / "settings_cfg.json"
+        settings = AppSettings(filepath=str(settings_file))
+        settings.AI_CONSENT_GRANTED = True
+        settings.AI_ASSISTED_NAMING = True
+        settings.flush()
+        original_text = settings_file.read_text(encoding="utf-8")
+
+        parser = build_parser()
+
+        # 1. Non-interactive without --yes fails with CONFIRMATION_REQUIRED and preserves artifacts
+        args_no_yes = parser.parse_args(
+            [
+                "config",
+                "--set",
+                "AI_CONSENT_GRANTED",
+                "false",
+                "--non-interactive",
+                "--json",
+            ]
+        )
+        with pytest.raises(SystemExit) as exc_info:
+            handle_config_command(args_no_yes, settings)
+        assert exc_info.value.code == 2
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["error_code"] == "CONFIRMATION_REQUIRED"
+        assert settings_file.read_text(encoding="utf-8") == original_text
+        assert AppSettings(filepath=str(settings_file)).AI_CONSENT_GRANTED is True
+        assert AppSettings(filepath=str(settings_file)).AI_ASSISTED_NAMING is True
+        assert db.get_document_vectors_count() == 1
+        assert weight_file.exists()
+
+        # 2. --dry-run preserves settings, vectors, and weights
+        settings_dry = AppSettings(filepath=str(settings_file))
+        args_dry = parser.parse_args(
+            [
+                "config",
+                "--set",
+                "AI_CONSENT_GRANTED",
+                "false",
+                "--dry-run",
+                "--json",
+            ]
+        )
+        with pytest.raises(SystemExit) as exc_dry:
+            handle_config_command(args_dry, settings_dry)
+        assert exc_dry.value.code == 0
+        capsys.readouterr()
+        assert settings_file.read_text(encoding="utf-8") == original_text
+        assert AppSettings(filepath=str(settings_file)).AI_CONSENT_GRANTED is True
+        assert db.get_document_vectors_count() == 1
+        assert weight_file.exists()
+
+        # 3. --yes disables AI_CONSENT_GRANTED and AI_ASSISTED_NAMING, scrubs vectors, and purges weights
+        settings_yes = AppSettings(filepath=str(settings_file))
+        args_yes = parser.parse_args(
+            [
+                "config",
+                "--set",
+                "AI_CONSENT_GRANTED",
+                "false",
+                "--yes",
+                "--json",
+            ]
+        )
+        with pytest.raises(SystemExit) as exc_yes:
+            handle_config_command(args_yes, settings_yes)
+        assert exc_yes.value.code == 0
+        out_yes = json.loads(capsys.readouterr().out)
+        assert out_yes["AI_CONSENT_GRANTED"] is False
+        assert out_yes["AI_ASSISTED_NAMING"] is False
+
+        reloaded = AppSettings(filepath=str(settings_file))
+        assert reloaded.AI_CONSENT_GRANTED is False
+        assert reloaded.AI_ASSISTED_NAMING is False
+        assert db.get_document_vectors_count() == 0
+        assert not weight_file.exists()
+    finally:
+        worker.stop()
+
+
+def test_wizard_modal_finish_inspects_artifacts_once_off_ui_thread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC 5: WizardModal.action_finish performs zero synchronous UI-thread inspections and inspects once in consent_coordinator worker."""
+    import threading
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    ui_thread_id = threading.get_ident()
+    vector_call_threads: list[int] = []
+    cache_call_count = 0
+
+    def _spy_vector_count(_db=None) -> int:
+        vector_call_threads.append(threading.get_ident())
+        return 0
+
+    async def _spy_cache_mb() -> float:
+        nonlocal cache_call_count
+        cache_call_count += 1
+        return 0.0
+
+    monkeypatch.setattr(
+        "app.ui.modals.consent_coordinator.get_vector_count", _spy_vector_count
+    )
+    monkeypatch.setattr(
+        "app.ui.modals.consent_coordinator._inspect_model_cache_footprint_mb",
+        _spy_cache_mb,
+    )
+
+    settings = AppSettings(filepath=str(tmp_path / "wizard_offthread.json"))
+    settings._settings_model.AI_CONSENT_GRANTED = None
+
+    async def _run() -> None:
+        nonlocal ui_thread_id
+        ui_thread_id = threading.get_ident()
+        app = AutoSorterTUI(
+            settings=settings, base_dir=str(workspace), skip_wizard=True
+        )
+        async with app.run_test(size=(120, 40)) as pilot:
+            modal = WizardModal(settings=settings)
+            app.push_screen(modal)
+            await settle_tui(app, pilot)
+
+            modal.query_one("#input-dir", Input).value = str(workspace)
+            modal.query_one("#switch-consent", Switch).value = False
+            await settle_tui(app, pilot)
+
+            with patch.object(app, "action_scan_directory"):
+                modal.action_finish()
+                # Immediately after action_finish returns on the UI thread, zero sync calls occurred
+                assert vector_call_threads == []
+                assert cache_call_count == 0
+
+                await settle_tui(app, pilot)
+
+            assert not isinstance(app.screen, WizardModal)
+            assert not isinstance(app.screen, ConsentRevocationModal)
+
+    asyncio.run(_run())
+    assert len(vector_call_threads) == 1
+    assert vector_call_threads[0] != ui_thread_id
+    assert cache_call_count == 1
+    assert settings.AI_CONSENT_GRANTED is False

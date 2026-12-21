@@ -10,6 +10,7 @@ from app.config import AppSettings
 from app.ui.a11y import inspect_tui_component
 from app.ui.modals.wizard import PRIVACY_GUARANTEE_ANNOUNCEMENT, WizardModal
 from app.ui.tui import AutoSorterTUI
+from tests.conftest import settle_tui
 
 pytestmark = pytest.mark.xdist_group(name="tui_onboarding_models")
 
@@ -591,7 +592,7 @@ def test_wizard_80x24_unchecked_starter_packs_live_rule_counter_and_finish_toast
                 patch.object(app, "action_scan_directory"),
             ):
                 finish_btn.press()
-                await pilot.pause(0.1)
+                await settle_tui(app, pilot)
 
                 mock_notify.assert_called_once()
                 toast_msg = str(mock_notify.call_args.args[0])
@@ -693,7 +694,7 @@ def test_wizard_downloads_and_documents_presets_stage_recommended_packs(
             await pilot.pause(0.05)
             with patch.object(app, "action_scan_directory") as mock_scan:
                 modal.query_one("#btn-finish", Button).press()
-                await pilot.pause(0.1)
+                await settle_tui(app, pilot)
                 mock_scan.assert_called_once()
 
             scoped_docs = settings.for_folder(str(fake_documents))
@@ -723,7 +724,7 @@ def test_wizard_downloads_and_documents_presets_stage_recommended_packs(
             await pilot.pause(0.05)
             with patch.object(app, "action_scan_directory") as mock_scan2:
                 modal2.query_one("#btn-finish", Button).press()
-                await pilot.pause(0.1)
+                await settle_tui(app, pilot)
                 mock_scan2.assert_called_once()
 
             scoped_dl = settings.for_folder(str(fake_downloads))
@@ -790,7 +791,7 @@ def test_wizard_preset_respects_manual_stage_disabled_uncheck_and_wraps_summary(
             await pilot.pause(0.05)
             with patch.object(app, "action_scan_directory") as mock_scan:
                 modal.query_one("#btn-finish", Button).press()
-                await pilot.pause(0.1)
+                await settle_tui(app, pilot)
                 mock_scan.assert_called_once()
 
             scoped_docs = settings.for_folder(str(fake_documents))
@@ -850,7 +851,7 @@ def test_wizard_collapsed_sections_expand_and_save_advanced_choices(tmp_path):
 
             with patch.object(app, "action_scan_directory") as mock_scan:
                 modal.query_one("#btn-finish", Button).press()
-                await pilot.pause(0.1)
+                await settle_tui(app, pilot)
                 mock_scan.assert_called_once()
 
             assert settings.PROXY == "http://proxy.internal:3128"
@@ -1196,7 +1197,7 @@ def test_wizard_decryption_failed_proxy_expands_warns_and_blocks_finish(tmp_path
             await pilot.pause(0.05)
             with patch.object(app, "action_scan_directory") as mock_scan2:
                 modal.query_one("#btn-finish", Button).press()
-                await pilot.pause(0.1)
+                await settle_tui(app, pilot)
 
             assert not isinstance(app.screen, WizardModal)
             mock_scan2.assert_called_once()
