@@ -167,13 +167,34 @@ _CLINICAL_MEDICATION_TERM_PATTERN = re.compile(
     r"xarelto|lipitor|zoloft|prozac|lexapro|xanax|adderall|ritalin|humira|keytruda"
     r")\b"
 )
+_FILENAME_NON_NAME_WORDS = (
+    r"(?:lab|labs|results?|reports?|summary|summaries|notes?|charts?|records?|"
+    r"forms?|files?|documents?|docs?|scans?|intake|visits?|billing|invoices?|"
+    r"statements?|consent|orders?|history|info|information|data|health|"
+    r"healthcare|medical|clinical|care|portal|profile|details?|lists?|logs?|"
+    r"exports?|backups?|archives?|templates?|samples?|tests?|demos?|examples?|"
+    r"guides?|manuals?|polic(?:y|ies)|protocols?|schedules?|appointments?|"
+    r"discharge|admission|referrals?|insurance|claims?|privacy|rights|"
+    r"handbook|directory|roster|registry|index|overview|metrics|analytics|"
+    r"stats|statistics|survey|feedback|questionnaire|checklists?|assessments?|"
+    r"evaluations?|screening|monitoring|tracking|status|updates?|reviews?|"
+    r"audits?|compliance|confidential|sensitive|private|redacted|protected|id)"
+)
 _FILENAME_CLINICAL_PII_PATTERN = re.compile(
     r"(?i)"
     + _SECRET_BOUND_LEFT
     + r"(?:"
-    + r"(?:patient|clinician|physician|doctor|dr)[._:\-](?:(?!(?:lab|results?|report|summary|notes?|chart|records?|form|file|document|scan|intake|visit|billing|invoice|statement|consent|order|history|info|data)\b)[a-z]+(?:[ _\-](?!(?:lab|results?|report|summary|notes?|chart|records?|form|file|document|scan|intake|visit|billing|invoice|statement|consent|order|history|info|data)\b)[a-z]+){0,2})"
+    + r"(?:patient|clinician|physician|doctor|dr)[._:\-\s]+(?:(?!"
+    + _FILENAME_NON_NAME_WORDS
+    + r"(?![a-z]))[a-z]+(?:[ _\-](?!"
+    + _FILENAME_NON_NAME_WORDS
+    + r"(?![a-z]))[a-z]+){0,2})"
     + r"|"
-    + r"(?:diagnosis|medication|rx|prescribed)[ _:\-][a-z0-9]+(?:[ _\-][a-z0-9]+){0,3}"
+    + r"(?:diagnosis|medication|rx|prescribed)[ _:\-]+(?:(?!"
+    + _FILENAME_NON_NAME_WORDS
+    + r"(?![a-z]))[a-z0-9]+(?:[ _\-](?!"
+    + _FILENAME_NON_NAME_WORDS
+    + r"(?![a-z]))[a-z0-9]+){0,3})"
     + r")"
     + _SECRET_BOUND_RIGHT
 )
