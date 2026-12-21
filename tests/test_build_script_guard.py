@@ -1177,34 +1177,41 @@ def test_download_and_prepare_weights_pinned_hashes_success(tmp_path, monkeypatc
     model_dir.mkdir(parents=True)
     easyocr_dir.mkdir(parents=True)
 
-    with patch("scripts.build.package_sidecar_models") as mock_package:
-        with patch("scripts.build.resilient_file_hash") as mock_hash:
+    with (
+        patch("scripts.build.package_sidecar_models") as mock_package,
+        patch("scripts.build.resilient_file_hash") as mock_hash,
+        patch(
+            "scripts.build.download_file",
+            side_effect=AssertionError("Unexpected live download_file call"),
+        ) as mock_download,
+    ):
 
-            def fake_hash(path):
-                name = path.name
-                if name in PINNED_HASHES["model_download"]:
-                    return PINNED_HASHES["model_download"][name]
-                if name in PINNED_HASHES["easyocr"]:
-                    return PINNED_HASHES["easyocr"][name]
-                return "unknown"
+        def fake_hash(path):
+            name = path.name
+            if name in PINNED_HASHES["model_download"]:
+                return PINNED_HASHES["model_download"][name]
+            if name in PINNED_HASHES["easyocr"]:
+                return PINNED_HASHES["easyocr"][name]
+            return "unknown"
 
-            mock_hash.side_effect = fake_hash
+        mock_hash.side_effect = fake_hash
 
-            for fname in PINNED_HASHES["model_download"]:
-                (model_dir / fname).write_text("data")
-            for fname in PINNED_HASHES["easyocr"]:
-                (easyocr_dir / fname).write_text("data")
+        for fname in PINNED_HASHES["model_download"]:
+            (model_dir / fname).write_text("data")
+        for fname in PINNED_HASHES["easyocr"]:
+            (easyocr_dir / fname).write_text("data")
 
-            download_and_prepare_weights()
+        download_and_prepare_weights()
 
-            mock_package.assert_called_once()
-            hashes_registry_path = tmp_path / "app" / "core" / "hashes_registry.py"
-            assert hashes_registry_path.exists()
-            content = hashes_registry_path.read_text(encoding="utf-8")
-            assert "HASHES =" in content
-            assert "florence-2" not in content
-            assert "easyocr" in content
-            assert "model_download" in content
+        mock_download.assert_not_called()
+        mock_package.assert_called_once()
+        hashes_registry_path = tmp_path / "app" / "core" / "hashes_registry.py"
+        assert hashes_registry_path.exists()
+        content = hashes_registry_path.read_text(encoding="utf-8")
+        assert "HASHES =" in content
+        assert "florence-2" not in content
+        assert "easyocr" in content
+        assert "model_download" in content
 
 
 def test_download_and_prepare_weights_aborts_on_tampered_model(tmp_path, monkeypatch):
@@ -1222,25 +1229,44 @@ def test_download_and_prepare_weights_aborts_on_tampered_model(tmp_path, monkeyp
     for fname in PINNED_HASHES["easyocr"]:
         (easyocr_dir / fname).write_text("data")
 
-    with patch("scripts.build.package_sidecar_models"):
-        with patch("scripts.build.resilient_file_hash") as mock_hash:
+    def fake_download_file(url, dest, **kwargs):
+        dest.write_text("stub model data", encoding="utf-8")
 
-            def fake_hash(path):
-                if path.name == "model.onnx":
-                    return "corrupted_onnx_hash"
-                name = path.name
-                if name in PINNED_HASHES["model_download"]:
-                    return PINNED_HASHES["model_download"][name]
-                if name in PINNED_HASHES["easyocr"]:
-                    return PINNED_HASHES["easyocr"][name]
-                return "unknown"
+    with (
+        patch("scripts.build.package_sidecar_models"),
+        patch("scripts.build.resilient_file_hash") as mock_hash,
+        patch(
+            "scripts.build.download_file", side_effect=fake_download_file
+        ) as mock_download,
+    ):
 
-            mock_hash.side_effect = fake_hash
-            with pytest.raises(
-                ValueError,
-                match="Computed file hash does not match pinned registry hash",
-            ):
-                download_and_prepare_weights()
+        def fake_hash(path):
+            if path.name == "model.onnx":
+                return "corrupted_onnx_hash"
+            name = path.name
+            if name in PINNED_HASHES["model_download"]:
+                return PINNED_HASHES["model_download"][name]
+            if name in PINNED_HASHES["easyocr"]:
+                return PINNED_HASHES["easyocr"][name]
+            return "unknown"
+
+        mock_hash.side_effect = fake_hash
+        with pytest.raises(
+            ValueError,
+            match="Computed file hash does not match pinned registry hash",
+        ):
+            download_and_prepare_weights()
+
+        mock_download.assert_called_once()
+        assert mock_download.call_args.args[1].name == "model.onnx"
+        assert (
+            mock_download.call_args.args[1].resolve()
+            == (model_dir / "model.onnx").resolve()
+        )
+        assert (
+            mock_download.call_args.kwargs["expected_sha256"]
+            == PINNED_HASHES["model_download"]["model.onnx"]
+        )
 
 
 def test_download_and_prepare_weights_rejects_tampered_cached_easyocr(
@@ -1260,22 +1286,30 @@ def test_download_and_prepare_weights_rejects_tampered_cached_easyocr(
     for fname in PINNED_HASHES["model_download"]:
         (model_dir / fname).write_text("data")
 
-    with patch("pathlib.Path.home", return_value=tmp_path):
-        with patch("scripts.build.resilient_file_hash") as mock_hash:
+    with (
+        patch("pathlib.Path.home", return_value=tmp_path),
+        patch("scripts.build.resilient_file_hash") as mock_hash,
+        patch(
+            "scripts.build.download_file",
+            side_effect=AssertionError("Unexpected live download_file call"),
+        ) as mock_download,
+    ):
 
-            def fake_hash(path):
-                if path == corrupted_cached:
-                    return "bad_cache_hash"
-                name = path.name
-                if name in PINNED_HASHES["model_download"]:
-                    return PINNED_HASHES["model_download"][name]
-                if name in PINNED_HASHES["easyocr"]:
-                    return PINNED_HASHES["easyocr"][name]
-                return "unknown"
+        def fake_hash(path):
+            if path == corrupted_cached:
+                return "bad_cache_hash"
+            name = path.name
+            if name in PINNED_HASHES["model_download"]:
+                return PINNED_HASHES["model_download"][name]
+            if name in PINNED_HASHES["easyocr"]:
+                return PINNED_HASHES["easyocr"][name]
+            return "unknown"
 
-            mock_hash.side_effect = fake_hash
-            with pytest.raises(ValueError, match="Cached asset hash mismatch"):
-                download_and_prepare_weights()
+        mock_hash.side_effect = fake_hash
+        with pytest.raises(ValueError, match="Cached asset hash mismatch"):
+            download_and_prepare_weights()
+
+        mock_download.assert_not_called()
 
 
 def test_download_and_prepare_weights_cleans_up_on_corrupted_extracted_archive(
