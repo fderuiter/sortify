@@ -1,9 +1,10 @@
 """Classify changed repository paths for CI Pipeline job gating.
 
 Uses only the Python standard library so the lightweight ``changes`` job in
-``.github/workflows/ci.yml`` can run without ``uv sync``. Fails closed (enabling
-all downstream CI jobs) on ``merge_group``, ``workflow_dispatch``, missing SHAs,
-or any git error.
+``.github/workflows/ci.yml`` can run without ``uv sync``. Supports scoped
+change detection on ``pull_request`` and ``push`` events, and fails closed
+(enabling all downstream CI jobs) on ``merge_group``, ``workflow_dispatch``,
+missing/all-zero/non-ancestor SHAs, or any git error.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from scripts.check_release_changes import (  # noqa: E402
     _matches_glob,
     _normalize_rel_path,
 )
-from scripts.detect_docs_build_flag import _git_output  # noqa: E402
+from scripts.detect_docs_build_flag import _git_output, _git_succeeds  # noqa: E402
 
 # Explicit allowlist of non-code, non-packaging documentation and repo metadata
 # files that are verified safe to skip unit/ML/offline/executable jobs.
@@ -234,34 +235,57 @@ def classify_changed_paths(changed_files: Iterable[str]) -> dict[str, bool]:
     }
 
 
+def _is_valid_sha(sha: str) -> bool:
+    """Return True when ``sha`` is non-empty, not all zeros, and not option-like."""
+    return bool(sha) and set(sha) != {"0"} and not sha.startswith("-")
+
+
 def detect_ci_changes(
     env: Mapping[str, str] | None = None,
     cwd: Path | None = None,
 ) -> dict[str, bool]:
     """Compute CI gating booleans for the active GitHub Actions event.
 
-    Always returns all-True on non-``pull_request`` events (``merge_group``,
-    ``workflow_dispatch``) or whenever git history cannot be resolved.
+    Scopes ``pull_request`` events using ``merge-base(BASE_SHA, HEAD_SHA)..HEAD_SHA``
+    and ``push`` events using ``BEFORE_SHA..HEAD_SHA`` after verifying both commits
+    exist and ``BEFORE_SHA`` is an ancestor of ``HEAD_SHA``. Always returns all-True
+    on ``merge_group``, ``workflow_dispatch``, missing/invalid/non-ancestor SHAs,
+    or whenever git history cannot be resolved.
     """
     environ = os.environ if env is None else env
-    event_name = environ.get("EVENT_NAME", "")
-    if event_name != "pull_request":
-        return dict(ALL_TRUE_FLAGS)
-
-    base_sha = environ.get("BASE_SHA", "").strip()
+    event_name = environ.get("EVENT_NAME", "").strip()
     head_sha = environ.get("HEAD_SHA", "").strip()
-    if not base_sha or not head_sha:
-        return dict(ALL_TRUE_FLAGS)
 
-    merge_base_raw = _git_output(["merge-base", base_sha, head_sha], cwd=cwd)
-    if merge_base_raw is None:
-        return dict(ALL_TRUE_FLAGS)
-    merge_base = merge_base_raw.strip()
-    if not merge_base:
+    if event_name == "pull_request":
+        base_sha = environ.get("BASE_SHA", "").strip()
+        if not base_sha or not head_sha:
+            return dict(ALL_TRUE_FLAGS)
+
+        merge_base_raw = _git_output(["merge-base", base_sha, head_sha], cwd=cwd)
+        if merge_base_raw is None:
+            return dict(ALL_TRUE_FLAGS)
+        diff_base = merge_base_raw.strip()
+        if not diff_base:
+            return dict(ALL_TRUE_FLAGS)
+    elif event_name == "push":
+        before_sha = environ.get("BEFORE_SHA", "").strip()
+        if not _is_valid_sha(before_sha) or not _is_valid_sha(head_sha):
+            return dict(ALL_TRUE_FLAGS)
+
+        if not _git_succeeds(["cat-file", "-e", f"{before_sha}^{{commit}}"], cwd=cwd):
+            return dict(ALL_TRUE_FLAGS)
+        if not _git_succeeds(["cat-file", "-e", f"{head_sha}^{{commit}}"], cwd=cwd):
+            return dict(ALL_TRUE_FLAGS)
+        if not _git_succeeds(
+            ["merge-base", "--is-ancestor", before_sha, head_sha], cwd=cwd
+        ):
+            return dict(ALL_TRUE_FLAGS)
+        diff_base = before_sha
+    else:
         return dict(ALL_TRUE_FLAGS)
 
     changed_raw = _git_output(
-        ["diff", "--name-only", "--no-renames", merge_base, head_sha],
+        ["diff", "--name-only", "--no-renames", diff_base, head_sha],
         cwd=cwd,
     )
     if changed_raw is None:

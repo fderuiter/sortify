@@ -212,8 +212,28 @@ def test_ci_workflow_triggers_and_changes_path_filter_job():
     assert not any(
         s.get("uses") == "./.github/actions/setup-python-uv" for s in steps
     ), "changes job must stay stdlib-only without uv sync"
-    assert any("scripts/detect_ci_changes.py" in s.get("run", "") for s in steps), (
+    checkout_step = next(
+        (s for s in steps if s.get("uses", "").startswith("actions/checkout@")),
+        None,
+    )
+    assert checkout_step is not None, "changes job must checkout repository"
+    checkout_with = checkout_step.get("with") or {}
+    assert checkout_with.get("fetch-depth") == 0
+    assert checkout_with.get("persist-credentials") is False
+    detect_step = next(
+        (s for s in steps if "scripts/detect_ci_changes.py" in s.get("run", "")),
+        None,
+    )
+    assert detect_step is not None, (
         "changes job must invoke scripts/detect_ci_changes.py"
+    )
+    detect_env = detect_step.get("env") or {}
+    assert detect_env.get("EVENT_NAME") == "${{ github.event_name }}"
+    assert detect_env.get("BASE_SHA") == "${{ github.event.pull_request.base.sha }}"
+    assert detect_env.get("BEFORE_SHA") == "${{ github.event.before }}"
+    assert (
+        detect_env.get("HEAD_SHA")
+        == "${{ github.event.pull_request.head.sha || github.sha }}"
     )
     outputs = changes_job.get("outputs") or {}
     for key in (
@@ -4926,6 +4946,53 @@ def test_required_ci_gate_script_allows_intentional_skips_and_fails_closed() -> 
     )
     assert rc != 0
     assert "dependency-review: skipped" in out
+
+    # 10. Routine push to main intentionally skipping optional jobs passes
+    rc, out = _run_gate(
+        {
+            "changes": {"result": "success"},
+            "static-checks": {"result": "success"},
+            "dependency-review": {"result": "skipped"},
+            "build-and-test": {"result": "success"},
+            "cross-os-smoke": {"result": "success"},
+            "coverage-gate": {"result": "success"},
+            "build-lite-executable": {"result": "skipped"},
+            "heavy-tests": {"result": "skipped"},
+            "verify-offline-bundle": {"result": "skipped"},
+        },
+        {
+            "run_tests": "true",
+            "run_lite": "false",
+            "run_heavy": "false",
+            "run_offline": "false",
+        },
+        event_name="push",
+    )
+    assert rc == 0, f"Expected scoped main push skips to pass, got: {out}"
+
+    # 11. Push to main with unexpected skip of an enabled optional job fails closed
+    rc, out = _run_gate(
+        {
+            "changes": {"result": "success"},
+            "static-checks": {"result": "success"},
+            "dependency-review": {"result": "skipped"},
+            "build-and-test": {"result": "success"},
+            "cross-os-smoke": {"result": "success"},
+            "coverage-gate": {"result": "success"},
+            "build-lite-executable": {"result": "skipped"},
+            "heavy-tests": {"result": "skipped"},
+            "verify-offline-bundle": {"result": "skipped"},
+        },
+        {
+            "run_tests": "true",
+            "run_lite": "true",
+            "run_heavy": "false",
+            "run_offline": "false",
+        },
+        event_name="push",
+    )
+    assert rc != 0
+    assert "build-lite-executable: skipped" in out
 
 
 def test_ci_cross_os_smoke_job_gates_prs_on_windows_and_macos() -> None:
