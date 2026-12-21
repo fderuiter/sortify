@@ -23,6 +23,7 @@ class RevocationResult:
     """Outcome summary returned by headless AI artifact scrubbing and purging."""
 
     cancelled_download: bool = False
+    stopped_embeddings: bool = False
     unloaded_models: bool = False
     scrubbed_vectors: bool = False
     cache_purged: bool = False
@@ -136,6 +137,14 @@ def scrub_and_purge_ai_artifacts(
         result.cancelled_download = True
     except (RuntimeError, OSError, AttributeError):
         logger.debug("Could not cancel active model download", exc_info=True)
+
+    try:
+        from app.core.semantic_embeddings import SemanticEmbeddingManager
+
+        SemanticEmbeddingManager.stop_all()
+        result.stopped_embeddings = True
+    except (ImportError, RuntimeError, OSError, AttributeError):
+        logger.debug("Could not stop semantic embedding managers", exc_info=True)
 
     try:
         from app.core.model_registry import SharedModelRegistry

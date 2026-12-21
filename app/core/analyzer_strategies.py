@@ -2926,7 +2926,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                     fetched = embedding_manager.get_vectors_batch(
                         base_dir, filenames, regenerate=False
                     )
-                    if fetched:
+                    if fetched and not getattr(embedding_manager, "is_degraded", False):
                         vector_dict = {
                             f: v for f, v in fetched.items() if v is not None
                         }
@@ -3725,6 +3725,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
             embedding_manager = SemanticEmbeddingManager(db, model_path=embedding_path)
             if (
                 not embedding_manager.is_mock
+                and not getattr(embedding_manager, "is_degraded", False)
                 and not embedding_manager.is_reconstruction_active()
             ):
                 return embedding_manager

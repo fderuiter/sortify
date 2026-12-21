@@ -204,7 +204,6 @@ class SemanticEmbeddingManager:
         """Stop all active SemanticEmbeddingManager threads gracefully."""
         with cls._instances_lock:
             instances = list(cls._active_instances)
-            cls._active_instances.clear()
         for inst in instances:
             try:
                 inst.stop()
@@ -405,6 +404,9 @@ class SemanticEmbeddingManager:
         if not self.model_path:
             return True
 
+        if getattr(self, "is_degraded", False):
+            return True
+
         properties = get_active_model_properties(self.model_path)
         is_valid = getattr(properties, "is_valid", False)
 
@@ -523,8 +525,28 @@ class SemanticEmbeddingManager:
                 return True
             return False
 
+    def _has_reconstruction_consent(self) -> bool:
+        """Return True when background vector reconstruction is permitted under AI consent."""
+        from app.core.shared_registry import SharedModelRegistry
+
+        registry = SharedModelRegistry.get_instance()
+        if self.model_path is not None:
+            return registry._is_consent_granted()
+        active_settings = registry._resolve_settings()
+        return getattr(active_settings, "AI_CONSENT_GRANTED", None) is not False
+
+    def _can_reconstruct(self) -> bool:
+        """Return True if the manager is healthy and permitted by AI consent to persist vectors."""
+        if getattr(self, "is_degraded", False):
+            return False
+        return self._has_reconstruction_consent()
+
     def trigger_reconstruction(self, base_dir: str):
         """Schedule non-blocking asynchronous background reconstruction if not already running."""
+        if not self._can_reconstruct():
+            return
+        with self._instances_lock:
+            self._active_instances.add(self)
         with self._lock:
             if self._reconstruction_thread and self._reconstruction_thread.is_alive():
                 return
@@ -549,18 +571,26 @@ class SemanticEmbeddingManager:
     def _reconstruct_doc_batch(
         self, base_dir: str, docs: list[tuple[str, str]]
     ) -> bool:
-        """Embed and upsert a chunk of documents; return False if stop was requested."""
+        """Embed and upsert a chunk of documents; return False if stopped, degraded, or unconsented."""
+        if not self._can_reconstruct():
+            return False
         batch = []
         for filepath, text in docs:
             with self._lock:
                 if self._stop_requested:
                     return False
+            if not self._can_reconstruct():
+                return False
             vector = self.generate_embedding(text)
+            if not self._can_reconstruct():
+                return False
             batch.append((filepath, vector))
 
         with self._lock:
             if self._stop_requested:
                 return False
+        if not self._can_reconstruct():
+            return False
         self.db.upsert_document_vectors(base_dir, batch, model_signature=self.signature)
 
         # Cooperative pause to ensure UI thread remains highly responsive
@@ -569,6 +599,8 @@ class SemanticEmbeddingManager:
 
     def _run_reconstruction(self, base_dir: str):
         """Background thread target for embedding generation."""
+        if not self._can_reconstruct():
+            return
         set_low_priority()
         logging.info(
             "Starting background vector reconstruction for active model profile."
@@ -583,6 +615,8 @@ class SemanticEmbeddingManager:
                     with self._lock:
                         if self._stop_requested:
                             break
+                    if not self._can_reconstruct():
+                        break
                     # Memory Footprint Throttling: load no more than 50 records at once
                     docs = self.db.get_documents_missing_vectors(
                         base_dir,
@@ -598,20 +632,27 @@ class SemanticEmbeddingManager:
                     last_filepath = docs[-1][0]
 
                 # Process in-memory tracked corrupted vectors for this base_dir
-                corrupted_paths = self.db.get_corrupted_vectors_by_base_dir(base_dir)
-                if corrupted_paths:
-                    chunk_size = 50
-                    for i in range(0, len(corrupted_paths), chunk_size):
-                        with self._lock:
-                            if self._stop_requested:
+                with self._lock:
+                    stop_now = self._stop_requested
+                if not stop_now and self._can_reconstruct():
+                    corrupted_paths = self.db.get_corrupted_vectors_by_base_dir(
+                        base_dir
+                    )
+                    if corrupted_paths:
+                        chunk_size = 50
+                        for i in range(0, len(corrupted_paths), chunk_size):
+                            with self._lock:
+                                if self._stop_requested:
+                                    break
+                            if not self._can_reconstruct():
                                 break
-                        chunk = corrupted_paths[i : i + chunk_size]
-                        # Fetch extracted_text of only these corrupt file paths
-                        docs = self.db.get_documents_by_filepaths(base_dir, chunk)
-                        if not docs:
-                            continue
-                        if not self._reconstruct_doc_batch(base_dir, docs):
-                            break
+                            chunk = corrupted_paths[i : i + chunk_size]
+                            # Fetch extracted_text of only these corrupt file paths
+                            docs = self.db.get_documents_by_filepaths(base_dir, chunk)
+                            if not docs:
+                                continue
+                            if not self._reconstruct_doc_batch(base_dir, docs):
+                                break
         except Exception as e:
             logging.error(
                 f"Error during background vector reconstruction: {e}", exc_info=True
