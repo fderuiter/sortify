@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
+from scripts import detect_ci_changes as ci_changes_mod
 from scripts import detect_docs_build_flag as docs_flag_mod
 from scripts import run_pytest_with_failure_dump as pytest_dump_mod
 from scripts import verify_compiled_executable as verify_exe_mod
@@ -486,3 +487,212 @@ def test_run_pytest_with_failure_dump_missing_log(
 
     assert rc == 1
     assert "No pytest_failures.txt found." in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# scripts/detect_ci_changes.py
+# ---------------------------------------------------------------------------
+
+
+def _commit_files(repo_dir: Path, files: dict[str, str], message: str) -> str:
+    for rel_path, content in files.items():
+        target = repo_dir / rel_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    _run_git(repo_dir, "add", ".")
+    _run_git(repo_dir, "commit", "--quiet", "-m", message)
+    return _run_git(repo_dir, "rev-parse", "HEAD")
+
+
+def test_detect_ci_changes_push_scopes_routine_ml_cli_and_safe_docs(
+    tmp_path: Path,
+) -> None:
+    """Valid push events diff BEFORE_SHA..HEAD_SHA and scope optional jobs accurately."""
+    repo_dir, _, initial_sha = _init_git_repo(tmp_path)
+
+    # 1. Routine rule + unit test merge to main skips heavy/offline/lite
+    routine_sha = _commit_files(
+        repo_dir,
+        {
+            "app/core/rules.py": "RULES = []\n",
+            "tests/test_rules.py": "assert True\n",
+        },
+        "routine rule and test change",
+    )
+    routine_flags = ci_changes_mod.detect_ci_changes(
+        env={
+            "EVENT_NAME": "push",
+            "BEFORE_SHA": initial_sha,
+            "HEAD_SHA": routine_sha,
+        },
+        cwd=repo_dir,
+    )
+    assert routine_flags["code"] is True
+    assert routine_flags["tests"] is True
+    assert routine_flags["run_tests"] is True
+    assert routine_flags["run_heavy"] is False
+    assert routine_flags["run_offline"] is False
+    assert routine_flags["run_lite"] is False
+    assert routine_flags["run_readme_lint"] is False
+
+    # 2. ML/packaging merge to main enables heavy, offline, and lite immediately
+    ml_sha = _commit_files(
+        repo_dir,
+        {"app/core/classifier.py": "MODEL = 'v2'\n"},
+        "ml classifier update",
+    )
+    ml_flags = ci_changes_mod.detect_ci_changes(
+        env={
+            "EVENT_NAME": "push",
+            "BEFORE_SHA": routine_sha,
+            "HEAD_SHA": ml_sha,
+        },
+        cwd=repo_dir,
+    )
+    assert ml_flags["ml_or_packaging"] is True
+    assert ml_flags["run_tests"] is True
+    assert ml_flags["run_heavy"] is True
+    assert ml_flags["run_offline"] is True
+    assert ml_flags["run_lite"] is True
+
+    # 3. CLI merge to main enables tests + lite while skipping heavy + offline
+    cli_sha = _commit_files(
+        repo_dir,
+        {"app/main.py": "def main(): pass\n"},
+        "cli entry point update",
+    )
+    cli_flags = ci_changes_mod.detect_ci_changes(
+        env={
+            "EVENT_NAME": "push",
+            "BEFORE_SHA": ml_sha,
+            "HEAD_SHA": cli_sha,
+        },
+        cwd=repo_dir,
+    )
+    assert cli_flags["cli"] is True
+    assert cli_flags["run_tests"] is True
+    assert cli_flags["run_lite"] is True
+    assert cli_flags["run_heavy"] is False
+    assert cli_flags["run_offline"] is False
+
+    # 4. Safe-docs merge to main (README.md) skips test/heavy/offline/lite and runs readme lint
+    readme_sha = _commit_files(
+        repo_dir,
+        {"README.md": "# Sortify\n\nUpdated.\n"},
+        "update readme",
+    )
+    readme_flags = ci_changes_mod.detect_ci_changes(
+        env={
+            "EVENT_NAME": "push",
+            "BEFORE_SHA": cli_sha,
+            "HEAD_SHA": readme_sha,
+        },
+        cwd=repo_dir,
+    )
+    assert readme_flags["readme"] is True
+    assert readme_flags["run_tests"] is False
+    assert readme_flags["run_heavy"] is False
+    assert readme_flags["run_offline"] is False
+    assert readme_flags["run_lite"] is False
+    assert readme_flags["run_readme_lint"] is True
+
+    # 5. Safe-docs merge to main (AGENTS.md) skips all optional and readme-lint jobs
+    agents_sha = _commit_files(
+        repo_dir,
+        {"AGENTS.md": "# Agent Guide\n"},
+        "update agents guide",
+    )
+    agents_flags = ci_changes_mod.detect_ci_changes(
+        env={
+            "EVENT_NAME": "push",
+            "BEFORE_SHA": readme_sha,
+            "HEAD_SHA": agents_sha,
+        },
+        cwd=repo_dir,
+    )
+    assert agents_flags["run_tests"] is False
+    assert agents_flags["run_heavy"] is False
+    assert agents_flags["run_offline"] is False
+    assert agents_flags["run_lite"] is False
+    assert agents_flags["run_readme_lint"] is False
+
+
+def test_detect_ci_changes_push_fail_closed_and_event_fallbacks(
+    tmp_path: Path,
+) -> None:
+    """Push fails closed on invalid/non-ancestor BEFORE_SHA; merge_group/workflow_dispatch always fail closed."""
+    repo_dir, _, base_sha = _init_git_repo(tmp_path)
+
+    # Create a routine commit on main
+    main_sha = _commit_files(
+        repo_dir,
+        {"AGENTS.md": "# Main docs\n"},
+        "main safe docs",
+    )
+
+    # Create a diverged commit (simulating force-push where old_before_sha is not an ancestor of main_sha)
+    _run_git(repo_dir, "checkout", "--quiet", "-b", "diverged", base_sha)
+    diverged_sha = _commit_files(
+        repo_dir,
+        {"AGENTS.md": "# Diverged docs\n"},
+        "diverged commit",
+    )
+    _run_git(repo_dir, "checkout", "--quiet", "main")
+
+    # Invalid BEFORE_SHA / HEAD_SHA cases on push must all fail closed to ALL_TRUE_FLAGS
+    fail_closed_push_envs = [
+        {"EVENT_NAME": "push", "BEFORE_SHA": "", "HEAD_SHA": main_sha},
+        {"EVENT_NAME": "push", "BEFORE_SHA": "0" * 40, "HEAD_SHA": main_sha},
+        {"EVENT_NAME": "push", "BEFORE_SHA": "deadbeef" * 5, "HEAD_SHA": main_sha},
+        {"EVENT_NAME": "push", "BEFORE_SHA": diverged_sha, "HEAD_SHA": main_sha},
+        {"EVENT_NAME": "push", "BEFORE_SHA": base_sha, "HEAD_SHA": ""},
+        {"EVENT_NAME": "push", "BEFORE_SHA": base_sha, "HEAD_SHA": "0" * 40},
+        {"EVENT_NAME": "push", "BEFORE_SHA": main_sha, "HEAD_SHA": main_sha},
+        {"EVENT_NAME": "push", "BEFORE_SHA": "--all", "HEAD_SHA": main_sha},
+    ]
+    for env in fail_closed_push_envs:
+        assert (
+            ci_changes_mod.detect_ci_changes(env=env, cwd=repo_dir)
+            == ci_changes_mod.ALL_TRUE_FLAGS
+        ), env
+
+    # merge_group and workflow_dispatch must remain strictly fail-closed even with valid SHAs
+    for event_name in ("merge_group", "workflow_dispatch"):
+        flags = ci_changes_mod.detect_ci_changes(
+            env={
+                "EVENT_NAME": event_name,
+                "BASE_SHA": base_sha,
+                "BEFORE_SHA": base_sha,
+                "HEAD_SHA": main_sha,
+            },
+            cwd=repo_dir,
+        )
+        assert flags == ci_changes_mod.ALL_TRUE_FLAGS, event_name
+
+    # git diff failure fails closed
+    with patch.object(ci_changes_mod, "_git_output", return_value=None):
+        assert (
+            ci_changes_mod.detect_ci_changes(
+                env={
+                    "EVENT_NAME": "push",
+                    "BEFORE_SHA": base_sha,
+                    "HEAD_SHA": main_sha,
+                },
+                cwd=repo_dir,
+            )
+            == ci_changes_mod.ALL_TRUE_FLAGS
+        )
+
+    # pull_request event continues to scope via merge-base
+    pr_flags = ci_changes_mod.detect_ci_changes(
+        env={
+            "EVENT_NAME": "pull_request",
+            "BASE_SHA": base_sha,
+            "HEAD_SHA": main_sha,
+        },
+        cwd=repo_dir,
+    )
+    assert pr_flags["run_tests"] is False
+    assert pr_flags["run_heavy"] is False
+    assert pr_flags["run_offline"] is False
+    assert pr_flags["run_lite"] is False
