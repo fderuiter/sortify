@@ -1139,7 +1139,9 @@ class IncrementalAnalyzer:
 
         sims = tfidf_sims
         em = getattr(self, "embedding_manager", None)
-        em_degraded = getattr(em, "is_degraded", False) if em is not None else False
+        em_degraded = (
+            getattr(em, "is_degraded", False) is True if em is not None else False
+        )
         if em_degraded:
             anchor_vec_cache = getattr(self, "_folder_anchor_vec_cache", None)
             if anchor_vec_cache is not None:
@@ -1155,7 +1157,7 @@ class IncrementalAnalyzer:
                 file_vecs_dict = em.get_vectors_batch(
                     base_dir, filenames, regenerate=True
                 )
-                if getattr(em, "is_degraded", False):
+                if getattr(em, "is_degraded", False) is True:
                     anchor_vec_cache = getattr(self, "_folder_anchor_vec_cache", None)
                     if anchor_vec_cache is not None:
                         anchor_vec_cache.clear()
@@ -1173,14 +1175,17 @@ class IncrementalAnalyzer:
                         cached_vec = anchor_vec_cache.get(cache_key)
                         if cached_vec is None:
                             cached_vec = em.generate_embedding(fp)
-                            if getattr(em, "is_degraded", False):
+                            if getattr(em, "is_degraded", False) is True:
                                 degraded_during_folders = True
                                 anchor_vec_cache.clear()
                                 break
                             if cached_vec is not None:
                                 anchor_vec_cache[cache_key] = cached_vec
                         folder_vecs.append(cached_vec)
-                    if degraded_during_folders or getattr(em, "is_degraded", False):
+                    if (
+                        degraded_during_folders
+                        or getattr(em, "is_degraded", False) is True
+                    ):
                         anchor_vec_cache.clear()
                         sims = tfidf_sims
                     elif folder_vecs and all(
@@ -2944,7 +2949,9 @@ class IncrementalAnalyzer:
 
                     # Check if embedding reconstruction is active, degraded, or mock state is detected
                     is_mock = self.embedding_manager.is_mock
-                    is_degraded = getattr(self.embedding_manager, "is_degraded", False)
+                    is_degraded = (
+                        getattr(self.embedding_manager, "is_degraded", False) is True
+                    )
                     is_reconstruction_active = (
                         self.embedding_manager.is_reconstruction_active()
                     )
@@ -2959,7 +2966,10 @@ class IncrementalAnalyzer:
                         ai_vectors_dict = self.embedding_manager.get_vectors_batch(
                             base_dir, ai_filenames, regenerate=True
                         )
-                        if getattr(self.embedding_manager, "is_degraded", False):
+                        if (
+                            getattr(self.embedding_manager, "is_degraded", False)
+                            is True
+                        ):
                             use_semantic = False
                             ai_vectors_dict = {}
                             hist_vectors_dict = {}
@@ -2969,7 +2979,10 @@ class IncrementalAnalyzer:
                                     base_dir, hist_filepaths, regenerate=False
                                 )
                             )
-                            if getattr(self.embedding_manager, "is_degraded", False):
+                            if (
+                                getattr(self.embedding_manager, "is_degraded", False)
+                                is True
+                            ):
                                 use_semantic = False
                                 ai_vectors_dict = {}
                                 hist_vectors_dict = {}
@@ -3297,7 +3310,7 @@ class IncrementalAnalyzer:
                 and active_strategy_name != "generative"
                 and (
                     self.embedding_manager.is_mock
-                    or getattr(self.embedding_manager, "is_degraded", False)
+                    or getattr(self.embedding_manager, "is_degraded", False) is True
                 )
             ):
                 active_strategy_name = "default"
@@ -3322,8 +3335,10 @@ class IncrementalAnalyzer:
                         cast(Any, strategy).db = self.db
                         cast(Any, strategy).base_dir = base_dir
 
-                    use_semantic = not self.embedding_manager.is_mock and not getattr(
-                        self.embedding_manager, "is_degraded", False
+                    use_semantic = (
+                        not self.embedding_manager.is_mock
+                        and getattr(self.embedding_manager, "is_degraded", False)
+                        is not True
                     )
                     pre_fetched_vectors = None
 
@@ -3333,7 +3348,10 @@ class IncrementalAnalyzer:
                             ai_vectors_dict = self.embedding_manager.get_vectors_batch(
                                 base_dir, ai_filenames, regenerate=True
                             )
-                            if getattr(self.embedding_manager, "is_degraded", False):
+                            if (
+                                getattr(self.embedding_manager, "is_degraded", False)
+                                is True
+                            ):
                                 pre_fetched_vectors = None
                             else:
                                 vectors = []
@@ -4453,7 +4471,7 @@ class IncrementalAnalyzer:
                     and getattr(self, "embedding_manager", None)
                     and (
                         self.embedding_manager.is_mock
-                        or getattr(self.embedding_manager, "is_degraded", False)
+                        or getattr(self.embedding_manager, "is_degraded", False) is True
                     )
                 ):
                     active_strategy_name = "default"

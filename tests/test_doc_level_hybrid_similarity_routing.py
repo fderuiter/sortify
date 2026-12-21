@@ -66,6 +66,12 @@ def test_per_comparison_hybrid_routing(mocker, session_db: Database):
     analyzer.embedding_manager.is_model_valid = True
     analyzer.embedding_manager.dimensions = 384
 
+    # Simulate an unembeddable document whose vector cannot be generated without
+    # triggering ONNX model degradation (since model_path is a dummy identifier).
+    mocker.patch.object(
+        analyzer.embedding_manager, "generate_embedding", return_value=None
+    )
+
     # Mock trigger_reconstruction to be a no-op so the background thread doesn't run and clear our tracking set
     mock_trigger = mocker.patch.object(
         analyzer.embedding_manager, "trigger_reconstruction"
