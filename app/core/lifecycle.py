@@ -14,7 +14,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from app.core.text_utils import sanitize_secret_patterns
+from app.core.text_utils import scrub_pii_and_phi
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +64,7 @@ def sanitize_telemetry_payload(data: Any) -> Any:
             type(data)(sanitized_list) if not isinstance(data, set) else sanitized_list
         )
     if isinstance(data, str):
-        return sanitize_secret_patterns(data, replacement="[REDACTED]")
+        return scrub_pii_and_phi(data, replacement="[REDACTED]")
     return data
 
 

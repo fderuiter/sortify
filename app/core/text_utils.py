@@ -100,6 +100,274 @@ PATIENT_SUBJECT_ID_PATTERN = re.compile(
 CLINICAL_PII_PATTERN = re.compile(
     r"(?i)(Confidential Medical Report|Subject \d+|Diagnosis:[^\n]*)"
 )
+_LABELED_PERSON_NAME_PATTERN = re.compile(
+    r"(?i:\b(?:Patient(?:\s+Name)?|Full\s+Name|Legal\s+Name|First\s+Name|Last\s+Name|"
+    r"Clinician(?:\s+Name)?|Physician(?:\s+Name)?|Doctor(?:\s+Name)?|Provider(?:\s+Name)?|"
+    r"Attending(?:\s+Physician)?|Ordering\s+Physician|Referring\s+Physician|"
+    r"Primary\s+Care\s+Provider|Nurse(?:\s+Name)?|Caregiver(?:\s+Name)?|"
+    r"Next\s+of\s+Kin|Emergency\s+Contact|Guardian(?:\s+Name)?|Subscriber(?:\s+Name)?|"
+    r"Member\s+Name|Claimant(?:\s+Name)?|Insured(?:\s+Name)?|Beneficiary(?:\s+Name)?|"
+    r"Subject\s+Name)\s*[:\-]\s*(?:Dr\.?\s+)?)"
+    r"[A-Za-z][a-zA-Z'\-]+(?:\s+[A-Za-z]\.?)?(?:\s+[A-Za-z][a-zA-Z'\-]+){0,3}"
+    r"|"
+    r"(?<!Folder )(?<!File )(?<!Document )(?<!Category )(?<!Rule )(?<!Policy )"
+    r"(?<!Study )(?<!Protocol )(?<!Project )(?<!Company )(?<!Vendor )(?<!Account )"
+    r"(?i:\bName\s*:\s*(?:Dr\.?\s+)?)"
+    r"[A-Z][a-zA-Z'\-]+(?:\s+[A-Z]\.?)?(?:\s+[A-Z][a-zA-Z'\-]+){1,2}"
+)
+_UNLABELED_CLINICAL_NAME_PATTERN = re.compile(
+    r"(?i:\bPatient)\s+[A-Z][a-z'\-]+\s+[A-Z][a-z'\-]+(?:\s+[A-Z][a-z'\-]+)?"
+    r"|"
+    r"\bDr\.?\s+[A-Z][a-z'\-]+(?:\s+[A-Z]\.?)?(?:\s+[A-Z][a-z'\-]+){0,2}"
+    r"(?:,\s*(?:M\.?D\.?|D\.?O\.?|Ph\.?D\.?|N\.?P\.?|P\.?A\.?|R\.?N\.?))?"
+)
+_DOB_PATTERN = re.compile(
+    r"(?i)\b(?:DOB|Date\s+of\s+Birth|Birth\s*Date)\s*[:\-]?\s*"
+    r"(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|"
+    r"[A-Za-z]{3,9}\.?\s+\d{1,2},?\s+\d{4})"
+)
+_LABELED_DIAGNOSIS_CLAUSE_PATTERN = re.compile(
+    r"(?i)\b(?:(?:Primary|Secondary|Admitting|Discharge|Clinical)\s+Diagnos(?:is|es)"
+    r"|Diagnoses|Assessment|(?:Clinical\s+)?Impression|Chief\s+Complaint|ICD-?(?:9|10))"
+    r"\s*[:\-]\s*[^\n|;]+"
+)
+_CLINICAL_DIAGNOSIS_TERM_PATTERN = re.compile(
+    r"(?i)\b(?:"
+    r"type\s+[12]\s+diabetes(?:\s+mellitus)?|diabetes(?:\s+mellitus)?|"
+    r"hypertension|hypotension|hyperlipidemia|hypercholesterolemia|"
+    r"hypothyroidism|hyperthyroidism|asthma|copd|pneumonia|bronchitis|sinusitis|"
+    r"carcinoma|melanoma|leukemia|lymphoma|sarcoma|adenocarcinoma|glioblastoma|"
+    r"myocardial\s+infarction|atrial\s+fibrillation|arrhythmia|tachycardia|bradycardia|"
+    r"congestive\s+heart\s+failure|angina|aneurysm|thrombosis|embolism|stroke|"
+    r"epilepsy|seizure|migraine|neuropathy|alzheimer(?:'s)?|parkinson(?:'s)?|"
+    r"schizophrenia|bipolar\s+disorder|major\s+depressive\s+disorder|depression|anxiety\s+disorder|"
+    r"arthritis|osteoarthritis|rheumatoid\s+arthritis|osteoporosis|fibromyalgia|"
+    r"anemia|hepatitis|cirrhosis|pancreatitis|appendicitis|gastritis|colitis|crohn(?:'s)?|"
+    r"nephropathy|retinopathy|chronic\s+kidney\s+disease|renal\s+failure|"
+    r"dermatitis|psoriasis|eczema|tuberculosis|sepsis|hiv|aids|"
+    r"chemotherapy|radiotherapy"
+    r")\b"
+)
+_LABELED_MEDICATION_CLAUSE_PATTERN = re.compile(
+    r"(?i)\b(?:(?:Active|Current|Discharge|Prescribed)\s+)?(?:Medications?|Meds|Rx|Prescriptions?|Dosage|Regimen)"
+    r"\s*[:\-]\s*[^\n|;]+"
+)
+_MEDICATION_DOSAGE_PATTERN = re.compile(
+    r"(?i)\b[A-Za-z][a-zA-Z\-]{2,24}\s+\d+(?:\.\d+)?\s*(?:mg|mcg|mL|ml|IU|units?)\b"
+    r"(?:\s+(?:PO|IV|IM|SC|SQ|QD|BID|TID|QID|PRN|daily|once\s+daily|twice\s+daily|every\s+\d+\s+hours?))?"
+)
+_CLINICAL_MEDICATION_TERM_PATTERN = re.compile(
+    r"(?i)\b(?:"
+    r"metformin|lisinopril|atorvastatin|amlodipine|omeprazole|losartan|albuterol|"
+    r"gabapentin|hydrochlorothiazide|sertraline|simvastatin|levothyroxine|"
+    r"azithromycin|amoxicillin|prednisone|ibuprofen|acetaminophen|insulin|"
+    r"warfarin|apixaban|clopidogrel|furosemide|metoprolol|carvedilol|"
+    r"fluoxetine|escitalopram|duloxetine|alprazolam|lorazepam|oxycodone|"
+    r"hydrocodone|tramadol|morphine|fentanyl|semaglutide|ozempic|eliquis|"
+    r"xarelto|lipitor|zoloft|prozac|lexapro|xanax|adderall|ritalin|humira|keytruda"
+    r")\b"
+)
+_FILENAME_NON_NAME_WORDS = (
+    r"(?:lab|labs|results?|reports?|summary|summaries|notes?|charts?|records?|"
+    r"forms?|files?|documents?|docs?|scans?|intake|visits?|billing|invoices?|"
+    r"statements?|consent|orders?|history|info|information|data|health|"
+    r"healthcare|medical|clinical|care|portal|profile|details?|lists?|logs?|"
+    r"exports?|backups?|archives?|templates?|samples?|tests?|demos?|examples?|"
+    r"guides?|manuals?|polic(?:y|ies)|protocols?|schedules?|appointments?|"
+    r"discharge|admission|referrals?|insurance|claims?|privacy|rights|"
+    r"handbook|directory|roster|registry|index|overview|metrics|analytics|"
+    r"stats|statistics|survey|feedback|questionnaire|checklists?|assessments?|"
+    r"evaluations?|screening|monitoring|tracking|status|updates?|reviews?|"
+    r"audits?|compliance|confidential|sensitive|private|redacted|protected|id)"
+)
+_FILENAME_CLINICAL_PII_PATTERN = re.compile(
+    r"(?i)"
+    + _SECRET_BOUND_LEFT
+    + r"(?:"
+    + r"(?:patient|clinician|physician|doctor|dr)[._:\-\s]+(?:(?!"
+    + _FILENAME_NON_NAME_WORDS
+    + r"(?![a-z]))[a-z]+(?:[ _\-](?!"
+    + _FILENAME_NON_NAME_WORDS
+    + r"(?![a-z]))[a-z]+){0,2})"
+    + r"|"
+    + r"(?:diagnosis|medication|rx|prescribed)[ _:\-]+(?:(?!"
+    + _FILENAME_NON_NAME_WORDS
+    + r"(?![a-z]))[a-z0-9]+(?:[ _\-](?!"
+    + _FILENAME_NON_NAME_WORDS
+    + r"(?![a-z]))[a-z0-9]+){0,3})"
+    + r")"
+    + _SECRET_BOUND_RIGHT
+)
+_ALPHA_WORD_RE = re.compile(r"[a-z]+")
+_EXTENDED_PHI_TRIGGER_WORDS = frozenset(
+    {
+        "patient",
+        "clinician",
+        "physician",
+        "doctor",
+        "provider",
+        "attending",
+        "nurse",
+        "caregiver",
+        "kin",
+        "emergency",
+        "guardian",
+        "subscriber",
+        "member",
+        "claimant",
+        "insured",
+        "beneficiary",
+        "subject",
+        "name",
+        "dr",
+        "dob",
+        "birth",
+        "birthdate",
+        "diagnosis",
+        "diagnoses",
+        "assessment",
+        "impression",
+        "complaint",
+        "icd",
+        "medication",
+        "medications",
+        "meds",
+        "rx",
+        "prescription",
+        "prescriptions",
+        "prescribed",
+        "dosage",
+        "regimen",
+        "mg",
+        "mcg",
+        "ml",
+        "iu",
+        "unit",
+        "units",
+        "diabetes",
+        "mellitus",
+        "hypertension",
+        "hypotension",
+        "hyperlipidemia",
+        "hypercholesterolemia",
+        "hypothyroidism",
+        "hyperthyroidism",
+        "asthma",
+        "copd",
+        "pneumonia",
+        "bronchitis",
+        "sinusitis",
+        "carcinoma",
+        "melanoma",
+        "leukemia",
+        "lymphoma",
+        "sarcoma",
+        "adenocarcinoma",
+        "glioblastoma",
+        "infarction",
+        "fibrillation",
+        "arrhythmia",
+        "tachycardia",
+        "bradycardia",
+        "angina",
+        "aneurysm",
+        "thrombosis",
+        "embolism",
+        "stroke",
+        "epilepsy",
+        "seizure",
+        "migraine",
+        "neuropathy",
+        "alzheimer",
+        "parkinson",
+        "schizophrenia",
+        "bipolar",
+        "depression",
+        "depressive",
+        "anxiety",
+        "arthritis",
+        "osteoarthritis",
+        "osteoporosis",
+        "fibromyalgia",
+        "anemia",
+        "hepatitis",
+        "cirrhosis",
+        "pancreatitis",
+        "appendicitis",
+        "gastritis",
+        "colitis",
+        "crohn",
+        "nephropathy",
+        "retinopathy",
+        "kidney",
+        "renal",
+        "dermatitis",
+        "psoriasis",
+        "eczema",
+        "tuberculosis",
+        "sepsis",
+        "hiv",
+        "aids",
+        "chemotherapy",
+        "radiotherapy",
+        "metformin",
+        "lisinopril",
+        "atorvastatin",
+        "amlodipine",
+        "omeprazole",
+        "losartan",
+        "albuterol",
+        "gabapentin",
+        "hydrochlorothiazide",
+        "sertraline",
+        "simvastatin",
+        "levothyroxine",
+        "azithromycin",
+        "amoxicillin",
+        "prednisone",
+        "ibuprofen",
+        "acetaminophen",
+        "insulin",
+        "warfarin",
+        "apixaban",
+        "clopidogrel",
+        "furosemide",
+        "metoprolol",
+        "carvedilol",
+        "fluoxetine",
+        "escitalopram",
+        "duloxetine",
+        "alprazolam",
+        "lorazepam",
+        "oxycodone",
+        "hydrocodone",
+        "tramadol",
+        "morphine",
+        "fentanyl",
+        "semaglutide",
+        "ozempic",
+        "eliquis",
+        "xarelto",
+        "lipitor",
+        "zoloft",
+        "prozac",
+        "lexapro",
+        "xanax",
+        "adderall",
+        "ritalin",
+        "humira",
+        "keytruda",
+    }
+)
+
+
+def _has_extended_phi_trigger(text: str) -> bool:
+    """Fast O(n) check for whether text contains any clinical PHI/PII trigger word."""
+    return not _EXTENDED_PHI_TRIGGER_WORDS.isdisjoint(
+        _ALPHA_WORD_RE.findall(text.lower())
+    )
+
+
 INLINE_SECRET_ASSIGNMENT_PATTERN = re.compile(
     r"(?i)\b(?:api[_-]?key|secret(?:[_-]?key|[_-]?token)?|access[_-]?token|auth[_-]?token|bearer[_-]?token|password|passwd|token)\s*[:=]\s*(?:['\"][^'\"]+['\"]|[^\s,;'\"]+)"
 )
@@ -134,6 +402,10 @@ PII_FILENAME_PATTERNS = [
     MEDICAL_ID_PATTERN,
     PATIENT_SUBJECT_ID_PATTERN,
     CLINICAL_PII_PATTERN,
+    _FILENAME_CLINICAL_PII_PATTERN,
+    _CLINICAL_DIAGNOSIS_TERM_PATTERN,
+    _MEDICATION_DOSAGE_PATTERN,
+    _CLINICAL_MEDICATION_TERM_PATTERN,
 ]
 SUB_TOKEN_PATTERN = re.compile(r"([_\-/\\])")
 _DB_DECRYPTION_KEY_ID_PATTERN = re.compile(
@@ -530,6 +802,17 @@ def scrub_pii_and_phi(
         result = MEDICAL_ID_PATTERN.sub(phi_mask, result)
         result = PATIENT_SUBJECT_ID_PATTERN.sub(phi_mask, result)
         result = CLINICAL_PII_PATTERN.sub(phi_mask, result)
+
+    if _has_extended_phi_trigger(result):
+        ext_mask = clinical_placeholder if pii_sub is None else pii_sub
+        result = _LABELED_PERSON_NAME_PATTERN.sub(ext_mask, result)
+        result = _UNLABELED_CLINICAL_NAME_PATTERN.sub(ext_mask, result)
+        result = _DOB_PATTERN.sub(ext_mask, result)
+        result = _LABELED_DIAGNOSIS_CLAUSE_PATTERN.sub(ext_mask, result)
+        result = _LABELED_MEDICATION_CLAUSE_PATTERN.sub(ext_mask, result)
+        result = _MEDICATION_DOSAGE_PATTERN.sub(ext_mask, result)
+        result = _CLINICAL_DIAGNOSIS_TERM_PATTERN.sub(ext_mask, result)
+        result = _CLINICAL_MEDICATION_TERM_PATTERN.sub(ext_mask, result)
 
     if ":" in result or "=" in result:
         result = INLINE_SECRET_ASSIGNMENT_PATTERN.sub(

@@ -32,9 +32,12 @@ from app.core.path_utils import (
     RunScopedPathResolver,
     is_junction_path,
     safe_relpath,
+    scrub_pii_from_filename,
 )
 from app.core.pipeline import PipelineLifecycleState
 from app.core.progress import emit_progress
+from app.core.sensitivity_evaluator import SENSITIVITY_TIER_RANK, sensitivity_tier_rank
+from app.core.text_utils import scrub_pii_and_phi
 from app.core.verifier import VerificationEngine
 
 try:
@@ -43,6 +46,87 @@ except ImportError:
     pylnk3 = None
 
 logger = logging.getLogger(__name__)
+
+_SENSITIVE_POLICY_ACTIONS = frozenset({"sensitivity_hold", "redact", "quarantine"})
+
+
+def _safe_sensitive_basename(raw_path: str) -> str:
+    """Return a PII-scrubbed original basename suitable for held, quarantined, or redacted files."""
+    orig_base = os.path.basename(str(raw_path or ""))
+    _stem, ext = os.path.splitext(orig_base)
+    scrubbed = scrub_pii_from_filename(orig_base).strip(" ._")
+    if (
+        not scrubbed
+        or (ext and scrubbed.lower() == ext.lower())
+        or scrubbed.startswith(".")
+    ):
+        return f"redacted_file{ext}" if ext else "redacted_file"
+    return scrubbed
+
+
+def _is_sensitive_plan_node(node: dict[str, Any]) -> bool:
+    """Return True when a serialized plan leaf carries a sensitive action or HIGH+ sensitivity tier."""
+    pa = str(node.get("policy_action") or "").strip().lower()
+    if pa in _SENSITIVE_POLICY_ACTIONS:
+        return True
+    rating = str(node.get("sensitivity_rating") or "").strip().upper()
+    if (
+        sensitivity_tier_rank(rating) >= SENSITIVITY_TIER_RANK["HIGH"]
+        or rating == "UNVERIFIED"
+    ):
+        return True
+    eval_status = str(node.get("sensitivity_evaluation_status") or "").strip().upper()
+    return eval_status in ("ERROR", "TRUNCATED")
+
+
+def _sanitize_plan_for_persistence(node: Any, key_name: str = "") -> Any:
+    """Sanitize target_filename and omit raw keywords on sensitive plan nodes before writing plan.json."""
+    if isinstance(node, dict):
+        node_type = node.get("node_type") or node.get("__type__")
+        is_file_leaf = node_type == "file" or (
+            node_type != "directory"
+            and any(
+                field in node
+                for field in (
+                    "filepath",
+                    "source_path",
+                    "relative_source",
+                    "target_filename",
+                    "sensitivity_rating",
+                    "policy_action",
+                )
+            )
+        )
+        if is_file_leaf:
+            sensitive = _is_sensitive_plan_node(node)
+            orig_ref = str(
+                node.get("source_path")
+                or node.get("relative_source")
+                or node.get("filepath")
+                or key_name
+                or ""
+            )
+            cleaned: dict[str, Any] = {}
+            for k, v in node.items():
+                if sensitive and k == "keywords":
+                    continue
+                if k == "target_filename" and v is not None:
+                    if sensitive:
+                        cleaned[k] = _safe_sensitive_basename(orig_ref or str(v))
+                    else:
+                        cleaned[k] = scrub_pii_from_filename(str(v))
+                elif k == "keywords" and isinstance(v, str):
+                    cleaned[k] = scrub_pii_and_phi(v, replacement="")
+                else:
+                    cleaned[k] = _sanitize_plan_for_persistence(v)
+            return cleaned
+        return {
+            k: _sanitize_plan_for_persistence(v, key_name=str(k))
+            for k, v in node.items()
+        }
+    if isinstance(node, list):
+        return [_sanitize_plan_for_persistence(item) for item in node]
+    return node
 
 
 class MoveEngineState(StrEnum):
@@ -1591,8 +1675,14 @@ def _collect_move_items(
 
             from app.core.scanner import parse_item_identifier
 
+            raw_policy_action = _get_val(content, "policy_action")
+            norm_policy_action = (
+                str(raw_policy_action).strip().lower() if raw_policy_action else ""
+            )
             tgt_fn = _get_val(content, "target_filename")
-            if tgt_fn is not None:
+            if norm_policy_action in _SENSITIVE_POLICY_ACTIONS:
+                filename = _safe_sensitive_basename(source_path)
+            elif tgt_fn is not None:
                 _, clean_tf = parse_item_identifier(str(tgt_fn), base_dir)
                 filename = os.path.basename(clean_tf)
             else:
@@ -2212,6 +2302,10 @@ def _prepare_chunk_move_item(
                 f"Blocking move to '{current_dest}' and redirecting to '{quarantine_dir_name}'."
             )
         active_dest = quarantine_dir_name
+
+    # Fail-closed filename boundary: held, quarantined, and redacted items ignore contextual target_filename
+    if is_sensitivity_hold or policy_action in _SENSITIVE_POLICY_ACTIONS:
+        filename = _safe_sensitive_basename(source_path)
 
     dest_dir = os.path.normpath(os.path.join(base_dir, active_dest))
     dest_dir = unicodedata.normalize("NFC", dest_dir)
@@ -4019,8 +4113,11 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                     _, canonical_sess_dir = setup_session_directory(str(session_id))
                     canonical_plan_path = canonical_sess_dir / "plan.json"
                     if not resume or not canonical_plan_path.exists():
+                        sanitized_plan = _sanitize_plan_for_persistence(
+                            _make_json_serializable(plan)
+                        )
                         with open(canonical_plan_path, "w", encoding="utf-8") as pf:
-                            json.dump(_make_json_serializable(plan), pf)
+                            json.dump(sanitized_plan, pf)
                 except (OSError, TypeError, ValueError) as plan_err:
                     logger.debug(
                         "Could not persist canonical plan.json for session %s: %s",

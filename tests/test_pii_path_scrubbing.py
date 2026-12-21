@@ -73,6 +73,43 @@ def test_scrub_pii_from_filename_medical_record():
     assert "Healthcare File" in clean2
 
 
+def test_scrub_pii_from_filename_preserves_generic_clinical_nouns():
+    """Verify benign filenames with generic clinical nouns are not falsely stripped as PHI."""
+    benign_names = [
+        "patient_health_data.txt",
+        "medical_patient_chart.txt",
+        "patient_lab_results_2026.pdf",
+        "patient_records_archive.zip",
+        "diagnosis_report.pdf",
+        "medication_list.docx",
+        "doctor_notes.txt",
+    ]
+    for name in benign_names:
+        assert scrub_pii_from_filename(name) == name
+
+
+def test_scrub_pii_from_filename_strips_actual_clinical_phi():
+    """Verify real clinical PII/PHI (person names, diagnoses, medications, SSNs) are still scrubbed."""
+    clean_patient = scrub_pii_from_filename("patient_jane_doe_health_data.txt")
+    assert "jane" not in clean_patient.lower()
+    assert "doe" not in clean_patient.lower()
+    assert "health_data.txt" in clean_patient
+
+    clean_dr = scrub_pii_from_filename("Dr. Jane Smith Notes.pdf")
+    assert "jane" not in clean_dr.lower()
+    assert "smith" not in clean_dr.lower()
+    assert "Notes.pdf" in clean_dr
+
+    clean_dx = scrub_pii_from_filename("diagnosis_type_2_diabetes_report.pdf")
+    assert "diabetes" not in clean_dx.lower()
+    assert "report.pdf" in clean_dx
+
+    clean_med = scrub_pii_from_filename("medication_metformin_500mg_summary.pdf")
+    assert "metformin" not in clean_med.lower()
+    assert "500mg" not in clean_med.lower()
+    assert "summary.pdf" in clean_med
+
+
 def test_sanitize_name_invokes_pii_scrubbing():
     """Verify sanitize_name scrubs PII before standard OS sanitization."""
     raw = "User john.doe@example.com Record"

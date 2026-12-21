@@ -1781,3 +1781,238 @@ def test_cached_metadata_parsers_and_single_stat_reuse(tmp_path, monkeypatch):
     assert isinstance(res, pe.PolicyEvaluationResult)
     assert res.target_path == "MatchedSize"
     assert stat_calls == 1
+
+
+def test_mover_fail_closed_filename_boundary_and_canonical_plan_sanitization(
+    tmp_path: Path,
+) -> None:
+    """Verify Mover ignores unredacted target_filename on redact/sensitivity_hold/quarantine items and sanitizes canonical plan.json."""
+    import json
+
+    from app.core.mover import execute_moves
+    from app.core.path_utils import setup_session_directory
+
+    base_dir = tmp_path / "workspace"
+    base_dir.mkdir()
+
+    redact_src = base_dir / "scan_001.txt"
+    redact_src.write_text(
+        "Patient: Sarah Jenkins\n"
+        "Clinician: Dr. Elena Vance\n"
+        "Email: sarah.jenkins@example.org\n"
+        "Diagnosis: Type 2 Diabetes Mellitus\n"
+        "Medications: Metformin 500mg daily\n"
+        "Quarterly billing summary.\n",
+        encoding="utf-8",
+    )
+    hold_src = base_dir / "scan_002.txt"
+    hold_src.write_text(
+        "Patient: Sarah Jenkins | Diagnosis: Hypertension | Confidential record.",
+        encoding="utf-8",
+    )
+    quarantine_src = base_dir / "scan_003.txt"
+    quarantine_src.write_text(
+        "Patient: Sarah Jenkins | MRN-998877",
+        encoding="utf-8",
+    )
+
+    plan = {
+        "Redacted_Documents": {
+            "scan_001.txt": {
+                "__type__": "file",
+                "source_path": "scan_001.txt",
+                "relative_source": "scan_001.txt",
+                "target_filename": "sarah_jenkins_patient.txt",
+                "keywords": "sarah jenkins diabetes metformin",
+                "policy_action": "redact",
+                "sensitivity_rating": "MEDIUM",
+                "confirmed": True,
+            }
+        },
+        "Clinical": {
+            "scan_002.txt": {
+                "__type__": "file",
+                "source_path": "scan_002.txt",
+                "relative_source": "scan_002.txt",
+                "target_filename": "sarah_jenkins_hypertension.txt",
+                "keywords": "sarah jenkins hypertension",
+                "policy_action": "sensitivity_hold",
+                "sensitivity_rating": "HIGH",
+                "confirmed": True,
+            },
+            "scan_003.txt": {
+                "__type__": "file",
+                "source_path": "scan_003.txt",
+                "relative_source": "scan_003.txt",
+                "target_filename": "sarah_jenkins_mrn.txt",
+                "keywords": "sarah jenkins mrn",
+                "policy_action": "quarantine",
+                "sensitivity_rating": "LOW",
+                "confirmed": True,
+            },
+        },
+    }
+
+    settings = Settings(
+        AUTO_QUARANTINE_RATINGS=["HIGH", "CRITICAL"],
+        QUARANTINE_DIR_NAME="_Compliance_Quarantine",
+    )
+    session_id = "test_pii_boundary_session_01"
+
+    execute_moves(
+        str(base_dir),
+        plan,
+        db=None,
+        history_manager=None,
+        runtime_settings=settings,
+        session_id=session_id,
+    )
+
+    # 1. Redacted output uses safe original basename, never contextual target_filename, and body is scrubbed
+    redacted_out = base_dir / "Redacted_Documents" / "scan_001.txt"
+    assert redacted_out.exists()
+    assert not (base_dir / "Redacted_Documents" / "sarah_jenkins_patient.txt").exists()
+    redacted_body = redacted_out.read_text(encoding="utf-8")
+    for leaked in (
+        "Sarah Jenkins",
+        "Elena Vance",
+        "sarah.jenkins@example.org",
+        "Diabetes",
+        "Metformin",
+    ):
+        assert leaked not in redacted_body
+
+    # 2. Sensitivity hold is redirected to quarantine with safe original basename
+    held_out = base_dir / "_Compliance_Quarantine" / "scan_002.txt"
+    assert held_out.exists()
+    assert not (
+        base_dir / "_Compliance_Quarantine" / "sarah_jenkins_hypertension.txt"
+    ).exists()
+
+    # 3. Quarantine action ignores contextual target_filename
+    assert not (base_dir / "Clinical" / "sarah_jenkins_mrn.txt").exists()
+    assert (base_dir / "Clinical" / "scan_003.txt").exists()
+
+    # 4. Canonical plan.json sanitizes target_filename and omits raw keywords on sensitive nodes
+    _, canonical_sess_dir = setup_session_directory(session_id)
+    canonical_plan_path = canonical_sess_dir / "plan.json"
+    assert canonical_plan_path.exists()
+    persisted_text = canonical_plan_path.read_text(encoding="utf-8")
+    for leaked in ("sarah_jenkins", "hypertension", "metformin", "diabetes"):
+        assert leaked not in persisted_text.lower()
+    persisted_plan = json.loads(persisted_text)
+    assert "keywords" not in persisted_plan["Redacted_Documents"]["scan_001.txt"]
+    assert "keywords" not in persisted_plan["Clinical"]["scan_002.txt"]
+    assert "keywords" not in persisted_plan["Clinical"]["scan_003.txt"]
+    assert (
+        persisted_plan["Redacted_Documents"]["scan_001.txt"]["target_filename"]
+        == "scan_001.txt"
+    )
+    assert (
+        persisted_plan["Clinical"]["scan_002.txt"]["target_filename"] == "scan_002.txt"
+    )
+
+
+def test_simulation_exporter_scrubs_pii_and_masks_held_or_redacted_filenames(
+    tmp_path: Path,
+) -> None:
+    """Verify SimulationExporter dry-run JSON and HTML outputs never leak raw patient names, diagnoses, or medications."""
+    from app.core.simulation_exporter import SimulationExporter
+
+    f_hold = tmp_path / "scan_001.pdf"
+    f_hold.write_text("placeholder", encoding="utf-8")
+    f_redact = tmp_path / "scan_002.txt"
+    f_redact.write_text("placeholder", encoding="utf-8")
+    f_low = tmp_path / "scan_003.pdf"
+    f_low.write_text("placeholder", encoding="utf-8")
+
+    plan = {
+        "Clinical": {
+            "scan_001.pdf": {
+                "__type__": "file",
+                "filepath": str(f_hold),
+                "relative_source": "scan_001.pdf",
+                "target_filename": "sarah_jenkins_patient.pdf",
+                "keywords": "Patient: Sarah Jenkins, Diagnosis: Hypertension",
+                "policy_action": "sensitivity_hold",
+                "sensitivity_rating": "HIGH",
+            },
+            "scan_002.txt": {
+                "__type__": "file",
+                "filepath": str(f_redact),
+                "relative_source": "scan_002.txt",
+                "target_filename": "sarah_jenkins_metformin.txt",
+                "keywords": "Medications: Metformin 500mg, Dr. Elena Vance",
+                "policy_action": "redact",
+                "sensitivity_rating": "MEDIUM",
+            },
+        },
+        "General": {
+            "scan_003.pdf": {
+                "__type__": "file",
+                "filepath": str(f_low),
+                "relative_source": "scan_003.pdf",
+                "target_filename": "report_sarah.jenkins@example.org_555-867-5309.pdf",
+                "keywords": "Email: sarah.jenkins@example.org, Phone: 555-867-5309",
+                "sensitivity_rating": "LOW",
+            }
+        },
+    }
+
+    exporter = SimulationExporter(plan, base_dir=str(tmp_path))
+    json_str = exporter.export_json(tmp_path / "dry_run.json")
+    html_str = exporter.export_html(tmp_path / "dry_run.html")
+
+    for output in (json_str, html_str):
+        lower_out = output.lower()
+        for leaked in (
+            "sarah_jenkins",
+            "sarah jenkins",
+            "elena vance",
+            "hypertension",
+            "metformin",
+            "sarah.jenkins@example.org",
+            "555-867-5309",
+        ):
+            assert leaked not in lower_out
+
+
+def test_sanitize_telemetry_payload_scrubs_pii_and_phi_in_keywords() -> None:
+    """Verify sanitize_telemetry_payload scrubs PII and PHI strings inside keywords and nested fields."""
+    from app.core.lifecycle import sanitize_telemetry_payload
+
+    payload = {
+        "event": "rename_preview",
+        "keywords": (
+            "Patient: Sarah Jenkins | Clinician: Dr. Elena Vance | "
+            "Email: sarah.jenkins@example.org | Phone: (555) 867-5309 | "
+            "Diagnosis: Type 2 Diabetes Mellitus | Medications: Metformin 500mg daily"
+        ),
+        "keyword_list": [
+            "Patient: Sarah Jenkins",
+            "Diagnosis: Hypertension",
+            "quarterly billing ledger",
+        ],
+        "nested": {
+            "target_filename": "report_sarah.jenkins@example.org.pdf",
+        },
+    }
+
+    sanitized = sanitize_telemetry_payload(payload)
+    kw_out = sanitized["keywords"].lower()
+    for leaked in (
+        "sarah",
+        "jenkins",
+        "elena",
+        "vance",
+        "sarah.jenkins@example.org",
+        "867-5309",
+        "diabetes",
+        "metformin",
+    ):
+        assert leaked not in kw_out
+
+    assert "sarah" not in sanitized["keyword_list"][0].lower()
+    assert "hypertension" not in sanitized["keyword_list"][1].lower()
+    assert sanitized["keyword_list"][2] == "quarterly billing ledger"
+    assert "sarah.jenkins@example.org" not in sanitized["nested"]["target_filename"]

@@ -248,13 +248,15 @@ def scrub_pii_from_filename(name: str) -> str:
     if not isinstance(name, str) or not name:
         return name if isinstance(name, str) else ""
 
-    from app.core.text_utils import _redact_secret_patterns
+    from app.core.text_utils import _has_extended_phi_trigger, _redact_secret_patterns
 
     stem, ext, valid_ext = _split_name_ext(name)
 
     if valid_ext:
         scrubbed = _redact_secret_patterns(stem)
-        if _PII_CANDIDATE_RE.search(scrubbed) is not None:
+        if _PII_CANDIDATE_RE.search(scrubbed) is not None or _has_extended_phi_trigger(
+            scrubbed
+        ):
             for pattern in PII_FILENAME_PATTERNS:
                 scrubbed = pattern.sub(" ", scrubbed)
         scrubbed = _UNDERSCORE_WS_UNDERSCORE_RE.sub("_", scrubbed)
@@ -263,7 +265,9 @@ def scrub_pii_from_filename(name: str) -> str:
         result = (scrubbed + ext) if scrubbed else ext
     else:
         scrubbed = _redact_secret_patterns(name)
-        if _PII_CANDIDATE_RE.search(scrubbed) is not None:
+        if _PII_CANDIDATE_RE.search(scrubbed) is not None or _has_extended_phi_trigger(
+            scrubbed
+        ):
             for pattern in PII_FILENAME_PATTERNS:
                 scrubbed = pattern.sub(" ", scrubbed)
         scrubbed = _UNDERSCORE_WS_UNDERSCORE_RE.sub("_", scrubbed)

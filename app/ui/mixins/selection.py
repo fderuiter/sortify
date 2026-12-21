@@ -39,6 +39,31 @@ def _resolve_item_keywords(
     doc_relpath: str,
 ) -> str:
     """Resolve extracted document keywords from plan node metadata or persisted document text."""
+    if not isinstance(info_dict, dict):
+        return ""
+
+    from app.core.sensitivity_evaluator import (
+        SENSITIVITY_TIER_RANK,
+        sensitivity_tier_rank,
+    )
+
+    policy_action = str(info_dict.get("policy_action") or "").strip().lower()
+    sens_rating = str(info_dict.get("sensitivity_rating") or "").strip().upper()
+    sens_eval_status = (
+        str(info_dict.get("sensitivity_evaluation_status") or "").strip().upper()
+    )
+    if (
+        bool(info_dict.get("is_excluded"))
+        or bool(info_dict.get("excluded"))
+        or info_dict.get("is_checked") is False
+        or policy_action
+        in ("trash", "quarantine", "unarchive", "sensitivity_hold", "redact")
+        or sensitivity_tier_rank(sens_rating) >= SENSITIVITY_TIER_RANK["HIGH"]
+        or sens_rating == "UNVERIFIED"
+        or sens_eval_status in ("ERROR", "TRUNCATED")
+    ):
+        return ""
+
     existing = str(info_dict.get("keywords") or "").strip()
     if existing:
         return existing
