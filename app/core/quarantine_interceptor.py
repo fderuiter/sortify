@@ -32,7 +32,33 @@ from app.core.resilient_file_ops import (
     resilient_remove,
     send_to_os_trash,
 )
-from app.core.text_utils import sanitize_secret_patterns
+from app.core.text_utils import (
+    CLINICAL_PII_PATTERN as CLINICAL_PII_PATTERN,
+)
+from app.core.text_utils import (
+    CREDIT_CARD_PATTERN as CREDIT_CARD_PATTERN,
+)
+from app.core.text_utils import (
+    EMAIL_PATTERN as EMAIL_PATTERN,
+)
+from app.core.text_utils import (
+    INLINE_SECRET_ASSIGNMENT_PATTERN as INLINE_SECRET_ASSIGNMENT_PATTERN,
+)
+from app.core.text_utils import (
+    MEDICAL_ID_PATTERN as MEDICAL_ID_PATTERN,
+)
+from app.core.text_utils import (
+    PATIENT_SUBJECT_ID_PATTERN as PATIENT_SUBJECT_ID_PATTERN,
+)
+from app.core.text_utils import (
+    PHONE_PATTERN as PHONE_PATTERN,
+)
+from app.core.text_utils import (
+    SSN_PATTERN as SSN_PATTERN,
+)
+from app.core.text_utils import (
+    scrub_pii_and_phi,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -152,19 +178,6 @@ def _resolve_staged_path(
     return os.path.abspath(raw_staged_path)
 
 
-SSN_PATTERN = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
-CREDIT_CARD_PATTERN = re.compile(r"\b(?:\d[ -]*?){13,16}\b")
-PHONE_PATTERN = re.compile(
-    r"(?<!\d)(?:\+?1[-.\s]?)?(?:\(\d{3}\)|\d{3})[-.\s]\d{3}[-.\s]\d{4}(?!\d)"
-)
-EMAIL_PATTERN = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b")
-CLINICAL_PII_PATTERN = re.compile(
-    r"(?i)(Confidential Medical Report|Subject \d+|Diagnosis:[^\n]*)"
-)
-INLINE_SECRET_ASSIGNMENT_PATTERN = re.compile(
-    r"(?i)\b(?:api[_-]?key|secret(?:[_-]?key|[_-]?token)?|access[_-]?token|auth[_-]?token|bearer[_-]?token|password|passwd|token)\s*[:=]\s*(?:['\"][^'\"]+['\"]|[^\s,;'\"]+)"
-)
-
 _REDACTABLE_TEXT_EXTENSIONS = frozenset(
     {
         ".txt",
@@ -203,23 +216,8 @@ def scrub_pii_from_text(text: Any) -> str:
     # Standard prompt extract redaction
     redacted = redact_sensitive_text(text_str)
 
-    # SSN pattern
-    redacted = SSN_PATTERN.sub("[REDACTED_SSN]", redacted)
-    # Credit Card pattern
-    redacted = CREDIT_CARD_PATTERN.sub("[REDACTED_CARD]", redacted)
-    # Phone number pattern
-    redacted = PHONE_PATTERN.sub("[REDACTED_PHONE]", redacted)
-    # Email pattern
-    redacted = EMAIL_PATTERN.sub("[REDACTED_EMAIL]", redacted)
-    # Clinical/PII Sensitive phrases
-    redacted = CLINICAL_PII_PATTERN.sub("[REDACTED_PII]", redacted)
-    # Inline key/value secret assignments (supports both ':' and '=')
-    redacted = INLINE_SECRET_ASSIGNMENT_PATTERN.sub("[REDACTED_SECRET]", redacted)
-
-    # Centralized secret pattern redaction (API keys, JWT tokens, Bearer tokens, private keys, high-entropy secrets)
-    redacted = sanitize_secret_patterns(redacted, replacement="[REDACTED_SECRET]")
-
-    return redacted
+    # Shared PII, clinical PHI, inline secret, and centralized secret pattern redaction
+    return scrub_pii_and_phi(redacted, clinical_placeholder="[REDACTED_PII]")
 
 
 def _redaction_hold_details(

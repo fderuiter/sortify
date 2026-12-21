@@ -419,13 +419,23 @@ def pre_fetch_historical_corpus(
                 {"model_metadata": model_metadata, "examples": []}
             )
         try:
-            rows = list(
-                db.get_verified_historical_vectors(
-                    base_dir,
-                    include_unvectorized=True,
-                    track_corrupted=True,
+            try:
+                rows = list(
+                    db.get_verified_historical_vectors(
+                        base_dir,
+                        include_unvectorized=True,
+                        track_corrupted=True,
+                        exclude_sensitive=True,
+                    )
                 )
-            )
+            except TypeError:
+                rows = list(
+                    db.get_verified_historical_vectors(
+                        base_dir,
+                        include_unvectorized=True,
+                        track_corrupted=True,
+                    )
+                )
         except Exception as e:
             logging.error(
                 f"Failed to query historical documents from DB: {e}", exc_info=True
@@ -447,7 +457,16 @@ def pre_fetch_historical_corpus(
                 {"model_metadata": model_metadata, "examples": []}
             )
         try:
-            meta_rows = list(db.get_all_document_metadata(base_dir, verified_only=True))
+            try:
+                meta_rows = list(
+                    db.get_all_document_metadata(
+                        base_dir, verified_only=True, exclude_sensitive=True
+                    )
+                )
+            except TypeError:
+                meta_rows = list(
+                    db.get_all_document_metadata(base_dir, verified_only=True)
+                )
         except Exception as e:
             logging.error(
                 f"Failed to query verified historical metadata from DB: {e}",
@@ -477,7 +496,12 @@ def pre_fetch_historical_corpus(
         ):
             return {}
         try:
-            doc_rows = db.get_documents_by_filepaths(base_dir, filepaths)
+            try:
+                doc_rows = db.get_documents_by_filepaths(
+                    base_dir, filepaths, exclude_sensitive=True
+                )
+            except TypeError:
+                doc_rows = db.get_documents_by_filepaths(base_dir, filepaths)
         except Exception:
             logging.debug("Could not fetch historical example texts", exc_info=True)
             return {}
@@ -574,17 +598,32 @@ def pre_fetch_historical_corpus(
                     else []
                 )
                 if callable(getattr(db, "_get_tfidf_stats_selective", None)):
-                    N, top_terms, doc_terms, _doc_metadata = (
-                        db._get_tfidf_stats_selective(
-                            base_dir,
-                            include_doc_terms=not bool(cached_matrix_rows),
-                            include_metadata=False,
+                    try:
+                        N, top_terms, doc_terms, _doc_metadata = (
+                            db._get_tfidf_stats_selective(
+                                base_dir,
+                                include_doc_terms=not bool(cached_matrix_rows),
+                                include_metadata=False,
+                                exclude_sensitive=True,
+                            )
                         )
-                    )
+                    except TypeError:
+                        N, top_terms, doc_terms, _doc_metadata = (
+                            db._get_tfidf_stats_selective(
+                                base_dir,
+                                include_doc_terms=not bool(cached_matrix_rows),
+                                include_metadata=False,
+                            )
+                        )
                 elif callable(getattr(db, "get_tfidf_stats", None)):
-                    N, top_terms, doc_terms, _doc_metadata = db.get_tfidf_stats(
-                        base_dir
-                    )
+                    try:
+                        N, top_terms, doc_terms, _doc_metadata = db.get_tfidf_stats(
+                            base_dir, exclude_sensitive=True
+                        )
+                    except TypeError:
+                        N, top_terms, doc_terms, _doc_metadata = db.get_tfidf_stats(
+                            base_dir
+                        )
                 else:
                     N, top_terms, doc_terms = 0, [], []
 

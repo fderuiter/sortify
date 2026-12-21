@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "086688767af9cbfd12c6f6cefaa80ad5351bc9109b3274930d10745da8e6cd0c"
+    "checksum": "48996cce9d2c4735ecc02cbb9d39cae3859c57f440450bc6b5161724472efe2f"
   },
   "classes": [
     {
@@ -159,6 +159,11 @@
               "annotation": null,
               "default": "False",
               "name": "verified_only"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "exclude_sensitive"
             }
           ],
           "returns": null
@@ -210,6 +215,11 @@
               "annotation": null,
               "default": "False",
               "name": "verified_only"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "exclude_sensitive"
             }
           ],
           "returns": null
@@ -264,6 +274,11 @@
               "annotation": null,
               "default": null,
               "name": "filepath"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "exclude_sensitive"
             }
           ],
           "returns": null
@@ -369,6 +384,11 @@
               "annotation": "list[str]",
               "default": null,
               "name": "filepaths"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "exclude_sensitive"
             }
           ],
           "returns": "list[tuple[str, str]]"
@@ -433,6 +453,24 @@
             }
           ],
           "returns": "list[tuple[str, str]]"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "get_excluded_exemplar_filepaths",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str",
+              "default": null,
+              "name": "base_dir"
+            }
+          ],
+          "returns": "set[str]"
         },
         {
           "async": false,
@@ -543,6 +581,11 @@
               "annotation": "str",
               "default": null,
               "name": "base_dir"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "exclude_sensitive"
             }
           ],
           "returns": null
@@ -622,6 +665,11 @@
               "annotation": "bool",
               "default": "True",
               "name": "track_corrupted"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "exclude_sensitive"
             }
           ],
           "returns": "list[tuple[str, str, list[float] | None]]"

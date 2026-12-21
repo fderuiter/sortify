@@ -80,6 +80,61 @@ PRIVATE_KEY_PATTERN = re.compile(
 )
 SSN_PATTERN = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
 CREDIT_CARD_PATTERN = re.compile(r"\b(?:\d[ -]*?){13,16}\b")
+PHONE_PATTERN = re.compile(
+    r"(?<!\d)(?:\+?1[-.\s]?)?(?:\(\d{3}\)|\d{3})[-.\s]\d{3}[-.\s]\d{4}(?!\d)"
+)
+EMAIL_PATTERN = re.compile(
+    _SECRET_BOUND_LEFT
+    + r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
+    + _SECRET_BOUND_RIGHT
+)
+MEDICAL_ID_PATTERN = re.compile(
+    r"(?i)"
+    + _SECRET_BOUND_LEFT
+    + r"(?:MRN|PATIENT[ _-]?ID|SUBJECT[ _-]?ID|MED[ _-]?REC|HCID)[ _-]?#?:?\s*[A-Za-z0-9-]+"
+    + _SECRET_BOUND_RIGHT
+)
+PATIENT_SUBJECT_ID_PATTERN = re.compile(
+    r"(?i)" + _SECRET_BOUND_LEFT + r"(?:PATIENT|SUBJECT)[ _-]?\d+" + _SECRET_BOUND_RIGHT
+)
+CLINICAL_PII_PATTERN = re.compile(
+    r"(?i)(Confidential Medical Report|Subject \d+|Diagnosis:[^\n]*)"
+)
+INLINE_SECRET_ASSIGNMENT_PATTERN = re.compile(
+    r"(?i)\b(?:api[_-]?key|secret(?:[_-]?key|[_-]?token)?|access[_-]?token|auth[_-]?token|bearer[_-]?token|password|passwd|token)\s*[:=]\s*(?:['\"][^'\"]+['\"]|[^\s,;'\"]+)"
+)
+
+_PII_CANDIDATE_RE = re.compile(
+    r"@|\d(?:[().\-\s]*\d){8}|mrn|patient|subject|med[ _-]?rec|hcid|confidential medical report|diagnosis:",
+    re.IGNORECASE,
+)
+
+_FILENAME_SSN_PATTERN = re.compile(
+    _SECRET_BOUND_LEFT + r"\d{3}[-.\s]?\d{2}[-.\s]?\d{4}" + _SECRET_BOUND_RIGHT
+)
+_FILENAME_CREDIT_CARD_PATTERN = re.compile(
+    _SECRET_BOUND_LEFT + r"(?:\d[ -]*?){13,16}" + _SECRET_BOUND_RIGHT
+)
+_FILENAME_PHONE_PATTERN = re.compile(
+    _SECRET_BOUND_LEFT
+    + r"(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}"
+    + _SECRET_BOUND_RIGHT
+)
+
+PII_FILENAME_PATTERNS = [
+    # SSN pattern
+    _FILENAME_SSN_PATTERN,
+    # Credit Card pattern
+    _FILENAME_CREDIT_CARD_PATTERN,
+    # Email pattern
+    EMAIL_PATTERN,
+    # Phone number pattern
+    _FILENAME_PHONE_PATTERN,
+    # Health ID / Patient ID / Medical Record patterns
+    MEDICAL_ID_PATTERN,
+    PATIENT_SUBJECT_ID_PATTERN,
+    CLINICAL_PII_PATTERN,
+]
 SUB_TOKEN_PATTERN = re.compile(r"([_\-/\\])")
 _DB_DECRYPTION_KEY_ID_PATTERN = re.compile(
     r"^DatabaseDecryptionKey_(?:[0-9a-f]{32}|[0-9a-f]{64})$",
@@ -239,6 +294,19 @@ _SECRET_CANDIDATE_RE = re.compile(
 )
 
 
+def _redact_credit_cards(text: str, replacement: str) -> str:
+    """Replace 13-to-16-digit credit card matches in ``text`` with ``replacement``."""
+
+    def _card_replacer(match: re.Match) -> str:
+        s = match.group(0)
+        digits = "".join(c for c in s if c.isdigit())
+        if 13 <= len(digits) <= 16:
+            return replacement
+        return s
+
+    return CREDIT_CARD_PATTERN.sub(_card_replacer, text)
+
+
 def _redact_secret_patterns(text: str, replacement: str = "") -> str:
     """Redact secret tokens and API credentials from string text."""
     if not isinstance(text, str) or not text:
@@ -294,15 +362,7 @@ def _redact_secret_patterns(text: str, replacement: str = "") -> str:
         result = SSN_PATTERN.sub(replacement, result)
 
     if any(c.isdigit() for c in result):
-
-        def _card_replacer(match: re.Match) -> str:
-            s = match.group(0)
-            digits = "".join(c for c in s if c.isdigit())
-            if 13 <= len(digits) <= 16:
-                return replacement
-            return s
-
-        result = CREDIT_CARD_PATTERN.sub(_card_replacer, result)
+        result = _redact_credit_cards(result, replacement)
 
     words = result.split()
     new_words = []
@@ -408,6 +468,83 @@ def sanitize_secret_patterns(text: str, replacement: str = "") -> str:
     and high-entropy secret tokens.
     """
     return _redact_secret_patterns(text, replacement=replacement)
+
+
+def scrub_pii_and_phi(
+    text: str,
+    *,
+    replacement: str | None = None,
+    clinical_placeholder: str = "[REDACTED_PHI]",
+) -> str:
+    """Scrub PII, clinical PHI, and secret credentials from text using shared patterns.
+
+    When ``replacement`` is ``None`` (default), replaces each matched category with a
+    typed placeholder (``[REDACTED_SSN]``, ``[REDACTED_CARD]``, ``[REDACTED_PHONE]``,
+    ``[REDACTED_EMAIL]``, ``clinical_placeholder``, and ``[REDACTED_SECRET]``) while
+    preserving surrounding whitespace and newlines.
+
+    When ``replacement`` is provided (e.g. ``""`` for keyword/embedding extraction),
+    replaces matched PII/PHI/secrets with ``replacement`` (collapsing whitespace when
+    empty) so no placeholder tokens enter downstream tokenizers or embeddings.
+    """
+    if not isinstance(text, str) or not text:
+        return text if text is not None else ""
+
+    strip_mode = replacement is not None and replacement == ""
+    pii_sub = " " if strip_mode else replacement
+    result = text
+
+    # Mask URL userinfo credentials before email scrubbing so user:pass@host.tld
+    # does not get partially matched as an email address.
+    if "://" in result and "@" in result:
+        url_mask = (
+            "[REDACTED_SECRET]"
+            if replacement is None
+            else (replacement or "[REDACTED]")
+        )
+        result = URL_USERINFO_PATTERN.sub(
+            lambda m: f"{m.group(1)}{url_mask}@",
+            result,
+        )
+
+    if _PII_CANDIDATE_RE.search(result) is not None:
+        if "-" in result:
+            result = SSN_PATTERN.sub(
+                "[REDACTED_SSN]" if pii_sub is None else pii_sub, result
+            )
+
+        if any(c.isdigit() for c in result):
+            result = _redact_credit_cards(
+                result, "[REDACTED_CARD]" if pii_sub is None else pii_sub
+            )
+            result = PHONE_PATTERN.sub(
+                "[REDACTED_PHONE]" if pii_sub is None else pii_sub, result
+            )
+
+        if "@" in result:
+            result = EMAIL_PATTERN.sub(
+                "[REDACTED_EMAIL]" if pii_sub is None else pii_sub, result
+            )
+
+        phi_mask = clinical_placeholder if pii_sub is None else pii_sub
+        result = MEDICAL_ID_PATTERN.sub(phi_mask, result)
+        result = PATIENT_SUBJECT_ID_PATTERN.sub(phi_mask, result)
+        result = CLINICAL_PII_PATTERN.sub(phi_mask, result)
+
+    if ":" in result or "=" in result:
+        result = INLINE_SECRET_ASSIGNMENT_PATTERN.sub(
+            "[REDACTED_SECRET]" if pii_sub is None else pii_sub, result
+        )
+
+    result = _redact_secret_patterns(
+        result,
+        replacement="[REDACTED_SECRET]" if replacement is None else replacement,
+    )
+
+    if strip_mode:
+        result = " ".join(result.split())
+
+    return result
 
 
 def sanitize_text(text: str) -> str:

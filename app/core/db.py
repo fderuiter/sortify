@@ -540,6 +540,52 @@ def _main_db_baseline(conn) -> None:
     )
 
 
+_ACTIVE_QUARANTINE_STATUSES = (
+    "STAGED",
+    "QUARANTINED",
+    "MANUAL_REVIEW_REQUIRED",
+)
+_SENSITIVE_EXEMPLAR_RATINGS = ("HIGH", "CRITICAL")
+
+
+def _build_exemplar_exclusion_sql(
+    base_dir_col: str = "base_dir", filepath_col: str = "filepath"
+) -> str:
+    """Build SQLite WHERE predicate excluding active quarantined and HIGH/CRITICAL documents.
+
+    Normalizes forward slashes and backslashes across ``documents.filepath``,
+    ``quarantine_records.original_filepath``, and ``jev_classification_cache.file_path``
+    so both relative and absolute POSIX/Windows paths match reliably.
+    """
+    norm_fp = f"REPLACE({filepath_col}, '\\', '/')"
+    norm_base = f"RTRIM(REPLACE({base_dir_col}, '\\', '/'), '/')"
+    norm_abs = f"({norm_base} || '/' || LTRIM({norm_fp}, '/'))"
+    statuses_sql = ", ".join(f"'{s}'" for s in _ACTIVE_QUARANTINE_STATUSES)
+    ratings_sql = ", ".join(f"'{r}'" for r in _SENSITIVE_EXEMPLAR_RATINGS)
+    return (
+        "NOT EXISTS ("
+        "SELECT 1 FROM quarantine_records qr "
+        f"WHERE qr.status IN ({statuses_sql}) "
+        "AND ("
+        "("
+        f"(qr.base_dir = {base_dir_col} "
+        f"OR RTRIM(REPLACE(qr.base_dir, '\\', '/'), '/') = {norm_base}) "
+        f"AND REPLACE(qr.original_filepath, '\\', '/') = {norm_fp}"
+        ") "
+        f"OR REPLACE(qr.original_filepath, '\\', '/') = {norm_abs}"
+        ")"
+        ") "
+        "AND NOT EXISTS ("
+        "SELECT 1 FROM jev_classification_cache j "
+        f"WHERE UPPER(j.sensitivity_rating) IN ({ratings_sql}) "
+        "AND ("
+        f"REPLACE(j.file_path, '\\', '/') = {norm_fp} "
+        f"OR REPLACE(j.file_path, '\\', '/') = {norm_abs}"
+        ")"
+        ")"
+    )
+
+
 def migrate_add_user_verified_target_name(conn) -> None:
     """Add ``user_verified_target_name`` column to ``documents`` for durable F2 file renames."""
     if table_columns(conn, "documents"):
@@ -1082,7 +1128,7 @@ class Database:
             self._cached_base_dir = base_dir
             self._cached_documents = doc_cache
 
-    def get_document(self, base_dir, filepath):
+    def get_document(self, base_dir, filepath, exclude_sensitive: bool = False):
         """Retrieve a document by its base directory and filepath."""
         if "::" in filepath:
             s_root, rel_p = filepath.split("::", 1)
@@ -1090,30 +1136,40 @@ class Database:
             filepath = rel_p
 
         filepath = filepath.replace("\\", "/")
-        with self._cache_lock:
-            if self._cached_base_dir == base_dir and self._cached_documents is not None:
-                if hasattr(self._cached_documents, "get") and not isinstance(
-                    self._cached_documents, list
+        if not exclude_sensitive:
+            with self._cache_lock:
+                if (
+                    self._cached_base_dir == base_dir
+                    and self._cached_documents is not None
                 ):
-                    row = self._cached_documents.get(filepath)
-                    if row is not None:
-                        return {
-                            "file_hash": row[2],
-                            "extracted_text": row[1],
-                        }
-                else:
-                    for row in self._cached_documents:
-                        if row[0] == filepath:
+                    if hasattr(self._cached_documents, "get") and not isinstance(
+                        self._cached_documents, list
+                    ):
+                        row = self._cached_documents.get(filepath)
+                        if row is not None:
                             return {
                                 "file_hash": row[2],
                                 "extracted_text": row[1],
                             }
+                    else:
+                        for row in self._cached_documents:
+                            if row[0] == filepath:
+                                return {
+                                    "file_hash": row[2],
+                                    "extracted_text": row[1],
+                                }
+
+        exclusion_clause = (
+            f" AND {_build_exemplar_exclusion_sql('base_dir', 'filepath')}"
+            if exclude_sensitive
+            else ""
+        )
 
         # Fallback to DB
         conn = get_db_connection(self.db_path)
         with conn:
             cursor = conn.execute(
-                "SELECT file_hash, extracted_text, user_verified_target_path FROM documents WHERE base_dir = ? AND filepath = ?",
+                f"SELECT file_hash, extracted_text, user_verified_target_path FROM documents WHERE base_dir = ? AND filepath = ?{exclusion_clause}",
                 (base_dir, filepath),
             )
             row = cursor.fetchone()
@@ -1659,7 +1715,12 @@ class Database:
         return False
 
     def get_all_document_metadata(
-        self, base_dir, target_paths=None, source_dirs=None, verified_only=False
+        self,
+        base_dir,
+        target_paths=None,
+        source_dirs=None,
+        verified_only=False,
+        exclude_sensitive: bool = False,
     ):
         """Retrieve document metadata without reading or decrypting extracted_text.
 
@@ -1678,7 +1739,8 @@ class Database:
             return []
 
         if (
-            not multi_root
+            not exclude_sensitive
+            and not multi_root
             and base_dir
             and (not source_dirs or source_dirs[0] == base_dir)
         ):
@@ -1710,6 +1772,11 @@ class Database:
             if verified_only
             else ""
         )
+        exclusion_clause = (
+            f" AND {_build_exemplar_exclusion_sql('base_dir', 'filepath')}"
+            if exclude_sensitive
+            else ""
+        )
 
         rows = []
         conn = get_db_connection(self.db_path)
@@ -1725,7 +1792,7 @@ class Database:
                         "SELECT base_dir, filepath, file_hash, user_verified_target_path "
                         "FROM documents "
                         f"WHERE base_dir IN ({placeholders_sources}) "
-                        f"AND filepath IN ({placeholders_fps}){verified_clause}"
+                        f"AND filepath IN ({placeholders_fps}){verified_clause}{exclusion_clause}"
                     )
                     cursor = conn.execute(query, tuple(sources) + tuple(chunk))
                     for r in cursor.fetchall():
@@ -1738,7 +1805,7 @@ class Database:
                 query = (
                     "SELECT base_dir, filepath, file_hash, user_verified_target_path "
                     "FROM documents "
-                    f"WHERE base_dir IN ({placeholders}){verified_clause}"
+                    f"WHERE base_dir IN ({placeholders}){verified_clause}{exclusion_clause}"
                 )
                 cursor = conn.execute(query, tuple(sources))
                 rows = cursor.fetchall()
@@ -1760,7 +1827,12 @@ class Database:
         return results
 
     def get_all_documents(
-        self, base_dir, target_paths=None, source_dirs=None, verified_only=False
+        self,
+        base_dir,
+        target_paths=None,
+        source_dirs=None,
+        verified_only=False,
+        exclude_sensitive: bool = False,
     ):
         """Retrieve valid documents for a given base directory or list of source_dirs, optionally restricted by target_paths or verified_only."""
         multi_root, sources = self._normalize_document_sources(base_dir, source_dirs)
@@ -1774,7 +1846,8 @@ class Database:
             return []
 
         if (
-            not multi_root
+            not exclude_sensitive
+            and not multi_root
             and base_dir
             and (not source_dirs or source_dirs[0] == base_dir)
         ):
@@ -1823,6 +1896,11 @@ class Database:
             if verified_only
             else ""
         )
+        exclusion_clause = (
+            f" AND {_build_exemplar_exclusion_sql('base_dir', 'filepath')}"
+            if exclude_sensitive
+            else ""
+        )
 
         rows = []
         conn = get_db_connection(self.db_path)
@@ -1838,7 +1916,7 @@ class Database:
                         f"SELECT base_dir, filepath, extracted_text, file_hash, user_verified_target_path "
                         f"FROM documents "
                         f"WHERE base_dir IN ({placeholders_sources}) "
-                        f"AND filepath IN ({placeholders_fps}){verified_clause}"
+                        f"AND filepath IN ({placeholders_fps}){verified_clause}{exclusion_clause}"
                     )
                     cursor = conn.execute(query, tuple(sources) + tuple(chunk))
                     for r in cursor.fetchall():
@@ -1850,7 +1928,7 @@ class Database:
                 placeholders = ",".join(["?"] * len(sources))
                 query = (
                     f"SELECT base_dir, filepath, extracted_text, file_hash, user_verified_target_path "
-                    f"FROM documents WHERE base_dir IN ({placeholders}){verified_clause}"
+                    f"FROM documents WHERE base_dir IN ({placeholders}){verified_clause}{exclusion_clause}"
                 )
                 cursor = conn.execute(query, tuple(sources))
                 rows = cursor.fetchall()
@@ -3508,10 +3586,13 @@ class Database:
 
         self.worker.execute_write(_write)
 
-    def get_tfidf_stats(self, base_dir: str):
+    def get_tfidf_stats(self, base_dir: str, exclude_sensitive: bool = False):
         """Retrieve total document count, vocabulary and document-term frequencies for TF-IDF calculations."""
         return self._get_tfidf_stats_selective(
-            base_dir, include_doc_terms=True, include_metadata=True
+            base_dir,
+            include_doc_terms=True,
+            include_metadata=True,
+            exclude_sensitive=exclude_sensitive,
         )
 
     def _get_tfidf_stats_selective(
@@ -3520,12 +3601,23 @@ class Database:
         *,
         include_doc_terms: bool = True,
         include_metadata: bool = True,
+        exclude_sensitive: bool = False,
     ):
         """Retrieve TF-IDF statistics while optionally skipping doc-term or metadata full scans."""
+        tfidf_exclusion = (
+            f" AND {_build_exemplar_exclusion_sql('base_dir', 'filepath')}"
+            if exclude_sensitive
+            else ""
+        )
+        doc_exclusion = (
+            f" AND {_build_exemplar_exclusion_sql('base_dir', 'filepath')}"
+            if exclude_sensitive
+            else ""
+        )
         conn = get_db_connection(self.db_path)
         with conn:
             cursor = conn.execute(
-                "SELECT COUNT(DISTINCT filepath) FROM tfidf_doc_terms WHERE base_dir = ?",
+                f"SELECT COUNT(DISTINCT filepath) FROM tfidf_doc_terms WHERE base_dir = ?{tfidf_exclusion}",
                 (base_dir,),
             )
             N = cursor.fetchone()[0] or 0
@@ -3534,9 +3626,9 @@ class Database:
                 return 0, [], [], {}
 
             cursor = conn.execute(
-                """
+                f"""
                 SELECT t.term, v.df FROM (
-                    SELECT term, SUM(tf) as total_tf FROM tfidf_doc_terms WHERE base_dir = ? GROUP BY term
+                    SELECT term, SUM(tf) as total_tf FROM tfidf_doc_terms WHERE base_dir = ?{tfidf_exclusion} GROUP BY term
                 ) t INNER JOIN tfidf_vocab v ON t.term = v.term WHERE v.base_dir = ? ORDER BY t.total_tf DESC LIMIT 1000
                 """,
                 (base_dir, base_dir),
@@ -3545,7 +3637,7 @@ class Database:
 
             if include_doc_terms:
                 cursor = conn.execute(
-                    "SELECT filepath, term, tf FROM tfidf_doc_terms WHERE base_dir = ?",
+                    f"SELECT filepath, term, tf FROM tfidf_doc_terms WHERE base_dir = ?{tfidf_exclusion}",
                     (base_dir,),
                 )
                 doc_terms = cursor.fetchall()
@@ -3554,7 +3646,7 @@ class Database:
 
             if include_metadata:
                 cursor = conn.execute(
-                    "SELECT filepath, user_verified_target_path FROM documents WHERE base_dir = ? AND user_verified_target_path IS NOT NULL AND user_verified_target_path != ''",
+                    f"SELECT filepath, user_verified_target_path FROM documents WHERE base_dir = ? AND user_verified_target_path IS NOT NULL AND user_verified_target_path != ''{doc_exclusion}",
                     (base_dir,),
                 )
                 doc_metadata = {
@@ -3724,8 +3816,51 @@ class Database:
                 )
             }
 
+    def get_excluded_exemplar_filepaths(self, base_dir: str) -> set[str]:
+        """Return normalized filepaths excluded from historical exemplars for ``base_dir``."""
+        if not base_dir:
+            return set()
+        norm_base = base_dir.replace("\\", "/").rstrip("/")
+        statuses_sql = ", ".join(f"'{s}'" for s in _ACTIVE_QUARANTINE_STATUSES)
+        ratings_sql = ", ".join(f"'{r}'" for r in _SENSITIVE_EXEMPLAR_RATINGS)
+        excluded: set[str] = set()
+        conn = get_db_connection(self.db_path)
+        with conn:
+            qr_rows = conn.execute(
+                f"""
+                SELECT original_filepath
+                FROM quarantine_records
+                WHERE status IN ({statuses_sql})
+                  AND (
+                      base_dir = ?
+                      OR RTRIM(REPLACE(base_dir, '\\', '/'), '/') = ?
+                      OR REPLACE(original_filepath, '\\', '/') LIKE ?
+                  )
+                """,
+                (base_dir, norm_base, f"{norm_base}/%"),
+            ).fetchall()
+            jev_rows = conn.execute(
+                f"""
+                SELECT file_path
+                FROM jev_classification_cache
+                WHERE UPPER(sensitivity_rating) IN ({ratings_sql})
+                """,
+            ).fetchall()
+
+        prefix = f"{norm_base}/" if norm_base else ""
+        for (raw_path,) in (*qr_rows, *jev_rows):
+            if not raw_path:
+                continue
+            norm_path = raw_path.replace("\\", "/")
+            excluded.add(norm_path)
+            if prefix and norm_path.startswith(prefix):
+                excluded.add(norm_path[len(prefix) :])
+            elif prefix and not norm_path.startswith("/"):
+                excluded.add(f"{prefix}{norm_path}")
+        return excluded
+
     def get_documents_by_filepaths(
-        self, base_dir: str, filepaths: list[str]
+        self, base_dir: str, filepaths: list[str], exclude_sensitive: bool = False
     ) -> list[tuple[str, str]]:
         """Retrieve filepath and decrypted text for specific files."""
         if not base_dir or not filepaths:
@@ -3747,6 +3882,12 @@ class Database:
         if not query_fps:
             return []
 
+        exclusion_clause = (
+            f"\n                    AND {_build_exemplar_exclusion_sql('base_dir', 'filepath')}"
+            if exclude_sensitive
+            else ""
+        )
+
         conn = get_db_connection(self.db_path)
         results: list[tuple[str, str]] = []
         with conn:
@@ -3759,7 +3900,7 @@ class Database:
                     f"""
                     SELECT filepath, extracted_text
                     FROM documents
-                    WHERE base_dir = ? AND filepath IN ({placeholders})
+                    WHERE base_dir = ? AND filepath IN ({placeholders}){exclusion_clause}
                     """,
                     (base_dir, *chunk),
                 )
@@ -3860,6 +4001,7 @@ class Database:
         include_unvectorized: bool = False,
         allowed_extensions: set[str] | None = None,
         track_corrupted: bool = True,
+        exclude_sensitive: bool = False,
     ) -> list[tuple[str, str, list[float] | None]]:
         """Retrieve verified historical document targets and decrypted vectors for a base directory."""
         if not base_dir:
@@ -3869,6 +4011,11 @@ class Database:
             ""
             if include_unvectorized
             else "\n                    AND COALESCE(v1.filepath, v2.filepath) IS NOT NULL"
+        )
+        exclusion_filter = (
+            f"\n                    AND {_build_exemplar_exclusion_sql('d.base_dir', 'd.filepath')}"
+            if exclude_sensitive
+            else ""
         )
         conn = get_db_connection(self.db_path)
         with conn:
@@ -3885,7 +4032,7 @@ class Database:
                     AND v2.filepath = REPLACE(d.filepath, '/', '\\')
                 WHERE d.base_dir = ?
                     AND d.user_verified_target_path IS NOT NULL
-                    AND d.user_verified_target_path != ''{vector_presence_filter}
+                    AND d.user_verified_target_path != ''{vector_presence_filter}{exclusion_filter}
                 """,
                 (base_dir,),
             )
