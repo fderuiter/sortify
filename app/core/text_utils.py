@@ -536,7 +536,7 @@ def scrub_pii_and_phi(
             "[REDACTED_SECRET]" if pii_sub is None else pii_sub, result
         )
 
-    result = sanitize_secret_patterns(
+    result = _redact_secret_patterns(
         result,
         replacement="[REDACTED_SECRET]" if replacement is None else replacement,
     )
