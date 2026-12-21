@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "05a16808025e4849ab202800cf1959808227bd3c446e38b4eeab55a73ecd1f14"
+    "checksum": "fdba7efc7c2ef13a98f4085dded97ab673f547da9372e9e056a2536f79513ebe"
   },
   "classes": [
     {
@@ -101,6 +101,11 @@
               "annotation": "str | None",
               "default": "None",
               "name": "rule_version"
+            },
+            {
+              "annotation": "int",
+              "default": "DEFAULT_SENSITIVITY_MAX_CHARS",
+              "name": "max_chars"
             }
           ],
           "returns": "None"

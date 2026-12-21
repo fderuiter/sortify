@@ -309,6 +309,9 @@ class SortingPlanNodeModel(DictCompatMixin, BaseModel):
     sensitivity_score: float | None = None
     sensitivity_matched_rules: list[str] | None = None
     sensitivity_rule_version: str | None = None
+    sensitivity_evaluation_status: str | None = None
+    sensitivity_chars_scanned: int | None = None
+    quarantine_reason: str | None = None
     archival_priority: int | float | None = None
     archival_priority_score: float | None = None
     confidence: float | None = None

@@ -1979,6 +1979,7 @@ class IncrementalAnalyzer:
 
             from app.core.model_registry import SharedModelRegistry
             from app.core.sensitivity_evaluator import (
+                SENSITIVITY_RULE_VERSION,
                 SensitivityEvaluationResult,
                 compare_sensitivity_ratings,
             )
@@ -2010,16 +2011,64 @@ class IncrementalAnalyzer:
                         f"SensitivityEvaluator evaluation failed for '{file_key}': {sens_err}",
                         exc_info=True,
                     )
-                    return None
+                    error_res = SensitivityEvaluationResult(
+                        sensitivity_rating="UNVERIFIED",
+                        sensitivity_score=0.0,
+                        matched_rules=[],
+                        rule_version=getattr(
+                            sensitivity_evaluator,
+                            "rule_version",
+                            SENSITIVITY_RULE_VERSION,
+                        ),
+                        evaluation_status="ERROR",
+                        chars_scanned=0,
+                        metadata={"error": str(sens_err), "file_path": abs_path},
+                    )
+                    sensitivity_results_map[file_key] = error_res
+                    return error_res
+
+            def _should_quarantine_for_sensitivity(
+                sens_res: SensitivityEvaluationResult | None,
+                effective_rating: str,
+            ) -> tuple[bool, str | None]:
+                if not auto_quarantine_ratings:
+                    return False, None
+                if effective_rating.upper() in auto_quarantine_ratings:
+                    return True, None
+                if sens_res is not None:
+                    eval_status = str(
+                        getattr(sens_res, "evaluation_status", "OK") or "OK"
+                    ).upper()
+                    if (
+                        eval_status == "ERROR"
+                        or effective_rating.upper() == "UNVERIFIED"
+                    ):
+                        return True, "sensitivity_evaluation_error"
+                    if eval_status == "TRUNCATED":
+                        return True, "sensitivity_scan_truncated"
+                return False, None
 
             def _apply_sensitivity_to_jev_model(
                 jev_model: Any | None,
                 sens_res: SensitivityEvaluationResult | None,
                 *,
                 caller_provided: bool,
+                quarantine_reason: str | None = None,
             ) -> Any:
                 if sens_res is None:
                     return jev_model
+                eval_status = str(
+                    getattr(sens_res, "evaluation_status", "OK") or "OK"
+                ).upper()
+                chars_scanned = int(getattr(sens_res, "chars_scanned", 0) or 0)
+                sens_meta = {
+                    "sensitivity_matched_rules": list(sens_res.matched_rules),
+                    "sensitivity_rule_version": sens_res.rule_version,
+                    "sensitivity_evaluation_status": eval_status,
+                    "sensitivity_chars_scanned": chars_scanned,
+                }
+                if quarantine_reason:
+                    sens_meta["quarantine_reason"] = quarantine_reason
                 if jev_model is None:
                     return validate_jev_classification_result(
                         {
@@ -2030,15 +2079,12 @@ class IncrementalAnalyzer:
                             "archival_priority_score": 0.0,
                             "confidence": 0.0,
                             "is_classified": False,
-                            "metadata": {
-                                "sensitivity_matched_rules": list(
-                                    sens_res.matched_rules
-                                ),
-                                "sensitivity_rule_version": sens_res.rule_version,
-                            },
+                            "metadata": sens_meta,
                         }
                     )
                 base_model = validate_jev_classification_result(jev_model)
+                merged_meta = dict(base_model.metadata or {})
+                merged_meta.update(sens_meta)
                 if (
                     caller_provided
                     and compare_sensitivity_ratings(
@@ -2046,10 +2092,7 @@ class IncrementalAnalyzer:
                     )
                     > 0
                 ):
-                    return base_model
-                merged_meta = dict(base_model.metadata or {})
-                merged_meta["sensitivity_matched_rules"] = list(sens_res.matched_rules)
-                merged_meta["sensitivity_rule_version"] = sens_res.rule_version
+                    return base_model.model_copy(update={"metadata": merged_meta})
                 return base_model.model_copy(
                     update={
                         "sensitivity_rating": sens_res.sensitivity_rating,
@@ -2334,14 +2377,21 @@ class IncrementalAnalyzer:
                     sens_upper = str(
                         effective_jev_model.sensitivity_rating or "LOW"
                     ).upper()
-                    if (
-                        sens_upper in auto_quarantine_ratings
-                        and not _is_content_approved_for_release(
-                            self.db,
-                            base_dir=abs_src_root,
-                            file_path=abs_f,
-                        )
+                    should_hold, hold_reason = _should_quarantine_for_sensitivity(
+                        sens_res, sens_upper
+                    )
+                    if should_hold and not _is_content_approved_for_release(
+                        self.db,
+                        base_dir=abs_src_root,
+                        file_path=abs_f,
                     ):
+                        if hold_reason:
+                            effective_jev_model = _apply_sensitivity_to_jev_model(
+                                effective_jev_model,
+                                sens_res,
+                                caller_provided=True,
+                                quarantine_reason=hold_reason,
+                            )
                         jev_plan_files.append(
                             (f, quarantine_dir_name, effective_jev_model, status_match)
                         )
@@ -2354,16 +2404,19 @@ class IncrementalAnalyzer:
                     )
                     if sens_res is not None:
                         sens_upper = str(sens_res.sensitivity_rating or "LOW").upper()
-                        if (
-                            sens_upper in auto_quarantine_ratings
-                            and not _is_content_approved_for_release(
-                                self.db,
-                                base_dir=abs_src_root,
-                                file_path=abs_f,
-                            )
+                        should_hold, hold_reason = _should_quarantine_for_sensitivity(
+                            sens_res, sens_upper
+                        )
+                        if should_hold and not _is_content_approved_for_release(
+                            self.db,
+                            base_dir=abs_src_root,
+                            file_path=abs_f,
                         ):
                             auto_sens_model = _apply_sensitivity_to_jev_model(
-                                None, sens_res, caller_provided=False
+                                None,
+                                sens_res,
+                                caller_provided=False,
+                                quarantine_reason=hold_reason,
                             )
                             jev_plan_files.append(
                                 (
@@ -2473,14 +2526,21 @@ class IncrementalAnalyzer:
                         sens_upper = str(
                             effective_v_jev_model.sensitivity_rating or "LOW"
                         ).upper()
-                        if (
-                            sens_upper in auto_quarantine_ratings
-                            and not _is_content_approved_for_release(
-                                self.db,
-                                base_dir=os.path.abspath(src_r) if src_r else "",
-                                file_path=abs_r,
-                            )
+                        should_hold_r, hold_reason_r = (
+                            _should_quarantine_for_sensitivity(sens_res_r, sens_upper)
+                        )
+                        if should_hold_r and not _is_content_approved_for_release(
+                            self.db,
+                            base_dir=os.path.abspath(src_r) if src_r else "",
+                            file_path=abs_r,
                         ):
+                            if hold_reason_r:
+                                effective_v_jev_model = _apply_sensitivity_to_jev_model(
+                                    effective_v_jev_model,
+                                    sens_res_r,
+                                    caller_provided=True,
+                                    quarantine_reason=hold_reason_r,
+                                )
                             jev_plan_files.append(
                                 (
                                     f_path,
@@ -2621,10 +2681,36 @@ class IncrementalAnalyzer:
                                     sens_res_caller,
                                     caller_provided=True,
                                 )
+                                caller_rating = str(
+                                    merged_caller_jev.sensitivity_rating or "LOW"
+                                ).upper()
+                                caller_hold, caller_reason = (
+                                    _should_quarantine_for_sensitivity(
+                                        sens_res_caller, caller_rating
+                                    )
+                                )
+                                caller_target = merged_caller_jev.category
+                                if caller_hold and not _is_content_approved_for_release(
+                                    self.db,
+                                    base_dir=os.path.abspath(base_dir)
+                                    if base_dir
+                                    else "",
+                                    file_path=abs_f_caller,
+                                ):
+                                    if caller_reason:
+                                        merged_caller_jev = (
+                                            _apply_sensitivity_to_jev_model(
+                                                merged_caller_jev,
+                                                sens_res_caller,
+                                                caller_provided=True,
+                                                quarantine_reason=caller_reason,
+                                            )
+                                        )
+                                    caller_target = quarantine_dir_name
                                 jev_plan_files.append(
                                     (
                                         f,
-                                        merged_caller_jev.category,
+                                        caller_target,
                                         merged_caller_jev,
                                         None,
                                     )
@@ -2688,7 +2774,38 @@ class IncrementalAnalyzer:
                                             sens_res_fb,
                                             caller_provided=False,
                                         )
-                                        jev_plan_files.append((f, cat, merged_fb, None))
+                                        fb_rating = str(
+                                            merged_fb.sensitivity_rating or "LOW"
+                                        ).upper()
+                                        fb_hold, fb_reason = (
+                                            _should_quarantine_for_sensitivity(
+                                                sens_res_fb, fb_rating
+                                            )
+                                        )
+                                        fb_target = cat
+                                        if (
+                                            fb_hold
+                                            and not _is_content_approved_for_release(
+                                                self.db,
+                                                base_dir=os.path.abspath(base_dir)
+                                                if base_dir
+                                                else "",
+                                                file_path=abs_f,
+                                            )
+                                        ):
+                                            if fb_reason:
+                                                merged_fb = (
+                                                    _apply_sensitivity_to_jev_model(
+                                                        merged_fb,
+                                                        sens_res_fb,
+                                                        caller_provided=False,
+                                                        quarantine_reason=fb_reason,
+                                                    )
+                                                )
+                                            fb_target = quarantine_dir_name
+                                        jev_plan_files.append(
+                                            (f, fb_target, merged_fb, None)
+                                        )
                                         processed_jev_files.add(norm_f)
                                         continue
                         except Exception as e:
@@ -3421,8 +3538,11 @@ class IncrementalAnalyzer:
                         )
                         sens_rules = jev_meta.get("sensitivity_matched_rules")
                         sens_ver = jev_meta.get("sensitivity_rule_version")
+                        sens_eval_status = jev_meta.get("sensitivity_evaluation_status")
+                        sens_chars = jev_meta.get("sensitivity_chars_scanned")
+                        q_reason = jev_meta.get("quarantine_reason")
 
-                        node_data = {
+                        node_data: dict[str, Any] = {
                             "__type__": "file",
                             "routed_by": "jev_classifier",
                             "match": str(cat_val) if cat_val else None,
@@ -3432,10 +3552,16 @@ class IncrementalAnalyzer:
                             "sensitivity_score": sens_score,
                             "sensitivity_matched_rules": sens_rules,
                             "sensitivity_rule_version": sens_ver,
+                            "sensitivity_evaluation_status": sens_eval_status,
+                            "sensitivity_chars_scanned": sens_chars,
+                            "quarantine_reason": q_reason,
                             "archival_priority": arch_prio,
                             "archival_priority_score": arch_score,
                             "confidence": conf_val,
                         }
+                        if q_reason:
+                            node_data["requires_review"] = True
+                            node_data["ambiguity_reason"] = q_reason
                         node_model = SortingPlanNodeModel.model_validate(
                             {k: v for k, v in node_data.items() if v is not None}
                         )
