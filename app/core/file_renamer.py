@@ -324,10 +324,10 @@ class ContextExtractor:
         from app.core.text_utils import (
             _is_high_entropy_token,
             contains_secrets,
-            sanitize_secret_patterns,
+            scrub_pii_and_phi,
         )
 
-        text = sanitize_secret_patterns(text)
+        text = scrub_pii_and_phi(text, replacement="")
         if not text or not text.strip():
             return []
 
@@ -383,10 +383,10 @@ class ContextExtractor:
         from app.core.text_utils import (
             _is_high_entropy_token,
             contains_secrets,
-            sanitize_secret_patterns,
+            scrub_pii_and_phi,
         )
 
-        clean_text = sanitize_secret_patterns(text)
+        clean_text = scrub_pii_and_phi(text, replacement="")
         if not clean_text or not clean_text.strip():
             return []
 

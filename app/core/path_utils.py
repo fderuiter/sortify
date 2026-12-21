@@ -15,6 +15,8 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
+from app.core.text_utils import _PII_CANDIDATE_RE, PII_FILENAME_PATTERNS
+
 logger = logging.getLogger(__name__)
 
 
@@ -65,39 +67,6 @@ _ILLEGAL_NAME_CHARS_RE = re.compile(
     "[" + "".join(re.escape(c) for c in sorted(ILLEGAL_NAME_CHARS_SET)) + "]"
 )
 _DRIVE_PREFIX_ABS_RE = re.compile(r"^[a-zA-Z]:[/\\]?")
-_PII_CANDIDATE_RE = re.compile(
-    r"@|\d(?:[().\-\s]*\d){8}|mrn|patient|subject|med[ _-]?rec|hcid|confidential medical report|diagnosis:",
-    re.IGNORECASE,
-)
-
-_BOUND_LEFT = r"(?:^|(?<=[^a-zA-Z0-9]))"
-_BOUND_RIGHT = r"(?:$|(?=[^a-zA-Z0-9]))"
-
-PII_FILENAME_PATTERNS = [
-    # SSN pattern
-    re.compile(_BOUND_LEFT + r"\d{3}[-.\s]?\d{2}[-.\s]?\d{4}" + _BOUND_RIGHT),
-    # Credit Card pattern
-    re.compile(_BOUND_LEFT + r"(?:\d[ -]*?){13,16}" + _BOUND_RIGHT),
-    # Email pattern
-    re.compile(
-        _BOUND_LEFT + r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}" + _BOUND_RIGHT
-    ),
-    # Phone number pattern
-    re.compile(
-        _BOUND_LEFT
-        + r"(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}"
-        + _BOUND_RIGHT
-    ),
-    # Health ID / Patient ID / Medical Record patterns
-    re.compile(
-        r"(?i)"
-        + _BOUND_LEFT
-        + r"(?:MRN|PATIENT[ _-]?ID|SUBJECT[ _-]?ID|MED[ _-]?REC|HCID)[ _-]?#?:?\s*[A-Za-z0-9-]+"
-        + _BOUND_RIGHT
-    ),
-    re.compile(r"(?i)" + _BOUND_LEFT + r"(?:PATIENT|SUBJECT)[ _-]?\d+" + _BOUND_RIGHT),
-    re.compile(r"(?i)(Confidential Medical Report|Diagnosis:[^\n]*)"),
-]
 
 
 def _get_long_path_name(path_str: str) -> str | None:

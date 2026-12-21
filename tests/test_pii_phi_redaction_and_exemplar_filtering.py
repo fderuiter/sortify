@@ -1,0 +1,585 @@
+"""Unit tests for unified PII/PHI redaction and sensitive exemplar filtering."""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import numpy as np
+import pytest
+
+from app.core import path_utils, quarantine_interceptor, text_utils
+from app.core.analyzer import pre_fetch_historical_corpus
+from app.core.analyzer_strategies import (
+    GenerativeNamingStrategy,
+    scrub_inference_prompt,
+    scrub_prompt_text,
+)
+from app.core.db import Database
+from app.core.db_conn import get_db_connection
+from app.core.file_renamer import ContextExtractor
+from app.core.model_registry import SharedModelRegistry
+from app.core.path_utils import scrub_pii_from_filename
+from app.core.quarantine_interceptor import scrub_pii_from_text
+
+
+@pytest.fixture(autouse=True)
+def _bind_consented_settings():
+    registry = SharedModelRegistry.get_instance()
+    registry.bind_settings(SimpleNamespace(AI_CONSENT_GRANTED=True, MODEL_THREADS=2))
+    yield
+    registry.clear_cached_settings()
+
+
+def _seed_exemplar_corpus(
+    db: Database,
+    base_dir: str,
+    *,
+    use_windows_slashes_in_records: bool = False,
+) -> dict[str, str]:
+    """Populate verified historical documents covering every quarantine and sensitivity state."""
+    sep = "\\" if use_windows_slashes_in_records else "/"
+    norm_base = base_dir.replace("\\", "/").rstrip("/")
+    record_base = (
+        norm_base.replace("/", "\\") if use_windows_slashes_in_records else norm_base
+    )
+
+    docs = {
+        "safe_released_low": (
+            "billing/invoice_released_low.txt",
+            "quarterly billing invoice ledger payment summary alpha",
+            "Billing Invoices",
+            [0.9, 0.1, 0.0, 0.0],
+        ),
+        "safe_medium": (
+            "billing/invoice_medium.txt",
+            "quarterly billing invoice ledger payment summary beta",
+            "Billing Invoices",
+            [0.88, 0.12, 0.0, 0.0],
+        ),
+        "staged": (
+            "clinical/staged_note.txt",
+            "quarterly billing invoice ledger payment summary staged_secret_marker",
+            "Quarantined Staged",
+            [0.99, 0.01, 0.0, 0.0],
+        ),
+        "quarantined": (
+            "clinical/quarantined_note.txt",
+            "quarterly billing invoice ledger payment summary quarantined_secret_marker",
+            "Quarantined Active",
+            [0.99, 0.01, 0.0, 0.0],
+        ),
+        "manual_review": (
+            "clinical/manual_review_note.txt",
+            "quarterly billing invoice ledger payment summary manual_review_secret_marker",
+            "Quarantined Manual",
+            [0.99, 0.01, 0.0, 0.0],
+        ),
+        "high_jev": (
+            "clinical/high_sensitivity.txt",
+            "quarterly billing invoice ledger payment summary high_jev_secret_marker",
+            "High Sensitivity Folder",
+            [0.99, 0.01, 0.0, 0.0],
+        ),
+        "critical_jev": (
+            "clinical/critical_sensitivity.txt",
+            "quarterly billing invoice ledger payment summary critical_jev_secret_marker",
+            "Critical Sensitivity Folder",
+            [0.99, 0.01, 0.0, 0.0],
+        ),
+    }
+
+    vectors_batch: list[tuple[str, list[float]]] = []
+    for key, (fp, content, target_folder, vec) in docs.items():
+        db.upsert_document(base_dir, fp, f"hash_{key}", content)
+        db.set_user_verified_target_path(base_dir, fp, target_folder)
+        vectors_batch.append((fp, vec))
+
+    db.upsert_document_vectors(base_dir, vectors_batch, model_signature="test-sig")
+    db.set_model_metadata("active_model_signature", "test-sig")
+    db.set_model_metadata("active_model_dimensions", "4")
+    db.set_model_metadata("active_model_version", "1")
+    db.worker.q.join()
+
+    now = time.time()
+    conn = get_db_connection(db.db_path)
+    with conn:
+        # Quarantine records: RELEASED (eligible) + STAGED, QUARANTINED, MANUAL_REVIEW_REQUIRED (excluded)
+        qr_rows = [
+            ("job-released", docs["safe_released_low"][0], "RELEASED", False),
+            ("job-staged", docs["staged"][0], "STAGED", False),
+            ("job-quarantined", docs["quarantined"][0], "QUARANTINED", True),
+            ("job-manual", docs["manual_review"][0], "MANUAL_REVIEW_REQUIRED", False),
+        ]
+        for job_id, rel_fp, status, use_abs in qr_rows:
+            if use_abs:
+                raw_fp = f"{record_base}{sep}{rel_fp.replace('/', sep)}"
+            else:
+                raw_fp = rel_fp.replace("/", sep)
+            conn.execute(
+                """
+                INSERT INTO quarantine_records (
+                    job_id, base_dir, original_filepath, staged_filepath,
+                    file_hash, status, policy_action, audit_log, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 'quarantine', '[]', ?, ?)
+                """,
+                (
+                    job_id,
+                    record_base,
+                    raw_fp,
+                    f"{record_base}{sep}.quarantine{sep}{job_id}",
+                    f"hash_{job_id}",
+                    status,
+                    now,
+                    now,
+                ),
+            )
+
+        # JEV sensitivity records: LOW & MEDIUM (eligible), HIGH & CRITICAL (excluded)
+        jev_rows = [
+            (docs["safe_released_low"][0], "LOW", True),
+            (docs["safe_medium"][0], "MEDIUM", False),
+            (docs["high_jev"][0], "HIGH", True),
+            (docs["critical_jev"][0], "CRITICAL", False),
+        ]
+        for rel_fp, rating, use_abs in jev_rows:
+            if use_abs:
+                raw_fp = f"{record_base}{sep}{rel_fp.replace('/', sep)}"
+            else:
+                raw_fp = rel_fp.replace("/", sep)
+            conn.execute(
+                """
+                INSERT INTO jev_classification_cache (
+                    file_path, mtime, size, category, sensitivity_rating,
+                    sensitivity_score, archival_priority, archival_priority_score,
+                    confidence, is_classified, metadata, updated_at
+                ) VALUES (?, ?, ?, 'Clinical', ?, 0.9, 1, 0.9, 0.95, 1, '{}', ?)
+                """,
+                (raw_fp, now, 128, rating, now),
+            )
+
+    return {key: val[0] for key, val in docs.items()}
+
+
+def test_shared_pii_phi_patterns_are_reused_across_modules():
+    """Verify quarantine_interceptor and path_utils import shared patterns from text_utils."""
+    assert quarantine_interceptor.SSN_PATTERN is text_utils.SSN_PATTERN
+    assert quarantine_interceptor.CREDIT_CARD_PATTERN is text_utils.CREDIT_CARD_PATTERN
+    assert quarantine_interceptor.PHONE_PATTERN is text_utils.PHONE_PATTERN
+    assert quarantine_interceptor.EMAIL_PATTERN is text_utils.EMAIL_PATTERN
+    assert (
+        quarantine_interceptor.CLINICAL_PII_PATTERN is text_utils.CLINICAL_PII_PATTERN
+    )
+    assert (
+        quarantine_interceptor.INLINE_SECRET_ASSIGNMENT_PATTERN
+        is text_utils.INLINE_SECRET_ASSIGNMENT_PATTERN
+    )
+    assert quarantine_interceptor.MEDICAL_ID_PATTERN is text_utils.MEDICAL_ID_PATTERN
+    assert (
+        quarantine_interceptor.PATIENT_SUBJECT_ID_PATTERN
+        is text_utils.PATIENT_SUBJECT_ID_PATTERN
+    )
+
+    assert path_utils.PII_FILENAME_PATTERNS is text_utils.PII_FILENAME_PATTERNS
+    assert path_utils._PII_CANDIDATE_RE is text_utils._PII_CANDIDATE_RE
+
+    sample_tokens = [
+        "123-45-6789",
+        "alice.smith@clinic.org",
+        "555-867-5309",
+        "MRN-998877",
+        "PATIENT_ID: P4455",
+        "SUBJECT_ID 7788",
+        "MED_REC 33221",
+        "HCID-112233",
+        "Confidential Medical Report",
+        "Subject 4092",
+        "Diagnosis: Type 2 Diabetes Mellitus.",
+    ]
+    for token in sample_tokens:
+        assert token not in scrub_pii_from_text(f"Note {token} summary")
+        assert token not in scrub_pii_from_filename(f"Report {token} summary.pdf")
+        assert token not in scrub_inference_prompt(
+            f"Documents: {token} summary\nFolder Name:"
+        )
+
+
+def test_scrub_inference_prompt_redacts_pii_phi_and_preserves_structure():
+    """Verify scrub_inference_prompt redacts all PII/PHI/secrets with typed placeholders while preserving prompt structure."""
+    home_fwd = str(Path.home()).replace("\\", "/")
+    prompt = (
+        "Here are some historical examples of documents and their corresponding user-corrected folder names:\n\n"
+        "Example 1:\n"
+        "Document: Clinic billing invoice for outpatient cardiology visit\n"
+        "Folder Name: Clinic Invoices\n\n"
+        "Now, generate a short, descriptive natural language folder name (1 to 4 words) "
+        "for a folder containing these documents. Do not use hyphens. Return only the name.\n"
+        f"Documents: Source {home_fwd}/clinic/summary.txt | "
+        "SSN 123-45-6789 | Email jane.doe@hospital.org | Phone (555) 234-5678 | "
+        "MRN-998877 | Confidential Medical Report for Subject 4092 | "
+        "api_key=sk_live_abcdef1234567890abcdef12 | "
+        "Annual cardiology billing ledger and insurance receipts | "
+        "Diagnosis: Type 2 Diabetes Mellitus.\n"
+        "Folder Name:"
+    )
+
+    scrubbed = scrub_inference_prompt(prompt)
+
+    # Prompt structure and non-sensitive topic words remain intact
+    assert "Documents:" in scrubbed
+    assert "Document:" in scrubbed
+    assert "Folder Name:" in scrubbed
+    assert "Annual cardiology billing ledger and insurance receipts" in scrubbed
+    assert "Clinic billing invoice for outpatient cardiology visit" in scrubbed
+    assert "[REDACTED_DOCUMENT_TEXT" not in scrubbed
+    assert "[REDACTED_HISTORICAL_SNIPPET" not in scrubbed
+
+    # Sensitive values are removed and replaced with typed placeholders
+    for leaked in (
+        home_fwd,
+        "123-45-6789",
+        "jane.doe@hospital.org",
+        "(555) 234-5678",
+        "MRN-998877",
+        "Confidential Medical Report",
+        "Subject 4092",
+        "Diagnosis: Type 2 Diabetes Mellitus.",
+        "sk_live_abcdef1234567890abcdef12",
+    ):
+        assert leaked not in scrubbed
+
+    assert "<USER_HOME>" in scrubbed
+    assert "[REDACTED_SSN]" in scrubbed
+    assert "[REDACTED_EMAIL]" in scrubbed
+    assert "[REDACTED_PHONE]" in scrubbed
+    assert "[REDACTED_PHI]" in scrubbed
+    assert "[REDACTED_SECRET]" in scrubbed
+
+    # Debug dump scrubber still performs structural block redaction
+    dump_scrubbed = scrub_prompt_text(prompt)
+    assert "[REDACTED_DOCUMENT_TEXT:" in dump_scrubbed
+    assert "[REDACTED_HISTORICAL_SNIPPET:" in dump_scrubbed
+
+
+def test_file_renamer_redacts_pii_phi_before_tfidf_and_embeddings():
+    """Verify FileRenamerEngine/ContextExtractor never leaks PII/PHI or placeholders into keywords or embeddings."""
+    sensitive_doc = (
+        "Annual quarterly invoice statement for laboratory equipment procurement. "
+        "Contact jane.doe@hospital.org or 555-234-5678. SSN 123-45-6789. "
+        "MRN-998877 PATIENT_ID 554433 Confidential Medical Report Subject 4092 "
+        "Diagnosis: Type 2 Diabetes Mellitus."
+    )
+
+    tfidf_keywords = ContextExtractor.extract_keywords_tfidf(
+        sensitive_doc, max_keywords=10
+    )
+    assert tfidf_keywords
+    forbidden_tokens = {
+        "jane",
+        "doe",
+        "hospital",
+        "org",
+        "mrn",
+        "confidential",
+        "medical",
+        "subject",
+        "diagnosis",
+        "diabetes",
+        "mellitus",
+        "redacted",
+        "email",
+        "phone",
+        "phi",
+    }
+    assert not (set(tfidf_keywords) & forbidden_tokens)
+    assert any(
+        topic in tfidf_keywords
+        for topic in ("invoice", "statement", "laboratory", "equipment", "procurement")
+    )
+
+    embedded_inputs: list[str] = []
+
+    class _SpyEmbeddingManager:
+        is_degraded = False
+
+        def generate_embedding(self, text: str) -> list[float]:
+            embedded_inputs.append(text)
+            # Deterministic non-zero unit vector
+            return [1.0, 0.5, 0.25, 0.1]
+
+    semantic_terms = ContextExtractor.extract_keyphrases_semantic(
+        sensitive_doc,
+        _SpyEmbeddingManager(),
+        max_keywords=5,
+    )
+    assert semantic_terms is not None
+    assert semantic_terms
+    assert embedded_inputs
+
+    # Raw PII/PHI must never be sent to embedding_manager.generate_embedding
+    for embedded in embedded_inputs:
+        for leaked in (
+            "jane.doe@hospital.org",
+            "555-234-5678",
+            "123-45-6789",
+            "MRN-998877",
+            "PATIENT_ID 554433",
+            "Confidential Medical Report",
+            "Subject 4092",
+            "Diagnosis: Type 2 Diabetes Mellitus.",
+            "REDACTED",
+        ):
+            assert leaked not in embedded
+
+    semantic_words = {word for phrase in semantic_terms for word in phrase.split()}
+    assert not (semantic_words & forbidden_tokens)
+
+
+@pytest.mark.parametrize(
+    ("base_dir", "use_windows_slashes"),
+    [
+        ("/tmp/sortify_posix_ws", False),
+        ("C:\\Users\\tester\\sortify_win_ws", True),
+    ],
+)
+def test_db_exemplar_exclusion_handles_posix_and_windows_paths(
+    session_db: Database,
+    base_dir: str,
+    use_windows_slashes: bool,
+):
+    """Verify opt-in exclude_sensitive filters quarantined and HIGH/CRITICAL docs across POSIX and Windows paths."""
+    fps = _seed_exemplar_corpus(
+        session_db, base_dir, use_windows_slashes_in_records=use_windows_slashes
+    )
+    eligible_fps = {fps["safe_released_low"], fps["safe_medium"]}
+    excluded_fps = {
+        fps["staged"],
+        fps["quarantined"],
+        fps["manual_review"],
+        fps["high_jev"],
+        fps["critical_jev"],
+    }
+
+    # Populate in-memory document cache to verify exclude_sensitive=True cannot be bypassed by cache
+    all_default = session_db.get_all_documents(base_dir)
+    assert {row[0] for row in all_default} == eligible_fps | excluded_fps
+
+    # 1. get_all_documents
+    all_filtered = session_db.get_all_documents(
+        base_dir, verified_only=True, exclude_sensitive=True
+    )
+    assert {row[0] for row in all_filtered} == eligible_fps
+
+    # 2. get_all_document_metadata
+    meta_default = session_db.get_all_document_metadata(base_dir, verified_only=True)
+    assert {row[0] for row in meta_default} == eligible_fps | excluded_fps
+    meta_filtered = session_db.get_all_document_metadata(
+        base_dir, verified_only=True, exclude_sensitive=True
+    )
+    assert {row[0] for row in meta_filtered} == eligible_fps
+
+    # 3. get_document
+    for fp in excluded_fps:
+        assert session_db.get_document(base_dir, fp) is not None
+        assert session_db.get_document(base_dir, fp, exclude_sensitive=True) is None
+    for fp in eligible_fps:
+        assert session_db.get_document(base_dir, fp, exclude_sensitive=True) is not None
+
+    # 4. get_documents_by_filepaths
+    all_fps_list = list(eligible_fps | excluded_fps)
+    by_fp_default = session_db.get_documents_by_filepaths(base_dir, all_fps_list)
+    assert {row[0] for row in by_fp_default} == eligible_fps | excluded_fps
+    by_fp_filtered = session_db.get_documents_by_filepaths(
+        base_dir, all_fps_list, exclude_sensitive=True
+    )
+    assert {row[0] for row in by_fp_filtered} == eligible_fps
+
+    # 5. get_verified_historical_vectors
+    vecs_default = session_db.get_verified_historical_vectors(base_dir)
+    assert {row[0] for row in vecs_default} == eligible_fps | excluded_fps
+    vecs_filtered = session_db.get_verified_historical_vectors(
+        base_dir, exclude_sensitive=True
+    )
+    assert {row[0] for row in vecs_filtered} == eligible_fps
+
+    # 6. _get_tfidf_stats_selective / get_tfidf_stats
+    n_def, _top_def, terms_def, meta_tfidf_def = session_db._get_tfidf_stats_selective(
+        base_dir, include_doc_terms=True, include_metadata=True
+    )
+    assert n_def == len(eligible_fps | excluded_fps)
+    assert set(meta_tfidf_def.keys()) == eligible_fps | excluded_fps
+    assert {row[0] for row in terms_def} == eligible_fps | excluded_fps
+
+    n_filt, _top_filt, terms_filt, meta_tfidf_filt = (
+        session_db._get_tfidf_stats_selective(
+            base_dir,
+            include_doc_terms=True,
+            include_metadata=True,
+            exclude_sensitive=True,
+        )
+    )
+    assert n_filt == len(eligible_fps)
+    assert set(meta_tfidf_filt.keys()) == eligible_fps
+    assert {row[0] for row in terms_filt} == eligible_fps
+
+
+def _assert_prompt_excludes_sensitive_and_keeps_eligible(
+    captured_prompts: list[str],
+) -> None:
+    assert len(captured_prompts) == 1
+    prompt = captured_prompts[0]
+    assert "Example 1:" in prompt
+    assert "Billing Invoices" in prompt
+    for secret_marker in (
+        "staged_secret_marker",
+        "quarantined_secret_marker",
+        "manual_review_secret_marker",
+        "high_jev_secret_marker",
+        "critical_jev_secret_marker",
+        "Quarantined Staged",
+        "Quarantined Active",
+        "Quarantined Manual",
+        "High Sensitivity Folder",
+        "Critical Sensitivity Folder",
+    ):
+        assert secret_marker not in prompt
+
+
+def test_generative_naming_excludes_sensitive_exemplars_across_all_paths(
+    session_db: Database,
+):
+    """End-to-end verification across semantic, incremental SQLite TF-IDF, pre-fetched, and fallback paths."""
+    base_dir = "/tmp/sortify_e2e_exemplars"
+    _seed_exemplar_corpus(session_db, base_dir, use_windows_slashes_in_records=False)
+
+    # Similarity intentionally falls between 0.3 and 0.85 so routing proceeds to prompt generation.
+    target_docs = [
+        "quarterly billing invoice ledger payment summary gamma unique_topic_a unique_topic_b unique_topic_c"
+    ]
+
+    class _FakeEmbeddingManager:
+        def get_embedding(self, _text: str) -> list[float]:
+            # Cosine similarity with [0.9, 0.1, 0.0, 0.0] is ~0.70 (between 0.3 and 0.85)
+            return [0.7, 0.0, 0.7141428, 0.0]
+
+        def validate_vector_dimension(self, vec: list[float]) -> bool:
+            return len(vec) == 4
+
+    # 1. Semantic DB path
+    semantic_prompts: list[str] = []
+    strategy_sem = GenerativeNamingStrategy()
+    strategy_sem.set_db_context(session_db, base_dir)
+    strategy_sem._model_initialized = True
+    strategy_sem.generator = np.ones(1)
+
+    with (
+        patch.object(
+            strategy_sem, "_resolve_embedding_model_path", return_value="/fake/embed"
+        ),
+        patch.object(
+            strategy_sem,
+            "_create_ready_embedding_manager",
+            return_value=_FakeEmbeddingManager(),
+        ),
+        patch.object(
+            strategy_sem,
+            "_run_prompt",
+            side_effect=lambda p, *_a, **_kw: (
+                semantic_prompts.append(p),
+                "Billing Folder",
+            )[1],
+        ),
+    ):
+        strategy_sem._get_cluster_keywords(target_docs)
+    _assert_prompt_excludes_sensitive_and_keeps_eligible(semantic_prompts)
+
+    # 2. Incremental SQLite TF-IDF path (no semantic model)
+    tfidf_prompts: list[str] = []
+    strategy_tfidf = GenerativeNamingStrategy()
+    strategy_tfidf.set_db_context(session_db, base_dir)
+    strategy_tfidf._model_initialized = True
+    strategy_tfidf.generator = np.ones(1)
+
+    with (
+        patch.object(
+            strategy_tfidf, "_resolve_embedding_model_path", return_value=None
+        ),
+        patch.object(
+            strategy_tfidf,
+            "_run_prompt",
+            side_effect=lambda p, *_a, **_kw: (
+                tfidf_prompts.append(p),
+                "Billing Folder",
+            )[1],
+        ),
+    ):
+        strategy_tfidf._get_cluster_keywords(target_docs)
+    _assert_prompt_excludes_sensitive_and_keeps_eligible(tfidf_prompts)
+
+    # 3. Traditional fallback path (incremental SQLite index disabled -> db.get_all_documents)
+    fallback_prompts: list[str] = []
+    strategy_fb = GenerativeNamingStrategy()
+    strategy_fb.set_db_context(session_db, base_dir)
+    strategy_fb._model_initialized = True
+    strategy_fb.generator = np.ones(1)
+
+    with (
+        patch.object(strategy_fb, "_resolve_embedding_model_path", return_value=None),
+        patch.object(
+            strategy_fb, "_get_or_build_sqlite_tfidf_index", return_value=None
+        ),
+        patch.object(
+            strategy_fb,
+            "_run_prompt",
+            side_effect=lambda p, *_a, **_kw: (
+                fallback_prompts.append(p),
+                "Billing Folder",
+            )[1],
+        ),
+    ):
+        strategy_fb._get_cluster_keywords(target_docs)
+    _assert_prompt_excludes_sensitive_and_keeps_eligible(fallback_prompts)
+
+    # 4. Pre-fetched corpus path (both semantic and TF-IDF assembly via pre_fetch_historical_corpus)
+    prefetched_semantic = pre_fetch_historical_corpus(
+        session_db,
+        base_dir,
+        target_docs,
+        pre_fetched_vectors=[[0.7, 0.0, 0.7141428, 0.0]],
+    )
+    prefetched_fps_sem = {ex["filepath"] for ex in prefetched_semantic["examples"]}
+    assert prefetched_fps_sem == {
+        "billing/invoice_released_low.txt",
+        "billing/invoice_medium.txt",
+    }
+
+    prefetched_tfidf = pre_fetch_historical_corpus(
+        session_db, base_dir, target_docs, pre_fetched_vectors=None
+    )
+    prefetched_fps_tfidf = {ex["filepath"] for ex in prefetched_tfidf["examples"]}
+    assert prefetched_fps_tfidf == {
+        "billing/invoice_released_low.txt",
+        "billing/invoice_medium.txt",
+    }
+
+    prefetch_prompts: list[str] = []
+    strategy_pf = GenerativeNamingStrategy()
+    strategy_pf.pre_fetched_corpus = prefetched_tfidf
+    strategy_pf._model_initialized = True
+    strategy_pf.generator = np.ones(1)
+
+    with (
+        patch.object(strategy_pf, "_resolve_embedding_model_path", return_value=None),
+        patch.object(
+            strategy_pf,
+            "_run_prompt",
+            side_effect=lambda p, *_a, **_kw: (
+                prefetch_prompts.append(p),
+                "Billing Folder",
+            )[1],
+        ),
+    ):
+        strategy_pf._get_cluster_keywords(target_docs)
+    _assert_prompt_excludes_sensitive_and_keeps_eligible(prefetch_prompts)

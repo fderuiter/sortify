@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "fe2efdf76b9accd769c40997e1b01dc7d75238bf53c27152fbc1a9020c77fd39"
+    "checksum": "9981654b28ab7d56a986dd573448f8654241a7072916721150fd34ee5e14ff29"
   },
   "classes": [],
   "functions": [
@@ -70,6 +70,29 @@
           "annotation": "str",
           "default": null,
           "name": "text"
+        }
+      ],
+      "returns": "str"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "scrub_pii_and_phi",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "text"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "replacement"
+        },
+        {
+          "annotation": "str",
+          "default": "'[REDACTED_PHI]'",
+          "name": "clinical_placeholder"
         }
       ],
       "returns": "str"

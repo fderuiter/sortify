@@ -275,17 +275,15 @@ def scrub_prompt_text(text: str) -> str:
 
 
 def scrub_inference_prompt(text: str) -> str:
-    """Sanitize secret patterns and user home paths from prompt text before model execution without structural document redaction."""
+    """Sanitize PII, clinical PHI, secret patterns, and user home paths from prompt text before model execution without structural document redaction."""
     if not isinstance(text, str) or not text:
         return text if text is not None else ""
 
     text = _scrub_user_home_paths(text)
 
-    from app.core.text_utils import sanitize_secret_patterns
+    from app.core.text_utils import scrub_pii_and_phi
 
-    text = sanitize_secret_patterns(text, replacement="[REDACTED_SECRET]")
-
-    return text
+    return scrub_pii_and_phi(text)
 
 
 def get_decryption_executor():
@@ -3756,18 +3754,39 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
         return filtered if filtered else documents
 
     def _get_cached_all_documents(self, db: Any, base_dir: str) -> list[Any]:
-        """Return verified documents from ``db.get_all_documents(base_dir, verified_only=True)``, cached per plan when ``_historical_tfidf_cache`` is active."""
+        """Return verified non-sensitive documents from ``db.get_all_documents``, cached per plan when ``_historical_tfidf_cache`` is active."""
         cache = getattr(self, "_historical_tfidf_cache", None)
-        cache_key = ("all_documents", id(db), base_dir, True)
+        cache_key = ("all_documents", id(db), base_dir, True, True)
         if cache is not None and cache_key in cache:
             return cache[cache_key]
         try:
-            all_docs = list(db.get_all_documents(base_dir, verified_only=True))
+            all_docs = list(
+                db.get_all_documents(
+                    base_dir, verified_only=True, exclude_sensitive=True
+                )
+            )
         except TypeError:
-            all_docs = list(db.get_all_documents(base_dir))
+            try:
+                all_docs = list(db.get_all_documents(base_dir, verified_only=True))
+            except TypeError:
+                all_docs = list(db.get_all_documents(base_dir))
         if cache is not None:
             cache[cache_key] = all_docs
         return all_docs
+
+    @staticmethod
+    def _get_excluded_exemplar_filepaths(db: Any, base_dir: str | None) -> set[str]:
+        """Return normalized filepaths excluded from historical exemplars when DB supports it."""
+        if not db or not base_dir:
+            return set()
+        getter = getattr(db, "get_excluded_exemplar_filepaths", None)
+        if not callable(getter):
+            return set()
+        try:
+            return set(getter(base_dir))
+        except _DB_QUERY_ERRORS as e:
+            logging.debug("Failed to load excluded exemplar filepaths: %s", e)
+            return set()
 
     def _get_or_build_routing_tfidf_model(
         self,
@@ -3787,7 +3806,11 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
 
         historical_folder_texts: dict[str, list[str]] = defaultdict(list)
         if pre_fetched_corpus is not None:
+            excluded_fps = self._get_excluded_exemplar_filepaths(db, base_dir)
             for ex in pre_fetched_corpus.get("examples", []):
+                fp = ex.get("filepath") or ""
+                if excluded_fps and fp.replace("\\", "/") in excluded_fps:
+                    continue
                 folder = ex.get("user_verified_target_path")
                 text = ex.get("text")
                 if folder and text:
@@ -3873,13 +3896,26 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
         # 1. Retrieve the incremental TF-IDF matrix cache before stats
         cached_matrix_rows = db.get_tfidf_matrix_cache(base_dir)
         if cached_matrix_rows:
-            N, top_terms, doc_terms, doc_metadata = db._get_tfidf_stats_selective(
-                base_dir,
-                include_doc_terms=False,
-                include_metadata=True,
-            )
+            try:
+                N, top_terms, doc_terms, doc_metadata = db._get_tfidf_stats_selective(
+                    base_dir,
+                    include_doc_terms=False,
+                    include_metadata=True,
+                    exclude_sensitive=True,
+                )
+            except TypeError:
+                N, top_terms, doc_terms, doc_metadata = db._get_tfidf_stats_selective(
+                    base_dir,
+                    include_doc_terms=False,
+                    include_metadata=True,
+                )
         else:
-            N, top_terms, doc_terms, doc_metadata = db.get_tfidf_stats(base_dir)
+            try:
+                N, top_terms, doc_terms, doc_metadata = db.get_tfidf_stats(
+                    base_dir, exclude_sensitive=True
+                )
+            except TypeError:
+                N, top_terms, doc_terms, doc_metadata = db.get_tfidf_stats(base_dir)
 
         if not (N > 0 and top_terms):
             if cache is not None:
@@ -4385,7 +4421,13 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                     # Compare against a history of user-verified folder vectors to determine semantic similarity
                     historical_folder_vectors = defaultdict(list)
                     if pre_fetched_corpus is not None:
+                        excluded_fps = self._get_excluded_exemplar_filepaths(
+                            db, base_dir
+                        )
                         for ex in pre_fetched_corpus.get("examples", []):
+                            fp = ex.get("filepath") or ""
+                            if excluded_fps and fp.replace("\\", "/") in excluded_fps:
+                                continue
                             folder = ex.get("user_verified_target_path")
                             v = ex.get("vector")
                             if use_semantic and embedding_manager is not None:
@@ -4402,13 +4444,23 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                         )
                     ):
                         try:
-                            decrypted_results = list(
-                                db.get_verified_historical_vectors(
-                                    base_dir,
-                                    include_unvectorized=False,
-                                    track_corrupted=True,
+                            try:
+                                decrypted_results = list(
+                                    db.get_verified_historical_vectors(
+                                        base_dir,
+                                        include_unvectorized=False,
+                                        track_corrupted=True,
+                                        exclude_sensitive=True,
+                                    )
                                 )
-                            )
+                            except TypeError:
+                                decrypted_results = list(
+                                    db.get_verified_historical_vectors(
+                                        base_dir,
+                                        include_unvectorized=False,
+                                        track_corrupted=True,
+                                    )
+                                )
                             cached_decrypted_db_rows = decrypted_results
 
                             for _filepath, folder, v in decrypted_results:
@@ -4527,6 +4579,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
         pre_fetched_corpus = getattr(self, "pre_fetched_corpus", None)
         if pre_fetched_corpus is not None:
             # In-memory pre-fetched few-shot logic
+            excluded_fps = self._get_excluded_exemplar_filepaths(db, base_dir)
             model_metadata = pre_fetched_corpus.get("model_metadata")
             if model_metadata and self._resolve_embedding_model_path():
                 dummy_db = InMemoryDBMock(model_metadata)
@@ -4552,6 +4605,11 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
 
                             for ex in pre_fetched_corpus.get("examples", []):
                                 filepath = ex["filepath"]
+                                if (
+                                    excluded_fps
+                                    and filepath.replace("\\", "/") in excluded_fps
+                                ):
+                                    continue
                                 user_verified_target = ex["user_verified_target_path"]
                                 v = ex.get("vector")
                                 if v:
@@ -4616,6 +4674,8 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
 
                     for ex in pre_fetched_corpus.get("examples", []):
                         filepath = ex["filepath"]
+                        if excluded_fps and filepath.replace("\\", "/") in excluded_fps:
+                            continue
                         if not _is_supported_text_filepath(filepath, registry):
                             continue
                         decrypted_text = ex.get("text", "")
@@ -4688,14 +4748,25 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                             getattr(db, "get_verified_historical_vectors", None)
                         ):
                             # 2. Query pre-computed historical vectors through Database
-                            decrypted_hist_results = list(
-                                db.get_verified_historical_vectors(
-                                    base_dir,
-                                    include_unvectorized=False,
-                                    allowed_extensions=allowed_text_exts,
-                                    track_corrupted=True,
+                            try:
+                                decrypted_hist_results = list(
+                                    db.get_verified_historical_vectors(
+                                        base_dir,
+                                        include_unvectorized=False,
+                                        allowed_extensions=allowed_text_exts,
+                                        track_corrupted=True,
+                                        exclude_sensitive=True,
+                                    )
                                 )
-                            )
+                            except TypeError:
+                                decrypted_hist_results = list(
+                                    db.get_verified_historical_vectors(
+                                        base_dir,
+                                        include_unvectorized=False,
+                                        allowed_extensions=allowed_text_exts,
+                                        track_corrupted=True,
+                                    )
+                                )
                             cached_decrypted_db_rows = decrypted_hist_results
                         else:
                             decrypted_hist_results = []
@@ -4828,12 +4899,24 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                                                     None,
                                                 )
                                             ):
+                                                try:
+                                                    fetched_snippets = (
+                                                        db.get_documents_by_filepaths(
+                                                            base_dir,
+                                                            missing_fps,
+                                                            exclude_sensitive=True,
+                                                        )
+                                                    )
+                                                except TypeError:
+                                                    fetched_snippets = (
+                                                        db.get_documents_by_filepaths(
+                                                            base_dir, missing_fps
+                                                        )
+                                                    )
                                                 for (
                                                     fp,
                                                     decrypted,
-                                                ) in db.get_documents_by_filepaths(
-                                                    base_dir, missing_fps
-                                                ):
+                                                ) in fetched_snippets:
                                                     doc_snippets[
                                                         fp.replace("\\", "/")
                                                     ] = decrypted
@@ -4940,7 +5023,12 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                                 ]
 
                                 # Fetch decrypted text of only this matching document!
-                                doc_info = db.get_document(base_dir, filepath)
+                                try:
+                                    doc_info = db.get_document(
+                                        base_dir, filepath, exclude_sensitive=True
+                                    )
+                                except TypeError:
+                                    doc_info = db.get_document(base_dir, filepath)
                                 if doc_info and doc_info.get("extracted_text"):
                                     text = doc_info["extracted_text"]
                                     fallback_top_examples.append(
