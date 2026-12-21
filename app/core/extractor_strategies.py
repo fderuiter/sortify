@@ -1884,6 +1884,7 @@ class AudioExtractor:
         import tempfile
         import wave
 
+        file_path = os.path.abspath(file_path)
         settings = _load_app_settings(settings)
         effective_deadline = _resolve_deadline(
             deadline, settings, "AUDIO_TIMEOUT", default_timeout=120
@@ -1922,10 +1923,12 @@ class AudioExtractor:
                 logging.debug(f"Could not read WAV header of {path}", exc_info=True)
                 return False
 
-        transcoded_path = None
+        temp_work_dir: str | None = None
         target_file_path = file_path
 
         try:
+            temp_work_dir = tempfile.mkdtemp(prefix="sortify_audio_")
+
             if not is_compliant_wav(file_path):
                 raw_ffmpeg = (
                     getattr(settings, "FFMPEG_PATH", "") if settings is not None else ""
@@ -1947,7 +1950,7 @@ class AudioExtractor:
                     logging.error("FFmpeg binary not found in the environment.")
                     return "[STATUS:ERROR: FFmpeg binary not found in the environment. Please install FFmpeg to enable audio transcoding.]"
 
-                fd, transcoded_path = tempfile.mkstemp(suffix=".wav")
+                fd, transcoded_path = tempfile.mkstemp(suffix=".wav", dir=temp_work_dir)
                 os.close(fd)
 
                 ffmpeg_cmd = [
@@ -1969,6 +1972,7 @@ class AudioExtractor:
                     ffmpeg_proc = spawn_background_process(
                         ffmpeg_cmd,
                         sandbox=SANDBOX_SUPPORTED,
+                        cwd=temp_work_dir,
                         stdout=subprocess.PIPE,
                         stderr=subprocess.PIPE,
                         text=True,
@@ -2105,16 +2109,24 @@ class AudioExtractor:
                         dev,
                     ]
 
-                if "--model_dir" not in cmd:
-                    cmd.extend(["--model_dir", whisper_model_dir])
-
                 cmd = [str(arg) for arg in cmd]
+                if "--model_dir" not in cmd:
+                    cmd.extend(["--model_dir", str(whisper_model_dir)])
+
+                if not any(
+                    arg in ("--output_dir", "-o")
+                    or arg.startswith(("--output_dir=", "-o="))
+                    for arg in cmd
+                ):
+                    cmd.extend(["--output_dir", temp_work_dir])
+
                 logging.info(f"Launching Whisper subprocess on {dev}: {' '.join(cmd)}")
 
                 try:
                     process = spawn_background_process(
                         cmd,
                         sandbox=SANDBOX_SUPPORTED,
+                        cwd=temp_work_dir,
                         env=whisper_env,
                         stdout=subprocess.PIPE,
                         stderr=subprocess.STDOUT,
@@ -2337,15 +2349,15 @@ class AudioExtractor:
             return " ".join(transcription_lines)
 
         finally:
-            if transcoded_path and os.path.exists(transcoded_path):
+            if temp_work_dir and os.path.exists(temp_work_dir):
                 try:
-                    os.remove(transcoded_path)
+                    shutil.rmtree(temp_work_dir)
                     logging.info(
-                        f"Successfully cleaned up temporary transcoded file: {transcoded_path}"
+                        f"Successfully cleaned up temporary audio working directory: {temp_work_dir}"
                     )
-                except Exception as e:
+                except OSError as e:
                     logging.warning(
-                        f"Failed to remove temporary transcoded file {transcoded_path}: {e}",
+                        f"Failed to remove temporary audio working directory {temp_work_dir}: {e}",
                         exc_info=True,
                     )
 
