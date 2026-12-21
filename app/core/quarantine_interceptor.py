@@ -1688,6 +1688,32 @@ class QuarantineInterceptorService:
                         )
                         or ""
                     )
+                    eval_status = str(
+                        (
+                            getattr(sens_res, "evaluation_status", "OK")
+                            if not isinstance(sens_res, dict)
+                            else sens_res.get("evaluation_status", "OK")
+                        )
+                        or "OK"
+                    ).upper()
+                    chars_scanned = int(
+                        (
+                            getattr(sens_res, "chars_scanned", 0)
+                            if not isinstance(sens_res, dict)
+                            else sens_res.get("chars_scanned", 0)
+                        )
+                        or 0
+                    )
+                    sens_meta = (
+                        getattr(sens_res, "metadata", None)
+                        if not isinstance(sens_res, dict)
+                        else sens_res.get("metadata")
+                    )
+                    sens_error = (
+                        str(sens_meta.get("error", ""))
+                        if isinstance(sens_meta, dict) and sens_meta.get("error")
+                        else ""
+                    )
 
                     if sens_rating in auto_ratings:
                         rules_preview = ", ".join(matched_rules[:5]) or "none"
@@ -1713,6 +1739,8 @@ class QuarantineInterceptorService:
                                 "sensitivity_score": sens_score,
                                 "matched_rules": matched_rules,
                                 "rule_version": rule_version,
+                                "evaluation_status": eval_status,
+                                "chars_scanned": chars_scanned,
                             },
                         )
                         rec = self.db.get_quarantine_record(job_id)
@@ -1721,10 +1749,46 @@ class QuarantineInterceptorService:
                         record["status"] = "QUARANTINED"
                         record["policy_action"] = "sensitivity_hold"
                         return validate_quarantine_record(record)
+
+                    if eval_status in ("ERROR", "TRUNCATED") or (
+                        sens_rating == "UNVERIFIED"
+                    ):
+                        reason_detail = (
+                            f"Sensitivity evaluation error: {sens_error}"
+                            if eval_status == "ERROR" or sens_rating == "UNVERIFIED"
+                            else (
+                                f"Sensitivity scan truncated after {chars_scanned} chars; "
+                                f"manual review required (fail-closed)"
+                            )
+                        )
+                        logger.warning(
+                            f"Fail-closed hold for {orig_rel_path} "
+                            f"(evaluation_status={eval_status}, rating={sens_rating}): {reason_detail}"
+                        )
+                        return self._route_job_to_dlq(
+                            job_id=job_id,
+                            error_message=reason_detail,
+                            audit_details=(
+                                f"Fail-closed sensitivity hold ({eval_status}, "
+                                f"chars_scanned={chars_scanned}): {reason_detail}"
+                            ),
+                            ensure_inspection=_ensure_in_inspection,
+                            suppress_ensure_errors=True,
+                        )
                 except Exception as sens_err:
                     logger.warning(
-                        f"Sensitivity evaluation warning for {orig_rel_path}: {sens_err}",
+                        f"Sensitivity evaluation failed for {orig_rel_path}: {sens_err}. "
+                        f"Routing to MANUAL_REVIEW_REQUIRED (fail-closed).",
                         exc_info=True,
+                    )
+                    return self._route_job_to_dlq(
+                        job_id=job_id,
+                        error_message=f"Sensitivity evaluation exception: {sens_err}",
+                        audit_details=(
+                            f"Fail-closed sensitivity hold after exception: {sens_err}"
+                        ),
+                        ensure_inspection=_ensure_in_inspection,
+                        suppress_ensure_errors=True,
                     )
 
             # 5. Policy Lifecycle Action Execution

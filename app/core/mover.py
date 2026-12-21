@@ -2142,6 +2142,9 @@ def _prepare_chunk_move_item(
     sens_score = _get_val(content, "sensitivity_score") or 0.0
     sens_matched_rules = _get_val(content, "sensitivity_matched_rules")
     sens_rule_version = _get_val(content, "sensitivity_rule_version")
+    sens_eval_status = str(
+        _get_val(content, "sensitivity_evaluation_status") or "OK"
+    ).upper()
 
     sens_rating_str = str(sens_rating or "LOW").upper()
     auto_ratings = [
@@ -2154,10 +2157,18 @@ def _prepare_chunk_move_item(
         or "_Compliance_Quarantine"
     )
 
+    is_unverified_sensitivity = bool(auto_ratings) and (
+        sens_eval_status in ("ERROR", "TRUNCATED") or sens_rating_str == "UNVERIFIED"
+    )
+
     abs_base_dir = os.path.abspath(base_dir) if base_dir else ""
     candidate_sha256: str | None = None
     is_approved_release = False
-    if sens_rating_str in auto_ratings or policy_action == "quarantine":
+    if (
+        sens_rating_str in auto_ratings
+        or is_unverified_sensitivity
+        or policy_action == "quarantine"
+    ):
         from app.core.quarantine_interceptor import _is_content_approved_for_release
         from app.core.resilient_file_ops import resilient_file_hash
 
@@ -2181,7 +2192,9 @@ def _prepare_chunk_move_item(
     if is_approved_release and policy_action == "quarantine":
         policy_action = ""
 
-    is_sensitivity_hold = sens_rating_str in auto_ratings and not is_approved_release
+    is_sensitivity_hold = (
+        sens_rating_str in auto_ratings or is_unverified_sensitivity
+    ) and not is_approved_release
     active_dest = current_dest
     if policy_action == "quarantine" and not active_dest:
         active_dest = quarantine_dir_name

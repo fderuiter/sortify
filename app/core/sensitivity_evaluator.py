@@ -15,8 +15,10 @@ import os
 import re
 import threading
 import time
+import xml.etree.ElementTree as ET
+import zipfile
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -25,6 +27,12 @@ from app.core.cache import BoundedMemoryCache
 logger = logging.getLogger(__name__)
 
 SENSITIVITY_RULE_VERSION = "1.0.0"
+DEFAULT_SENSITIVITY_MAX_CHARS = 256 * 1024
+DEFAULT_SENSITIVITY_MAX_PDF_PAGES = 100
+DEFAULT_SENSITIVITY_MAX_XLSX_SHEETS = 50
+DEFAULT_SENSITIVITY_MAX_XLSX_ROWS_PER_SHEET = 5000
+
+SensitivityEvaluationStatus = Literal["OK", "TRUNCATED", "ERROR"]
 
 SENSITIVITY_TIER_RANK: dict[str, int] = {
     "LOW": 0,
@@ -56,6 +64,8 @@ class SensitivityEvaluationResult(BaseModel):
     matched_rules: list[str] = Field(default_factory=list)
     rule_version: str = Field(default=SENSITIVITY_RULE_VERSION)
     tier_matches: dict[str, list[str]] = Field(default_factory=dict)
+    evaluation_status: SensitivityEvaluationStatus = Field(default="OK")
+    chars_scanned: int = Field(default=0)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
     model_config = ConfigDict(extra="allow", populate_by_name=True)
@@ -442,6 +452,384 @@ def extract_fast_snippet(
 
 
 # ---------------------------------------------------------------------------
+# Bounded Full-Text Sensitivity Extraction (Decoupled from 4 KB Fast Snippet)
+# ---------------------------------------------------------------------------
+
+
+def _extract_pdf_sensitivity_text(
+    file_path: str,
+    *,
+    max_chars: int = DEFAULT_SENSITIVITY_MAX_CHARS,
+    max_pages: int = DEFAULT_SENSITIVITY_MAX_PDF_PAGES,
+) -> tuple[str, SensitivityEvaluationStatus, dict[str, Any]]:
+    """Extract multi-page PDF text up to ``max_chars`` and ``max_pages`` for compliance scanning."""
+    try:
+        import pypdf
+        import pypdf.errors
+    except ImportError as exc:  # pragma: no cover
+        return "", "ERROR", {"error": f"pypdf unavailable: {exc}"}
+
+    try:
+        with open(file_path, "rb") as f:
+            header = f.read(1024)
+            if b"%PDF" not in header:
+                return "", "ERROR", {"error": "Invalid or corrupt PDF header"}
+            f.seek(0)
+            with pypdf.PdfReader(f) as reader:
+                total_pages = len(reader.pages)
+                parts: list[str] = []
+                collected = 0
+                truncated = False
+                truncation_reason: str | None = None
+                pages_limit = min(total_pages, max_pages)
+                for page_idx in range(pages_limit):
+                    page_text = reader.pages[page_idx].extract_text() or ""
+                    if not page_text:
+                        continue
+                    remaining = (max_chars + 1) - collected
+                    if len(page_text) > remaining:
+                        parts.append(page_text[:remaining])
+                        collected += remaining
+                        truncated = True
+                        truncation_reason = "MAX_CHARACTERS_EXCEEDED"
+                        break
+                    parts.append(page_text)
+                    collected += len(page_text) + 1
+                    if collected > max_chars:
+                        truncated = True
+                        truncation_reason = "MAX_CHARACTERS_EXCEEDED"
+                        break
+                if not truncated and total_pages > max_pages:
+                    truncated = True
+                    truncation_reason = "MAX_PAGES_EXCEEDED"
+                combined = "\n".join(parts)
+                if len(combined) > max_chars:
+                    combined = combined[:max_chars]
+                    truncated = True
+                    truncation_reason = truncation_reason or "MAX_CHARACTERS_EXCEEDED"
+                meta: dict[str, Any] = {"pages_scanned": min(pages_limit, total_pages)}
+                if truncated:
+                    meta["truncated"] = True
+                    meta["truncation_reason"] = truncation_reason
+                    return combined.lower(), "TRUNCATED", meta
+                return combined.lower(), "OK", meta
+    except (
+        OSError,
+        ValueError,
+        RuntimeError,
+        KeyError,
+        IndexError,
+        pypdf.errors.PyPdfError,
+    ) as e:
+        logger.debug(
+            f"Bounded PDF sensitivity extraction failed for {file_path}: {e}",
+            exc_info=True,
+        )
+        return "", "ERROR", {"error": str(e)}
+
+
+def _extract_xlsx_sensitivity_text(
+    file_path: str,
+    *,
+    max_chars: int = DEFAULT_SENSITIVITY_MAX_CHARS,
+    max_sheets: int = DEFAULT_SENSITIVITY_MAX_XLSX_SHEETS,
+    max_rows: int = DEFAULT_SENSITIVITY_MAX_XLSX_ROWS_PER_SHEET,
+) -> tuple[str, SensitivityEvaluationStatus, dict[str, Any]]:
+    """Extract multi-sheet XLSX text up to ``max_chars`` for compliance scanning."""
+    try:
+        from openpyxl.utils.exceptions import InvalidFileException
+
+        from app.core.extractor_strategies import _stream_openpyxl_workbook
+    except ImportError as exc:  # pragma: no cover
+        return "", "ERROR", {"error": f"openpyxl unavailable: {exc}"}
+
+    try:
+        text, acc = _stream_openpyxl_workbook(
+            file_path,
+            max_sheets=max_sheets,
+            max_rows=max_rows,
+            max_chars=max_chars,
+            skip_empty_rows=True,
+            separator=" ",
+            max_scanned_rows=max_rows,
+        )
+        meta: dict[str, Any] = {}
+        if acc.truncated:
+            meta["truncated"] = True
+            meta["truncation_reason"] = acc.truncation_reason
+            return text.lower(), "TRUNCATED", meta
+        return text.lower(), "OK", meta
+    except (
+        OSError,
+        ValueError,
+        RuntimeError,
+        KeyError,
+        zipfile.BadZipFile,
+        ET.ParseError,
+        InvalidFileException,
+    ) as e:
+        logger.debug(
+            f"Bounded XLSX sensitivity extraction failed for {file_path}: {e}",
+            exc_info=True,
+        )
+        return "", "ERROR", {"error": str(e)}
+
+
+def _extract_xls_sensitivity_text(
+    file_path: str,
+    *,
+    max_chars: int = DEFAULT_SENSITIVITY_MAX_CHARS,
+    max_sheets: int = DEFAULT_SENSITIVITY_MAX_XLSX_SHEETS,
+    max_rows: int = DEFAULT_SENSITIVITY_MAX_XLSX_ROWS_PER_SHEET,
+) -> tuple[str, SensitivityEvaluationStatus, dict[str, Any]]:
+    """Extract multi-sheet XLS text up to ``max_chars`` for compliance scanning."""
+    try:
+        import xlrd  # type: ignore[import-untyped]
+    except ImportError as exc:  # pragma: no cover
+        return "", "ERROR", {"error": f"xlrd unavailable: {exc}"}
+
+    try:
+        with open(file_path, "rb") as f:
+            wb = xlrd.open_workbook(file_contents=f.read())
+        total_sheets = wb.nsheets
+        sheets_limit = min(total_sheets, max_sheets)
+        text_parts: list[str] = []
+        curr_len = 0
+        truncated = False
+        truncation_reason: str | None = None
+        for sheet_idx in range(sheets_limit):
+            sheet = wb.sheet_by_index(sheet_idx)
+            rows_limit = min(sheet.nrows, max_rows)
+            for row_idx in range(rows_limit):
+                row_vals = [
+                    str(cell.value)
+                    for cell in sheet.row(row_idx)
+                    if cell.value is not None
+                ]
+                row_str = " ".join(row_vals).strip()
+                if not row_str:
+                    continue
+                text_parts.append(row_str)
+                curr_len += len(row_str) + 1
+                if curr_len > max_chars:
+                    truncated = True
+                    truncation_reason = "MAX_CHARACTERS_EXCEEDED"
+                    break
+            if truncated:
+                break
+            if sheet.nrows > max_rows:
+                truncated = True
+                truncation_reason = "MAX_ROWS_EXCEEDED"
+        if not truncated and total_sheets > max_sheets:
+            truncated = True
+            truncation_reason = "MAX_SHEETS_EXCEEDED"
+        combined = " ".join(text_parts)
+        if len(combined) > max_chars:
+            combined = combined[:max_chars]
+            truncated = True
+            truncation_reason = truncation_reason or "MAX_CHARACTERS_EXCEEDED"
+        meta: dict[str, Any] = {}
+        if truncated:
+            meta["truncated"] = True
+            meta["truncation_reason"] = truncation_reason
+            return combined.lower(), "TRUNCATED", meta
+        return combined.lower(), "OK", meta
+    except (
+        OSError,
+        ValueError,
+        RuntimeError,
+        KeyError,
+        IndexError,
+        xlrd.XLRDError,
+    ) as e:
+        logger.debug(
+            f"Bounded XLS sensitivity extraction failed for {file_path}: {e}",
+            exc_info=True,
+        )
+        return "", "ERROR", {"error": str(e)}
+
+
+def _run_strategy_sensitivity_text(
+    kind: str,
+    file_path: str,
+    *,
+    max_chars: int = DEFAULT_SENSITIVITY_MAX_CHARS,
+) -> tuple[str, SensitivityEvaluationStatus, dict[str, Any]]:
+    """Extract bounded text up to ``max_chars`` via a shared extractor strategy."""
+    label, fn_name, mode, encoding = _STRATEGY_SNIPPET_SPECS[kind]
+    try:
+        from app.core import extractor_strategies as strategies
+
+        extractor_fn = getattr(strategies, fn_name)
+        truncated = False
+        truncation_reason: str | None = None
+        if mode == "binary_stream":
+            with open(file_path, "rb") as f:
+                raw_text = extractor_fn(f, max_chars=max_chars + 1)
+            if len(raw_text) > max_chars:
+                raw_text = raw_text[:max_chars]
+                truncated = True
+                truncation_reason = "MAX_CHARACTERS_EXCEEDED"
+        elif mode == "prefix":
+            prefix_cap = max(max_chars * 2, 262_144)
+            raw_prefix, over_cap = strategies._read_bounded_text_prefix(
+                file_path, prefix_cap, encoding=encoding or "utf-8"
+            )
+            raw_text, acc = extractor_fn(
+                raw_prefix,
+                max_rows=DEFAULT_SENSITIVITY_MAX_XLSX_ROWS_PER_SHEET,
+                max_chars=max_chars,
+            )
+            if over_cap or getattr(acc, "truncated", False):
+                truncated = True
+                truncation_reason = (
+                    getattr(acc, "truncation_reason", None) or "MAX_CHARACTERS_EXCEEDED"
+                )
+        else:
+            raw_text, acc = extractor_fn(
+                file_path,
+                max_rows=DEFAULT_SENSITIVITY_MAX_XLSX_ROWS_PER_SHEET,
+                max_chars=max_chars,
+            )
+            if getattr(acc, "truncated", False):
+                truncated = True
+                truncation_reason = (
+                    getattr(acc, "truncation_reason", None) or "MAX_CHARACTERS_EXCEEDED"
+                )
+
+        normalized = " ".join(raw_text.split())
+        if len(normalized) > max_chars:
+            normalized = normalized[:max_chars]
+            truncated = True
+            truncation_reason = truncation_reason or "MAX_CHARACTERS_EXCEEDED"
+        meta: dict[str, Any] = {}
+        if truncated:
+            meta["truncated"] = True
+            meta["truncation_reason"] = truncation_reason
+            return normalized.lower(), "TRUNCATED", meta
+        return normalized.lower(), "OK", meta
+    except (
+        OSError,
+        ValueError,
+        RuntimeError,
+        KeyError,
+        AttributeError,
+        zipfile.BadZipFile,
+        ET.ParseError,
+    ) as e:
+        logger.debug(
+            f"Bounded {label} sensitivity extraction failed for {file_path}: {e}",
+            exc_info=True,
+        )
+        return "", "ERROR", {"error": str(e)}
+
+
+_SENSITIVITY_EXTRACTORS: dict[
+    str, Callable[..., tuple[str, SensitivityEvaluationStatus, dict[str, Any]]]
+] = {
+    ".html": functools.partial(_run_strategy_sensitivity_text, "html"),
+    ".htm": functools.partial(_run_strategy_sensitivity_text, "html"),
+    ".pdf": _extract_pdf_sensitivity_text,
+    ".docx": functools.partial(_run_strategy_sensitivity_text, "docx"),
+    ".xlsx": _extract_xlsx_sensitivity_text,
+    ".xls": _extract_xls_sensitivity_text,
+    ".pptx": functools.partial(_run_strategy_sensitivity_text, "pptx"),
+    ".eml": functools.partial(_run_strategy_sensitivity_text, "eml"),
+    ".rtf": functools.partial(_run_strategy_sensitivity_text, "rtf"),
+    ".odt": functools.partial(_run_strategy_sensitivity_text, "odt"),
+}
+
+
+def _extract_bounded_sensitivity_text(
+    file_path: str,
+    text_content: str | None = None,
+    *,
+    max_chars: int = DEFAULT_SENSITIVITY_MAX_CHARS,
+    stat_key: tuple[str, float, int] | None = None,
+) -> tuple[str, SensitivityEvaluationStatus, dict[str, Any]]:
+    """Extract normalized lowercase text up to ``max_chars`` for compliance sensitivity scanning.
+
+    Decoupled from ``extract_fast_snippet`` (4 KB) so multi-page PDFs, multi-sheet
+    spreadsheets, >4 KB caller text, and >10 MB plain-text files are scanned up to
+    the configured budget with explicit ``OK``, ``TRUNCATED``, or ``ERROR`` status.
+    """
+    if text_content is not None:
+        raw = str(text_content)
+        if len(raw) > max_chars:
+            sliced = raw[:max_chars].lower()
+            if stat_key is not None:
+                _SHARED_SNIPPET_CACHE.set(stat_key, sliced[:4096])
+            return (
+                sliced,
+                "TRUNCATED",
+                {
+                    "truncated": True,
+                    "truncation_reason": "MAX_CHARACTERS_EXCEEDED",
+                    "original_chars": len(raw),
+                },
+            )
+        normalized = raw.lower()
+        if stat_key is not None:
+            _SHARED_SNIPPET_CACHE.set(stat_key, normalized[:4096])
+        return normalized, "OK", {}
+
+    if not file_path:
+        return "", "OK", {}
+
+    if not os.path.exists(file_path) or not os.path.isfile(file_path):
+        return "", "OK", {}
+
+    ext = os.path.splitext(file_path)[1].lower()
+    effective_key = stat_key if stat_key is not None else get_file_stat_key(file_path)
+
+    # Reuse shared 4 KB snippet cache only for small plain-text files whose full content fits in 4 KB
+    if (
+        ext in _PLAIN_SNIPPET_EXTENSIONS
+        and effective_key is not None
+        and effective_key[2] <= 4096
+        and max_chars >= 4096
+    ):
+        cached = _SHARED_SNIPPET_CACHE.get(effective_key)
+        if cached is not None:
+            return cached, "OK", {"snippet_cache_hit": True}
+
+    if ext in _PLAIN_SNIPPET_EXTENSIONS:
+        try:
+            with open(file_path, encoding="utf-8", errors="ignore") as f:
+                raw = f.read(max_chars + 1)
+        except OSError as e:
+            logger.debug(
+                f"Bounded plain-text sensitivity read failed for {file_path}: {e}",
+                exc_info=True,
+            )
+            return "", "ERROR", {"error": str(e)}
+        if len(raw) > max_chars:
+            text = raw[:max_chars].lower()
+            if effective_key is not None:
+                _SHARED_SNIPPET_CACHE.set(effective_key, text[:4096])
+            return (
+                text,
+                "TRUNCATED",
+                {
+                    "truncated": True,
+                    "truncation_reason": "MAX_CHARACTERS_EXCEEDED",
+                },
+            )
+        text = raw.lower()
+        if effective_key is not None:
+            _SHARED_SNIPPET_CACHE.set(effective_key, text[:4096])
+        return text, "OK", {}
+
+    if sensitivity_extractor := _SENSITIVITY_EXTRACTORS.get(ext):
+        text, status, meta = sensitivity_extractor(file_path, max_chars=max_chars)
+        if status != "ERROR" and effective_key is not None:
+            _SHARED_SNIPPET_CACHE.set(effective_key, text[:4096])
+        return text, status, meta
+
+    return "", "OK", {}
+
+
+# ---------------------------------------------------------------------------
 # Token-Boundary Keyword Matching
 # ---------------------------------------------------------------------------
 
@@ -657,6 +1045,84 @@ _LOW_KEYWORDS: tuple[tuple[str, str], ...] = (
     ("low.technical_keyword:api_spec", "api_spec"),
 )
 
+_TOKEN_RE: re.Pattern[str] = re.compile(r"[a-z0-9]+")
+
+# Necessary lowercase substring guards for structured PHI/PII patterns so scanning
+# large documents avoids unnecessary regex passes with zero false negatives.
+_PATTERN_SUBSTRING_GUARDS: dict[str, tuple[str, ...]] = {
+    "critical.phi_pattern:mrn_identifier": ("mrn", "medical"),
+    "critical.phi_pattern:icd10_code": ("icd",),
+    "critical.phi_pattern:hipaa_identifier": ("hipaa", "protected", "phi"),
+    "critical.phi_pattern:npi_identifier": ("npi", "national"),
+    "high.pii_pattern:ssn_pattern": ("-",),
+    "high.pii_pattern:ein_pattern": ("ein", "tin", "tax"),
+    "high.pii_pattern:credit_card_pattern": ("-",),
+    "high.pii_pattern:passport_number": ("passport",),
+}
+
+
+def _keyword_exact_tokens(keyword: str) -> tuple[str, ...] | None:
+    """Return exact matching lowercase tokens for a single-token keyword, or None for compound rules."""
+    kw = keyword.strip().lower()
+    if not kw or kw.endswith("_") or "_" in kw or kw == "w2":
+        return None
+    if kw == "tax":
+        return ("tax", "taxes")
+    if kw == "diagnosis":
+        return ("diagnosis", "diagnoses")
+    if (
+        len(kw) <= 3
+        or kw.endswith("s")
+        or kw == "hipaa"
+        or any(ch.isdigit() for ch in kw)
+    ):
+        return (kw,)
+    return (kw, f"{kw}s")
+
+
+def _compile_tier_matcher(tier_cfg: dict[str, Any]) -> dict[str, Any]:
+    """Build a precompiled single-pass token + guarded-pattern matcher for a tier."""
+    token_rules: dict[str, list[str]] = {}
+    compound_rules: list[tuple[str, str, tuple[str, ...], re.Pattern[str]]] = []
+    rule_order: list[str] = []
+
+    for rule_id, kw in tier_cfg["keywords"]:
+        rule_order.append(rule_id)
+        exact = _keyword_exact_tokens(kw)
+        if exact is not None:
+            for tok in exact:
+                token_rules.setdefault(tok, []).append(rule_id)
+            continue
+
+        kw_s = kw.strip().lower()
+        if kw_s == "w2":
+            token_rules.setdefault("w2", []).append(rule_id)
+            compound_rules.append(
+                (rule_id, "w2_hyphen", ("w", "2"), _compile_keyword_pattern(kw_s))
+            )
+        elif kw_s.endswith("_"):
+            stem = kw_s[:-1]
+            compound_rules.append(
+                (rule_id, "underscore_suffix", (stem,), _compile_keyword_pattern(kw_s))
+            )
+        else:
+            parts = tuple(p for p in kw_s.split("_") if p)
+            compound_rules.append(
+                (rule_id, "compound", parts, _compile_keyword_pattern(kw_s))
+            )
+
+    pattern_rules: list[tuple[str, tuple[str, ...] | None, re.Pattern[str]]] = []
+    for rule_id, pattern in tier_cfg["patterns"]:
+        rule_order.append(rule_id)
+        pattern_rules.append((rule_id, _PATTERN_SUBSTRING_GUARDS.get(rule_id), pattern))
+
+    return {
+        "rule_order": tuple(rule_order),
+        "token_rules": token_rules,
+        "compound_rules": tuple(compound_rules),
+        "pattern_rules": tuple(pattern_rules),
+    }
+
 
 class SensitivityEvaluator:
     """Thread-safe, deterministic content-based compliance sensitivity evaluator.
@@ -703,12 +1169,18 @@ class SensitivityEvaluator:
         self,
         max_cache_size: int = 2000,
         rule_version: str | None = None,
+        max_chars: int = DEFAULT_SENSITIVITY_MAX_CHARS,
     ) -> None:
         """Initialize SensitivityEvaluator with bounded stat-keyed + rule-versioned caching."""
         self.rule_version = rule_version or self.RULE_VERSION
+        self.max_chars = max(1, int(max_chars))
         self.memory_cache = BoundedMemoryCache[
             tuple[str, float, int, str], SensitivityEvaluationResult
         ](max_size=max_cache_size)
+        self._compiled_tiers: dict[str, dict[str, Any]] = {
+            tier_name: _compile_tier_matcher(tier_cfg)
+            for tier_name, tier_cfg in self.TIER_RULES.items()
+        }
 
     def clear_cache(self) -> None:
         """Clear in-memory sensitivity evaluation cache."""
@@ -729,17 +1201,65 @@ class SensitivityEvaluator:
             logger.debug(f"Could not invalidate sensitivity cache for {file_path}: {e}")
         invalidate_shared_snippet(file_path)
 
-    def _evaluate_tier(self, tier_name: str, text_to_check: str) -> list[str]:
-        """Return ordered matched rule IDs for a single sensitivity tier."""
-        tier_cfg = self.TIER_RULES[tier_name]
-        matched: list[str] = []
-        for rule_id, kw in tier_cfg["keywords"]:
-            if _keyword_matches_tokens(kw, text_to_check):
-                matched.append(rule_id)
-        for rule_id, pattern in tier_cfg["patterns"]:
+    def _evaluate_tier(
+        self,
+        tier_name: str,
+        text_to_check: str,
+        *,
+        tokens: set[str] | None = None,
+    ) -> list[str]:
+        """Return ordered matched rule IDs for a single sensitivity tier using compiled matchers."""
+        if not text_to_check:
+            return []
+        compiled = self._compiled_tiers.get(tier_name)
+        if compiled is None:
+            compiled = _compile_tier_matcher(self.TIER_RULES[tier_name])
+            self._compiled_tiers[tier_name] = compiled
+
+        token_set = (
+            tokens if tokens is not None else set(_TOKEN_RE.findall(text_to_check))
+        )
+        matched_set: set[str] = set()
+
+        token_rules: dict[str, list[str]] = compiled["token_rules"]
+        for tok in token_set:
+            if rules_for_tok := token_rules.get(tok):
+                matched_set.update(rules_for_tok)
+
+        for rule_id, kind, req_parts, pattern in compiled["compound_rules"]:
+            if rule_id in matched_set:
+                continue
+            if kind == "underscore_suffix":
+                if (
+                    req_parts[0] in token_set
+                    and "_" in text_to_check
+                    and pattern.search(text_to_check) is not None
+                ):
+                    matched_set.add(rule_id)
+            elif kind == "w2_hyphen":
+                if (
+                    "w" in token_set
+                    and "2" in token_set
+                    and "-" in text_to_check
+                    and pattern.search(text_to_check) is not None
+                ):
+                    matched_set.add(rule_id)
+            else:
+                if (
+                    req_parts
+                    and req_parts[0] in token_set
+                    and (req_parts[-1] in token_set or f"{req_parts[-1]}s" in token_set)
+                    and pattern.search(text_to_check) is not None
+                ):
+                    matched_set.add(rule_id)
+
+        for rule_id, guards, pattern in compiled["pattern_rules"]:
+            if guards is not None and not any(g in text_to_check for g in guards):
+                continue
             if pattern.search(text_to_check) is not None:
-                matched.append(rule_id)
-        return matched
+                matched_set.add(rule_id)
+
+        return [r for r in compiled["rule_order"] if r in matched_set]
 
     def evaluate(
         self,
@@ -751,14 +1271,19 @@ class SensitivityEvaluator:
     ) -> SensitivityEvaluationResult:
         """Evaluate file sensitivity across all tiers independently.
 
-        Inspects filename stem (without extension bias) and extracted 4 KB text snippet.
-        Caches results by ``(abs_path, mtime, size, rule_version)`` when evaluating
-        directly from disk without caller-supplied text or filename overrides.
+        Inspects filename stem (without extension bias) and bounded full-text content
+        up to ``self.max_chars`` (default 256 KB). Caches non-error results by
+        ``(abs_path, mtime, size, rule_version)`` when evaluating directly from disk
+        without caller-supplied text or filename overrides.
         """
         start_time = time.perf_counter()
         try:
             if not file_path and not filename and text_content is None:
-                return SensitivityEvaluationResult(rule_version=self.rule_version)
+                return SensitivityEvaluationResult(
+                    rule_version=self.rule_version,
+                    evaluation_status="OK",
+                    chars_scanned=0,
+                )
 
             stat_key = (
                 get_canonical_stat_key(file_path, cache_key_path)
@@ -789,19 +1314,38 @@ class SensitivityEvaluator:
             )
             fn_stem = os.path.splitext(raw_name)[0].lower()
 
-            snippet = extract_fast_snippet(
+            body_text, eval_status, extract_meta = _extract_bounded_sensitivity_text(
                 file_path,
                 text_content=text_content,
+                max_chars=self.max_chars,
                 stat_key=stat_key,
             )
 
-            text_to_check = f"{fn_stem} {snippet}".strip()
+            if eval_status == "ERROR":
+                elapsed_ms = (time.perf_counter() - start_time) * 1000.0
+                return SensitivityEvaluationResult(
+                    sensitivity_rating="UNVERIFIED",
+                    sensitivity_score=0.0,
+                    matched_rules=[],
+                    rule_version=self.rule_version,
+                    evaluation_status="ERROR",
+                    chars_scanned=0,
+                    metadata={
+                        "latency_ms": elapsed_ms,
+                        "file_path": file_path,
+                        "cache_hit": False,
+                        **extract_meta,
+                    },
+                )
+
+            text_to_check = f"{fn_stem} {body_text}".strip()
+            tokens = set(_TOKEN_RE.findall(text_to_check))
 
             # Evaluate all tiers independently
             tier_matches: dict[str, list[str]] = {}
             all_matched_rules: list[str] = []
             for tier_name in ("CRITICAL", "HIGH", "MEDIUM", "LOW"):
-                matches = self._evaluate_tier(tier_name, text_to_check)
+                matches = self._evaluate_tier(tier_name, text_to_check, tokens=tokens)
                 if matches:
                     tier_matches[tier_name] = matches
                     all_matched_rules.extend(matches)
@@ -830,10 +1374,13 @@ class SensitivityEvaluator:
                 matched_rules=all_matched_rules,
                 rule_version=self.rule_version,
                 tier_matches=tier_matches,
+                evaluation_status=eval_status,
+                chars_scanned=len(body_text),
                 metadata={
                     "latency_ms": elapsed_ms,
                     "file_path": file_path,
                     "cache_hit": False,
+                    **extract_meta,
                 },
             )
 
@@ -843,13 +1390,15 @@ class SensitivityEvaluator:
             return result
         except (OSError, ValueError, TypeError, RuntimeError) as e:
             logger.warning(
-                f"SensitivityEvaluator error for {file_path!r}: {e}. Returning LOW fallback.",
+                f"SensitivityEvaluator error for {file_path!r}: {e}. Returning UNVERIFIED error result.",
                 exc_info=True,
             )
             return SensitivityEvaluationResult(
-                sensitivity_rating="LOW",
+                sensitivity_rating="UNVERIFIED",
                 sensitivity_score=0.0,
                 matched_rules=[],
                 rule_version=self.rule_version,
-                metadata={"error": str(e)},
+                evaluation_status="ERROR",
+                chars_scanned=0,
+                metadata={"error": str(e), "file_path": file_path},
             )

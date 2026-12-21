@@ -18,10 +18,12 @@ from app.core.mover import AsyncMoveEngine
 from app.core.quarantine_interceptor import QuarantineInterceptorService
 from app.core.resilient_file_ops import resilient_file_hash
 from app.core.sensitivity_evaluator import (
+    DEFAULT_SENSITIVITY_MAX_CHARS,
     SENSITIVITY_RULE_VERSION,
     SensitivityEvaluationResult,
     SensitivityEvaluator,
     clear_shared_snippet_cache,
+    extract_fast_snippet,
 )
 from app.core.simulation_exporter import SimulationExporter
 
@@ -35,6 +37,21 @@ def _create_minimal_pdf(pdf_path: Path, text: str) -> None:
     for line in text.splitlines():
         c.drawString(50, y, line)
         y -= 18
+    c.save()
+
+
+def _create_multipage_pdf(pdf_path: Path, pages: list[str]) -> None:
+    """Create a valid multi-page PDF where each entry in ``pages`` is one page."""
+    from reportlab.pdfgen import canvas
+
+    c = canvas.Canvas(str(pdf_path))
+    for idx, page_text in enumerate(pages):
+        if idx > 0:
+            c.showPage()
+        y = 750
+        for line in page_text.splitlines():
+            c.drawString(50, y, line)
+            y -= 18
     c.save()
 
 
@@ -451,3 +468,311 @@ def test_combined_triage_latency_under_150ms_sla(tmp_path: Path):
     )
     assert jev_res.is_classified is True
     assert sens_res.sensitivity_rating == "CRITICAL"
+
+
+def test_sensitivity_evaluator_detects_phi_past_4kb_and_quarantines(
+    session_db: Database, tmp_path: Path
+):
+    """PHI at offset 4,500 in a 4,579-char document is detected as CRITICAL while extract_fast_snippet keeps its 4 KB fast path."""
+    clear_shared_snippet_cache()
+    evaluator = SensitivityEvaluator()
+
+    prefix = ("neutral filler paragraph text " * 150)[:4500]
+    phi_tail = "MRN: 8842-9910 Patient Diagnosis: Acute Bronchitis HIPAA protected health info."
+    full_text = prefix + phi_tail
+    assert len(full_text) == 4579
+
+    # 1. Caller-supplied text_content > 4 KB
+    res_text = evaluator.evaluate("neutral_notes.txt", text_content=full_text)
+    assert res_text.sensitivity_rating == "CRITICAL"
+    assert res_text.evaluation_status == "OK"
+    assert res_text.chars_scanned == len(full_text)
+    assert "critical.phi_pattern:mrn_identifier" in res_text.matched_rules
+    assert "critical.medical_keyword:patient" in res_text.matched_rules
+
+    # 2. extract_fast_snippet remains 4 KB for JevClassifierEngine
+    fast_snippet = extract_fast_snippet("neutral_notes.txt", text_content=full_text)
+    assert len(fast_snippet) == 4096
+    assert "8842-9910" not in fast_snippet
+
+    # 3. Disk-based evaluation and QuarantineInterceptorService hold
+    sample_dir = tmp_path / "gt4kb_ws"
+    sample_dir.mkdir()
+    phi_doc = sample_dir / "neutral_notes.txt"
+    phi_doc.write_text(full_text, encoding="utf-8")
+
+    res_disk = evaluator.evaluate(str(phi_doc))
+    assert res_disk.sensitivity_rating == "CRITICAL"
+    assert res_disk.evaluation_status == "OK"
+    assert res_disk.chars_scanned == len(full_text)
+
+    service = QuarantineInterceptorService(
+        db=session_db, auto_quarantine_ratings=["CRITICAL"]
+    )
+    staged = service.stage_incoming_file(
+        source_path=str(phi_doc), base_dir=str(sample_dir)
+    )
+    result = service.process_quarantine_job(staged["job_id"])
+    assert result["status"] == "QUARANTINED"
+    assert result["policy_action"] == "sensitivity_hold"
+    record = session_db.get_quarantine_record(staged["job_id"])
+    assert record is not None
+    audit_entry = record["audit_log"][-1]
+    assert audit_entry["sensitivity_rating"] == "CRITICAL"
+    assert audit_entry["evaluation_status"] == "OK"
+    assert any(r.startswith("critical.") for r in audit_entry["matched_rules"])
+
+
+def test_multipage_pdf_multisheet_xlsx_and_oversized_text_sensitivity_scan(
+    tmp_path: Path,
+):
+    """Multi-page PDFs (page 2+), multi-sheet XLSXs (sheet 2+), and >10 MB text files with PHI are detected as CRITICAL/HIGH."""
+    import openpyxl
+
+    clear_shared_snippet_cache()
+    evaluator = SensitivityEvaluator()
+
+    # 1. Multi-page PDF with PHI on page 2
+    pdf_path = tmp_path / "neutral_binder.pdf"
+    _create_multipage_pdf(
+        pdf_path,
+        [
+            "Page 1: General quarterly overview and public summary.",
+            "Page 2: Patient Medical Record MRN: 9988-7766 Diagnosis: Oncology Biopsy.",
+        ],
+    )
+    res_pdf = evaluator.evaluate(str(pdf_path))
+    assert res_pdf.sensitivity_rating == "CRITICAL"
+    assert res_pdf.evaluation_status == "OK"
+    assert res_pdf.metadata.get("pages_scanned") == 2
+    assert "critical.phi_pattern:mrn_identifier" in res_pdf.matched_rules
+
+    # 2. Multi-sheet XLSX with PHI on sheet 2
+    xlsx_path = tmp_path / "neutral_workbook.xlsx"
+    wb = openpyxl.Workbook()
+    ws1 = wb.active
+    assert ws1 is not None
+    ws1.title = "Overview"
+    ws1.append(["Quarter", "Region", "Units"])
+    ws1.append(["Q1", "North", 42])
+    ws2 = wb.create_sheet(title="Appendix")
+    ws2.append(["Notes", "Detail"])
+    ws2.append(["Clinical", "Patient ICD-10: E11.9 Prescription: Insulin"])
+    wb.save(str(xlsx_path))
+
+    res_xlsx = evaluator.evaluate(str(xlsx_path))
+    assert res_xlsx.sensitivity_rating == "CRITICAL"
+    assert res_xlsx.evaluation_status == "OK"
+    assert "critical.phi_pattern:icd10_code" in res_xlsx.matched_rules
+
+    # 3. Oversized (>10 MB) text file with PHI at byte 0
+    big_txt = tmp_path / "oversized_export.txt"
+    phi_header = (
+        "Patient MRN: 1234-5678 Protected Health Information HIPAA record.\n"
+    ).encode("utf-8")
+    filler_chunk = (b"neutral public telemetry line 0123456789\n") * 256
+    target_size = 10 * 1024 * 1024 + 65536
+    with open(big_txt, "wb") as f:
+        f.write(phi_header)
+        written = len(phi_header)
+        while written < target_size:
+            f.write(filler_chunk)
+            written += len(filler_chunk)
+    assert big_txt.stat().st_size > 10 * 1024 * 1024
+
+    res_big = evaluator.evaluate(str(big_txt))
+    assert res_big.sensitivity_rating == "CRITICAL"
+    assert res_big.evaluation_status == "TRUNCATED"
+    assert res_big.chars_scanned == DEFAULT_SENSITIVITY_MAX_CHARS
+    assert "critical.phi_pattern:mrn_identifier" in res_big.matched_rules
+
+
+def test_corrupt_and_unreadable_files_return_error_not_low(tmp_path: Path):
+    """Corrupt PDFs/XLSXs and runtime/OS exceptions return evaluation_status=ERROR and UNVERIFIED instead of LOW."""
+    clear_shared_snippet_cache()
+    evaluator = SensitivityEvaluator()
+
+    corrupt_pdf = tmp_path / "broken.pdf"
+    corrupt_pdf.write_bytes(b"NOT A REAL PDF FILE CONTENT")
+    res_pdf = evaluator.evaluate(str(corrupt_pdf))
+    assert res_pdf.evaluation_status == "ERROR"
+    assert res_pdf.sensitivity_rating == "UNVERIFIED"
+    assert res_pdf.sensitivity_rating != "LOW"
+    assert "error" in res_pdf.metadata
+
+    corrupt_xlsx = tmp_path / "broken.xlsx"
+    corrupt_xlsx.write_bytes(b"NOT A REAL ZIP OR XLSX")
+    res_xlsx = evaluator.evaluate(str(corrupt_xlsx))
+    assert res_xlsx.evaluation_status == "ERROR"
+    assert res_xlsx.sensitivity_rating == "UNVERIFIED"
+    assert "error" in res_xlsx.metadata
+
+    plain_file = tmp_path / "sample.txt"
+    plain_file.write_text("neutral text", encoding="utf-8")
+    with patch(
+        "app.core.sensitivity_evaluator._extract_bounded_sensitivity_text",
+        side_effect=RuntimeError("boom"),
+    ):
+        res_err = evaluator.evaluate(str(plain_file))
+    assert res_err.evaluation_status == "ERROR"
+    assert res_err.sensitivity_rating == "UNVERIFIED"
+    assert res_err.chars_scanned == 0
+    assert "boom" in str(res_err.metadata.get("error", ""))
+
+
+def test_fail_closed_holds_in_quarantine_analyzer_and_mover_on_error_and_truncation(
+    session_db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """QuarantineInterceptorService, IncrementalAnalyzer, and AsyncMoveEngine fail closed on ERROR and TRUNCATED results when auto-quarantine is active."""
+    clear_shared_snippet_cache()
+    ws = tmp_path / "fail_closed_ws"
+    ws.mkdir()
+
+    # 1. QuarantineInterceptorService: RuntimeError inside SensitivityEvaluator.evaluate() -> MANUAL_REVIEW_REQUIRED
+    err_file = ws / "runtime_error_doc.txt"
+    err_file.write_text("neutral public notes", encoding="utf-8")
+
+    class _ExplodingEvaluator(SensitivityEvaluator):
+        def evaluate(self, *args, **kwargs):
+            raise RuntimeError("simulated evaluator failure")
+
+    service_err = QuarantineInterceptorService(
+        db=session_db,
+        auto_quarantine_ratings=["CRITICAL"],
+        sensitivity_evaluator=_ExplodingEvaluator(),
+    )
+    staged_err = service_err.stage_incoming_file(
+        source_path=str(err_file), base_dir=str(ws)
+    )
+    res_err_job = service_err.process_quarantine_job(staged_err["job_id"])
+    assert res_err_job["status"] == "MANUAL_REVIEW_REQUIRED"
+    assert any(
+        item.get("job_id") == staged_err["job_id"] for item in service_err.dlq_records
+    )
+
+    # 2. QuarantineInterceptorService: TRUNCATED benign file -> MANUAL_REVIEW_REQUIRED (fail-closed)
+    trunc_file = ws / "truncated_benign.txt"
+    trunc_file.write_text("neutral benign content " * 40, encoding="utf-8")
+    small_budget_eval = SensitivityEvaluator(max_chars=128)
+    service_trunc = QuarantineInterceptorService(
+        db=session_db,
+        auto_quarantine_ratings=["CRITICAL"],
+        sensitivity_evaluator=small_budget_eval,
+    )
+    staged_trunc = service_trunc.stage_incoming_file(
+        source_path=str(trunc_file), base_dir=str(ws)
+    )
+    res_trunc_job = service_trunc.process_quarantine_job(staged_trunc["job_id"])
+    assert res_trunc_job["status"] == "MANUAL_REVIEW_REQUIRED"
+
+    # 3. IncrementalAnalyzer: OSError inside SensitivityEvaluator -> routed to _Compliance_Quarantine
+    analyzer_ws = tmp_path / "analyzer_fail_closed"
+    analyzer_ws.mkdir()
+    doc_err = analyzer_ws / "unreadable_note.txt"
+    doc_err.write_text("ordinary text", encoding="utf-8")
+    doc_trunc = analyzer_ws / "long_benign.txt"
+    long_benign_text = "ordinary neutral filler text " * 20
+    doc_trunc.write_text(long_benign_text, encoding="utf-8")
+
+    session_db.upsert_documents(
+        [
+            (str(analyzer_ws), "unreadable_note.txt", "hash-err", "ordinary text"),
+            (str(analyzer_ws), "long_benign.txt", "hash-trunc", long_benign_text),
+        ]
+    )
+
+    class _MixedFailEvaluator(SensitivityEvaluator):
+        def evaluate(self, file_path: str, text_content=None, **kwargs):
+            if "unreadable_note" in file_path:
+                raise OSError("simulated disk read failure")
+            return super().evaluate(file_path, text_content=text_content, **kwargs)
+
+    registry = SharedModelRegistry.get_instance()
+    monkeypatch.setattr(
+        registry,
+        "get_sensitivity_evaluator",
+        lambda: _MixedFailEvaluator(max_chars=128),
+    )
+
+    auto_settings = Settings()
+    auto_settings.AUTO_QUARANTINE_RATINGS = ["CRITICAL"]
+    analyzer = IncrementalAnalyzer(max_folders=10, stop_words=set(), db=session_db)
+    plan = analyzer.generate_sorting_plan(
+        base_dir=str(analyzer_ws),
+        runtime_settings=auto_settings,
+    )
+
+    assert "_Compliance_Quarantine" in plan
+    q_folder = plan["_Compliance_Quarantine"]
+    assert "unreadable_note.txt" in q_folder
+    assert q_folder["unreadable_note.txt"]["sensitivity_evaluation_status"] == "ERROR"
+    assert (
+        q_folder["unreadable_note.txt"]["quarantine_reason"]
+        == "sensitivity_evaluation_error"
+    )
+    assert "long_benign.txt" in q_folder
+    assert q_folder["long_benign.txt"]["sensitivity_evaluation_status"] == "TRUNCATED"
+    assert (
+        q_folder["long_benign.txt"]["quarantine_reason"] == "sensitivity_scan_truncated"
+    )
+
+    # 4. AsyncMoveEngine downstream barrier: UNVERIFIED / ERROR node redirected to _Compliance_Quarantine
+    mover_ws = tmp_path / "mover_fail_closed"
+    mover_ws.mkdir()
+    unverified_file = mover_ws / "unverified_doc.txt"
+    unverified_file.write_text("neutral text", encoding="utf-8")
+    mover_plan = {
+        "Documents": {
+            "unverified_doc.txt": {
+                "__type__": "file",
+                "relative_source": "unverified_doc.txt",
+                "routed_by": "jev_classifier",
+                "sensitivity_rating": "UNVERIFIED",
+                "sensitivity_evaluation_status": "ERROR",
+                "sensitivity_score": 0.0,
+            }
+        }
+    }
+    mover = AsyncMoveEngine()
+    mover.execute(
+        base_dir=str(mover_ws),
+        plan=mover_plan,
+        db=session_db,
+        history_manager=None,
+        runtime_settings=auto_settings,
+    )
+    assert (mover_ws / "_Compliance_Quarantine" / "unverified_doc.txt").exists()
+    assert not (mover_ws / "Documents" / "unverified_doc.txt").exists()
+
+
+def test_compiled_single_pass_latency_64kb_and_256kb_under_sla():
+    """Compiled single-pass tier matching on 64 KB and 256 KB documents stays under the 150 ms local SLA."""
+    evaluator = SensitivityEvaluator()
+    threshold = (
+        500.0
+        if (
+            "CI" in os.environ
+            or "PYTEST_XDIST_WORKER" in os.environ
+            or os.name == "nt"
+            or os.environ.get("GITHUB_ACTIONS") == "true"
+        )
+        else 150.0
+    )
+
+    phi_tail = " Patient MRN: 8842-9910 ICD-10: E11.9"
+    for size_bytes in (64 * 1024, 256 * 1024):
+        filler = ("lorem ipsum dolor sit amet consectetur adipiscing elit " * 6000)[
+            : size_bytes - len(phi_tail)
+        ]
+        doc_text = filler + phi_tail
+        t0 = time.perf_counter()
+        res = evaluator.evaluate("large_doc.txt", text_content=doc_text)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+
+        assert res.sensitivity_rating == "CRITICAL"
+        assert res.evaluation_status == "OK"
+        assert res.chars_scanned == size_bytes
+        assert "critical.phi_pattern:mrn_identifier" in res.matched_rules
+        assert elapsed_ms < threshold, (
+            f"Scanning {size_bytes} bytes took {elapsed_ms:.2f}ms (SLA: <{threshold}ms)"
+        )
