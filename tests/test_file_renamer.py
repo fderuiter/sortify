@@ -687,9 +687,9 @@ def test_process_sorting_plan_gates_unrenamed_and_non_keyword_templates_from_onn
     engine1.process_sorting_plan(plan1, documents_map=docs1, base_dir="")
     assert spy1.single_calls == 0
     assert spy1.batch_calls == 0
-    # Keywords metadata is still populated via TF-IDF for RenameModal
-    assert plan1["Finance"]["scan_locked.pdf"].get("keywords")
-    assert plan1["Finance"]["scan_excluded.pdf"].get("keywords")
+    # Ineligible (locked/excluded) entries do not persist extracted keywords; well-named eligible files still do
+    assert not plan1["Finance"]["scan_locked.pdf"].get("keywords")
+    assert not plan1["Finance"]["scan_excluded.pdf"].get("keywords")
     assert plan1["Finance"]["annual_financial_report_2025.pdf"].get("keywords")
 
     # 2. {date}_{stem} template on well-named files (or with CONTEXTUAL_RENAMING=False) => 0 ONNX calls
@@ -809,11 +809,11 @@ def test_process_sorting_plan_200_file_mixed_batch_onnx_pass_budget() -> None:
     assert spy.batch_calls == 50
     assert spy.onnx_passes == 100
 
-    # All 150 unrenamed files retain TF-IDF keywords metadata without target_filename
+    # Ineligible (locked/excluded) files omit keywords and target_filename; well-named eligible files retain TF-IDF keywords
     for i in range(50):
-        assert updated["Mixed"][f"scan_locked_{i:04d}.pdf"].get("keywords")
+        assert not updated["Mixed"][f"scan_locked_{i:04d}.pdf"].get("keywords")
         assert "target_filename" not in updated["Mixed"][f"scan_locked_{i:04d}.pdf"]
-        assert updated["Mixed"][f"scan_excluded_{i:04d}.pdf"].get("keywords")
+        assert not updated["Mixed"][f"scan_excluded_{i:04d}.pdf"].get("keywords")
         assert "target_filename" not in updated["Mixed"][f"scan_excluded_{i:04d}.pdf"]
         assert updated["Mixed"][f"quarterly_financial_report_{i:04d}.pdf"].get(
             "keywords"
@@ -825,3 +825,237 @@ def test_process_sorting_plan_200_file_mixed_batch_onnx_pass_budget() -> None:
     # All 50 eligible poorly-named files received semantic rename proposals
     for i in range(50):
         assert updated["Mixed"][f"scan_{i:04d}.pdf"].get("target_filename")
+
+
+def test_context_extractor_strips_pii_and_phi_tfidf_and_semantic() -> None:
+    """Verify both TF-IDF and semantic keyphrase extraction strip patient names, clinicians, contact details, diagnoses, and medications."""
+
+    class DeterministicEmbeddingManager:
+        is_mock = False
+        is_degraded = False
+
+        def is_reconstruction_active(self) -> bool:
+            return False
+
+        def generate_embedding(self, text: str) -> list[float]:
+            return [0.9, 0.1, 0.0]
+
+        def generate_embeddings_batch(
+            self, texts: list[str], batch_size: int = 32
+        ) -> list[list[float]]:
+            return [[0.9, 0.1, 0.0] for _ in texts]
+
+    clinical_doc = (
+        "Patient: Sarah Jenkins\n"
+        "Clinician: Dr. Elena Vance, MD\n"
+        "DOB: 1984-07-19 | MRN-998877\n"
+        "Email: sarah.jenkins@example.org | Phone: (555) 867-5309\n"
+        "Primary Diagnosis: Type 2 Diabetes Mellitus and Hypertension\n"
+        "Medications: Metformin 500mg daily, Lisinopril 10 mg PO\n"
+        "Quarterly outpatient billing ledger and insurance statement summary."
+    )
+
+    forbidden = {
+        "sarah",
+        "jenkins",
+        "elena",
+        "vance",
+        "diabetes",
+        "mellitus",
+        "hypertension",
+        "metformin",
+        "lisinopril",
+        "patient",
+        "clinician",
+        "diagnosis",
+        "medication",
+        "medications",
+        "mrn",
+        "dob",
+    }
+
+    tfidf_kw = ContextExtractor.extract_keywords_tfidf(clinical_doc, max_keywords=5)
+    assert tfidf_kw
+    assert forbidden.isdisjoint(set(tfidf_kw))
+    assert any(
+        w in tfidf_kw
+        for w in (
+            "billing",
+            "ledger",
+            "insurance",
+            "quarterly",
+            "outpatient",
+            "summary",
+        )
+    )
+
+    semantic_kw = ContextExtractor.extract_keyphrases_semantic(
+        clinical_doc,
+        DeterministicEmbeddingManager(),
+        max_keywords=5,
+    )
+    assert semantic_kw
+    assert forbidden.isdisjoint(set(semantic_kw))
+
+
+def test_process_sorting_plan_blocks_sensitive_actions_and_high_sensitivity_tiers() -> (
+    None
+):
+    """Verify sensitivity_hold, redact, quarantine, is_excluded, and HIGH+ tiers receive no target_filename and no keywords."""
+    settings = Settings(
+        CONTEXTUAL_RENAMING=True,
+        AI_CONSENT_GRANTED=False,
+    )
+    engine = FileRenamerEngine(runtime_settings=settings)
+    clinical_text = (
+        "Patient: Sarah Jenkins\n"
+        "Clinician: Dr. Elena Vance\n"
+        "Diagnosis: Type 2 Diabetes Mellitus\n"
+        "Medications: Metformin 500mg daily\n"
+        "Quarterly outpatient billing statement."
+    )
+    safe_finance_text = (
+        "Quarterly financial ledger and corporate revenue audit statement for Globex."
+    )
+    plan = {
+        "Clinical": {
+            "scan_hold.pdf": {
+                "__type__": "file",
+                "source_path": "scan_hold.pdf",
+                "policy_action": "sensitivity_hold",
+                "sensitivity_rating": "MEDIUM",
+            },
+            "scan_redact.pdf": {
+                "__type__": "file",
+                "source_path": "scan_redact.pdf",
+                "policy_action": "redact",
+                "sensitivity_rating": "MEDIUM",
+            },
+            "scan_quarantine.pdf": {
+                "__type__": "file",
+                "source_path": "scan_quarantine.pdf",
+                "policy_action": "quarantine",
+                "sensitivity_rating": "LOW",
+            },
+            "scan_excluded.pdf": {
+                "__type__": "file",
+                "source_path": "scan_excluded.pdf",
+                "is_excluded": True,
+                "sensitivity_rating": "LOW",
+            },
+            "scan_high.pdf": {
+                "__type__": "file",
+                "source_path": "scan_high.pdf",
+                "sensitivity_rating": "HIGH",
+            },
+            "scan_critical.pdf": {
+                "__type__": "file",
+                "source_path": "scan_critical.pdf",
+                "sensitivity_rating": "CRITICAL",
+            },
+        },
+        "Finance": {
+            "scan_001.pdf": {
+                "__type__": "file",
+                "source_path": "scan_001.pdf",
+                "sensitivity_rating": "LOW",
+            },
+            "scan_002.pdf": {
+                "__type__": "file",
+                "source_path": "scan_002.pdf",
+                "sensitivity_rating": "LOW",
+            },
+        },
+    }
+    docs = {
+        "scan_hold.pdf": clinical_text,
+        "scan_redact.pdf": clinical_text,
+        "scan_quarantine.pdf": clinical_text,
+        "scan_excluded.pdf": clinical_text,
+        "scan_high.pdf": clinical_text,
+        "scan_critical.pdf": clinical_text,
+        "scan_001.pdf": safe_finance_text,
+        "scan_002.pdf": safe_finance_text,
+    }
+
+    updated = engine.process_sorting_plan(plan, documents_map=docs, base_dir="")
+
+    for blocked_name in (
+        "scan_hold.pdf",
+        "scan_redact.pdf",
+        "scan_quarantine.pdf",
+        "scan_excluded.pdf",
+        "scan_high.pdf",
+        "scan_critical.pdf",
+    ):
+        node = updated["Clinical"][blocked_name]
+        assert "target_filename" not in node
+        assert "keywords" not in node
+
+    # Low-sensitivity non-PII documents retain renaming and collision disambiguation
+    tf1 = updated["Finance"]["scan_001.pdf"].get("target_filename")
+    tf2 = updated["Finance"]["scan_002.pdf"].get("target_filename")
+    assert tf1 and tf2 and tf1 != tf2
+    assert tf1.endswith(".pdf") and tf2.endswith(".pdf")
+
+
+def test_resolve_item_keywords_skips_sensitive_and_excluded_items() -> None:
+    """Verify _resolve_item_keywords refuses to extract or return keywords for sensitive, held, redacted, or excluded nodes."""
+    from types import SimpleNamespace
+
+    from app.ui.mixins.selection import _resolve_item_keywords
+
+    db_calls: list[tuple[str, str]] = []
+
+    class FakeDB:
+        def get_document(self, base: str, relpath: str) -> dict[str, str]:
+            db_calls.append((base, relpath))
+            return {
+                "extracted_text": (
+                    "Patient: Sarah Jenkins | Diagnosis: Hypertension | "
+                    "Quarterly billing ledger summary."
+                )
+            }
+
+    host = SimpleNamespace(
+        app_session=SimpleNamespace(db=FakeDB()),
+        settings=Settings(CONTEXTUAL_RENAMING=True, AI_CONSENT_GRANTED=False),
+    )
+
+    for info in (
+        {"policy_action": "sensitivity_hold", "keywords": "sarah jenkins"},
+        {"policy_action": "redact", "keywords": "sarah jenkins"},
+        {"policy_action": "quarantine"},
+        {"is_excluded": True},
+        {"sensitivity_rating": "HIGH"},
+        {"sensitivity_rating": "CRITICAL"},
+    ):
+        result = _resolve_item_keywords(host, info, "/base", "scan_001.pdf")
+        assert result == ""
+        assert not db_calls
+
+    # Eligible LOW sensitivity node resolves scrubbed keywords without leaking PII/PHI
+    low_info: dict[str, object] = {"sensitivity_rating": "LOW"}
+    kw = _resolve_item_keywords(host, low_info, "/base", "scan_low.pdf")
+    assert kw
+    assert "sarah" not in kw.lower()
+    assert "jenkins" not in kw.lower()
+    assert "hypertension" not in kw.lower()
+    assert low_info.get("keywords") == kw
+
+
+def test_clinical_renamer_preserves_standardized_trial_metadata() -> None:
+    """Verify ClinicalRenamer still produces standardized filenames for non-patient clinical trial metadata."""
+    from app.plugins.clinical_compliance.clinical_renamer import ClinicalRenamer
+
+    trial_text = (
+        "Protocol ID: ONC-2026-04\n"
+        "Principal Investigator: Dr. Elena Vance\n"
+        "Effective Date: 2026-03-15\n"
+    )
+    fn = ClinicalRenamer.generate_standard_filename(
+        original_filename="scan_009.pdf",
+        artifact_name="Form FDA 1572 (Statement of Investigator)",
+        text=trial_text,
+    )
+    assert fn == "ONC_2026_04_Form_FDA_1572_PI_Elena_Vance_20260315.pdf"

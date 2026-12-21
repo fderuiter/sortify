@@ -17,12 +17,18 @@ from app.core.accessible_html import (
     render_warning_banner,
 )
 from app.core.domain_contracts import _get_val, _make_json_serializable
-from app.core.path_utils import scrub_user_home_paths
+from app.core.path_utils import scrub_pii_from_filename, scrub_user_home_paths
 from app.core.plan_format import (
     compute_simulation_safety_status,
     normalize_conflict_policy,
 )
-from app.core.text_utils import sanitize_secret_patterns
+from app.core.sensitivity_evaluator import SENSITIVITY_TIER_RANK, sensitivity_tier_rank
+from app.core.text_utils import (
+    _PII_CANDIDATE_RE,
+    _has_extended_phi_trigger,
+    sanitize_secret_patterns,
+    scrub_pii_and_phi,
+)
 from app.core.verifier import VerificationEngine
 
 
@@ -77,9 +83,117 @@ class SimulationExporter:
             r"enc:|password|passwd|secret|api_key|apikey|access_token|auth_token|sk_|gh|AKIA|ASIA|Bearer|eyJ|BEGIN|KEY",
             re.IGNORECASE,
         )
+        self._sensitive_target_masks: dict[str, str] = (
+            self._collect_sensitive_target_masks(self.plan)
+        )
+        if self._sensitive_target_masks:
+            sorted_raws = sorted(
+                self._sensitive_target_masks.keys(), key=len, reverse=True
+            )
+            self._sensitive_target_re: re.Pattern | None = re.compile(
+                "|".join(re.escape(r) for r in sorted_raws)
+            )
+        else:
+            self._sensitive_target_re = None
+
+    @classmethod
+    def _collect_sensitive_target_masks(cls, plan_obj: Any) -> dict[str, str]:
+        """Collect raw->masked target_filename pairs for held, quarantined, or redacted nodes."""
+        masks: dict[str, str] = {}
+
+        def _walk(node: Any) -> None:
+            curr = (
+                node.plan
+                if hasattr(node, "plan") and isinstance(node.plan, dict)
+                else node
+            )
+            if not isinstance(curr, dict):
+                return
+            for k, content in curr.items():
+                if str(k).startswith("__"):
+                    continue
+                node_type = _get_val(content, "node_type") or _get_val(
+                    content, "__type__"
+                )
+                is_file = (
+                    content is None
+                    or node_type == "file"
+                    or (
+                        isinstance(content, dict)
+                        and node_type != "directory"
+                        and (
+                            "filepath" in content
+                            or "source_path" in content
+                            or "relative_source" in content
+                            or "target_filename" in content
+                            or "sensitivity_rating" in content
+                            or "routed_by" in content
+                        )
+                    )
+                )
+                if is_file and content is not None:
+                    pa = (
+                        str(_get_val(content, "policy_action", "") or "")
+                        .strip()
+                        .lower()
+                    )
+                    rating = (
+                        str(_get_val(content, "sensitivity_rating", "LOW") or "LOW")
+                        .strip()
+                        .upper()
+                    )
+                    if (
+                        pa in ("sensitivity_hold", "quarantine", "redact")
+                        or sensitivity_tier_rank(rating)
+                        >= SENSITIVITY_TIER_RANK["HIGH"]
+                        or rating == "UNVERIFIED"
+                    ):
+                        raw_tf = _get_val(content, "target_filename")
+                        if raw_tf:
+                            raw_tf_base = (
+                                str(raw_tf).rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+                            )
+                            clean_key = (
+                                str(k).split("::", 1)[1] if "::" in str(k) else str(k)
+                            )
+                            orig_base = clean_key.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+                            masked = cls._mask_sensitive_filename(orig_base)
+                            if raw_tf_base and raw_tf_base != masked:
+                                masks[raw_tf_base] = masked
+                elif isinstance(content, dict) and node_type != "file":
+                    _walk(content)
+
+        _walk(plan_obj)
+        return masks
+
+    @staticmethod
+    def _mask_sensitive_filename(raw_name: str) -> str:
+        """Return a PII-scrubbed basename for held, quarantined, or redacted items."""
+        base = os.path.basename(str(raw_name or ""))
+        _stem, ext = os.path.splitext(base)
+        scrubbed = scrub_pii_from_filename(base).strip(" ._")
+        if (
+            not scrubbed
+            or (ext and scrubbed.lower() == ext.lower())
+            or scrubbed.startswith(".")
+        ):
+            return f"redacted_file{ext}" if ext else "redacted_file"
+        return scrubbed
+
+    @staticmethod
+    def _is_sensitive_node(node: dict[str, Any]) -> bool:
+        """Return True when a serialized plan leaf represents a held, redacted, or HIGH+ sensitivity item."""
+        pa = str(node.get("policy_action") or "").strip().lower()
+        if pa in ("sensitivity_hold", "quarantine", "redact"):
+            return True
+        rating = str(node.get("sensitivity_rating") or "").strip().upper()
+        return (
+            sensitivity_tier_rank(rating) >= SENSITIVITY_TIER_RANK["HIGH"]
+            or rating == "UNVERIFIED"
+        )
 
     def _scrub(self, text: str | None) -> str:
-        """Scrub user home paths and sensitive credentials from text string with fast-path optimization."""
+        """Scrub user home paths, sensitive credentials, and PII/PHI from text string with fast-path optimization."""
         if not text or not isinstance(text, str):
             return "" if text is None else str(text)
 
@@ -91,26 +205,77 @@ class SimulationExporter:
             return cached
 
         orig_text = text
+        if self._sensitive_target_re is not None:
+            text = self._sensitive_target_re.sub(
+                lambda m: self._sensitive_target_masks.get(m.group(0), m.group(0)),
+                text,
+            )
+
         if self._home_re and self._home_re.search(text):
             text = scrub_user_home_paths(text)
 
         if self._secret_trigger_re.search(text):
             text = sanitize_secret_patterns(text)
 
+        if _PII_CANDIDATE_RE.search(text) is not None:
+            text = scrub_pii_from_filename(text)
+
+        if _has_extended_phi_trigger(text):
+            text = scrub_pii_and_phi(text, replacement="[REDACTED]")
+
         self._scrub_cache[orig_text] = text
         return text
 
-    def _scrub_structure(self, data: Any) -> Any:
+    def _scrub_structure(self, data: Any, key_name: str = "") -> Any:
         """Recursively scrub strings inside dictionary and list structures."""
         if isinstance(data, str):
             return self._scrub(data)
         elif isinstance(data, dict):
+            node_type = data.get("node_type") or data.get("__type__")
+            is_file_leaf = node_type == "file" or (
+                node_type != "directory"
+                and any(
+                    field in data
+                    for field in (
+                        "filepath",
+                        "source_path",
+                        "relative_source",
+                        "target_filename",
+                        "sensitivity_rating",
+                        "policy_action",
+                    )
+                )
+            )
+            if is_file_leaf and self._is_sensitive_node(data):
+                orig_ref = str(
+                    data.get("source_path")
+                    or data.get("relative_source")
+                    or data.get("filepath")
+                    or key_name
+                    or ""
+                )
+                sanitized_leaf: dict[str, Any] = {}
+                for k, v in data.items():
+                    if k == "keywords":
+                        continue
+                    out_k = (
+                        self._scrub(k)
+                        if isinstance(k, str) and ("/" in k or "\\" in k or "_" in k)
+                        else k
+                    )
+                    if k == "target_filename" and v is not None:
+                        sanitized_leaf[out_k] = self._scrub(
+                            self._mask_sensitive_filename(orig_ref or str(v))
+                        )
+                    else:
+                        sanitized_leaf[out_k] = self._scrub_structure(v)
+                return sanitized_leaf
             return {
                 (
                     self._scrub(k)
                     if isinstance(k, str) and ("/" in k or "\\" in k or "_" in k)
                     else k
-                ): self._scrub_structure(v)
+                ): self._scrub_structure(v, key_name=str(k))
                 for k, v in data.items()
             }
         elif isinstance(data, (list, tuple)):
@@ -232,8 +397,33 @@ class SimulationExporter:
                     clean_key = (
                         str(key).split("::", 1)[1] if "::" in str(key) else str(key)
                     )
-                    raw_tf = str(_get_val(content, "target_filename") or clean_key)
-                    target_fn = raw_tf.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+                    sens_rating = str(
+                        _get_val(content, "sensitivity_rating", "LOW") or "LOW"
+                    ).upper()
+                    sens_score = float(
+                        _get_val(content, "sensitivity_score", 0.0) or 0.0
+                    )
+
+                    policy_action_raw = str(
+                        _get_val(content, "policy_action", "") or ""
+                    ).strip()
+                    policy_action = policy_action_raw.lower()
+
+                    is_quarantine_hold = (
+                        sensitivity_tier_rank(sens_rating)
+                        >= SENSITIVITY_TIER_RANK["HIGH"]
+                        or sens_rating == "UNVERIFIED"
+                        or policy_action in ("sensitivity_hold", "quarantine")
+                    )
+
+                    if is_quarantine_hold or policy_action == "redact":
+                        orig_base = clean_key.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+                        target_fn = self._mask_sensitive_filename(orig_base)
+                    else:
+                        raw_tf = str(_get_val(content, "target_filename") or clean_key)
+                        target_fn = scrub_pii_from_filename(
+                            raw_tf.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+                        )
 
                     dest_override = _get_val(content, "destination_override")
                     if dest_override:
@@ -258,17 +448,6 @@ class SimulationExporter:
                         else target_fn
                     )
 
-                    sens_rating = str(
-                        _get_val(content, "sensitivity_rating", "LOW") or "LOW"
-                    ).upper()
-                    sens_score = float(
-                        _get_val(content, "sensitivity_score", 0.0) or 0.0
-                    )
-
-                    policy_action_raw = str(
-                        _get_val(content, "policy_action", "") or ""
-                    ).strip()
-                    policy_action = policy_action_raw.lower()
                     dup_action = (
                         str(_get_val(content, "duplicate_action", "") or "")
                         .strip()
@@ -303,13 +482,6 @@ class SimulationExporter:
                         or source_path in circular_paths
                         or target_path in circular_paths
                     )
-
-                    is_quarantine_hold = sens_rating in (
-                        "HIGH",
-                        "CRITICAL",
-                        "RESTRICTED",
-                        "QUARANTINE",
-                    ) or policy_action in ("sensitivity_hold", "quarantine")
 
                     if (is_excl and (dup_action == "skip" or is_duplicate)) or (
                         dup_action == "skip"

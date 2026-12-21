@@ -15,6 +15,7 @@ from pathlib import Path
 
 from app.core.mover import is_subpath_or_equal
 from app.core.path_utils import RunScopedPathResolver, sanitize_name
+from app.core.sensitivity_evaluator import SENSITIVITY_TIER_RANK, sensitivity_tier_rank
 
 logger = logging.getLogger(__name__)
 
@@ -207,6 +208,33 @@ _DEFAULT_STOP_WORDS = {
     "fax",
     "phone",
     "address",
+    "patient",
+    "clinician",
+    "physician",
+    "doctor",
+    "provider",
+    "attending",
+    "diagnosis",
+    "diagnoses",
+    "medication",
+    "medications",
+    "prescription",
+    "prescriptions",
+    "dosage",
+    "dob",
+    "mrn",
+    "ssn",
+    "hipaa",
+    "phi",
+    "pii",
+    "caregiver",
+    "guardian",
+    "subscriber",
+    "beneficiary",
+    "allergy",
+    "allergies",
+    "symptom",
+    "symptoms",
 }
 
 _MONTH_NAME_TO_NUM = {
@@ -1103,31 +1131,48 @@ class FileRenamerEngine:
                     is_locked_or_protected = _is_leaf_locked_or_protected(
                         k, src_rel, abs_candidate
                     )
+                    policy_action = (
+                        str(v_dict.get("policy_action") or "").strip().lower()
+                    )
+                    sens_rating_raw = v_dict.get("sensitivity_rating")
+                    sens_rating_upper = (
+                        str(sens_rating_raw).strip().upper()
+                        if sens_rating_raw is not None
+                        else ""
+                    )
+                    sens_eval_status = (
+                        str(v_dict.get("sensitivity_evaluation_status") or "")
+                        .strip()
+                        .upper()
+                    )
+                    is_high_sensitivity = (
+                        sensitivity_tier_rank(sens_rating_upper)
+                        >= SENSITIVITY_TIER_RANK["HIGH"]
+                        or sens_rating_upper == "UNVERIFIED"
+                        or sens_eval_status in ("ERROR", "TRUNCATED")
+                    )
                     is_ineligible = (
                         is_locked_or_protected
                         or bool(v_dict.get("is_excluded"))
+                        or bool(v_dict.get("excluded"))
+                        or v_dict.get("is_checked") is False
                         or bool(v_dict.get("is_locked") or v_dict.get("confirmed"))
                         or v_dict.get("duplicate_action") in ("stage", "trash", "skip")
-                        or v_dict.get("policy_action")
-                        in ("trash", "quarantine", "unarchive")
+                        or policy_action
+                        in (
+                            "trash",
+                            "quarantine",
+                            "unarchive",
+                            "sensitivity_hold",
+                            "redact",
+                        )
+                        or is_high_sensitivity
                         or (
                             bool(existing_target)
                             and str(existing_target) != orig_basename
                         )
                     )
                     if is_ineligible:
-                        if isinstance(v, dict) and not v.get("keywords"):
-                            in_mem_txt = _lookup_doc_text(
-                                k, src_rel, src_root, abs_candidate
-                            )
-                            if in_mem_txt and not in_mem_txt.startswith("[STATUS:"):
-                                in_mem_kw, _ = self._extract_contextual_keywords(
-                                    in_mem_txt,
-                                    stop_words=stop_words,
-                                    prefer_semantic=False,
-                                )
-                                if in_mem_kw:
-                                    v["keywords"] = in_mem_kw
                         eff_existing = str(existing_target or os.path.basename(k))
                         occupied_lower.add(eff_existing.lower())
                         continue
