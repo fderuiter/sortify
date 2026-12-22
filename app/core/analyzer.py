@@ -1138,54 +1138,80 @@ class IncrementalAnalyzer:
             tfidf_sims = np.zeros((n_files, n_folders), dtype=np.float64)
 
         sims = tfidf_sims
-        use_semantic = (
-            getattr(self, "embedding_manager", None) is not None
-            and not self.embedding_manager.is_mock
-            and not self.embedding_manager.is_reconstruction_active()
+        em = getattr(self, "embedding_manager", None)
+        em_degraded = (
+            getattr(em, "is_degraded", False) is True if em is not None else False
         )
-        if use_semantic and base_dir:
+        if em_degraded:
+            anchor_vec_cache = getattr(self, "_folder_anchor_vec_cache", None)
+            if anchor_vec_cache is not None:
+                anchor_vec_cache.clear()
+        use_semantic = (
+            em is not None
+            and not em_degraded
+            and not em.is_mock
+            and not em.is_reconstruction_active()
+        )
+        if use_semantic and base_dir and em is not None:
             try:
-                file_vecs_dict = self.embedding_manager.get_vectors_batch(
+                file_vecs_dict = em.get_vectors_batch(
                     base_dir, filenames, regenerate=True
                 )
-                anchor_vec_cache = getattr(self, "_folder_anchor_vec_cache", None)
-                if anchor_vec_cache is None:
-                    anchor_vec_cache = {}
-                    self._folder_anchor_vec_cache = anchor_vec_cache
-                em_id = id(self.embedding_manager)
-                folder_vecs = []
-                for fp in folder_profiles:
-                    cache_key = (em_id, fp)
-                    cached_vec = anchor_vec_cache.get(cache_key)
-                    if cached_vec is None:
-                        cached_vec = self.embedding_manager.generate_embedding(fp)
-                        if cached_vec is not None:
-                            anchor_vec_cache[cache_key] = cached_vec
-                    folder_vecs.append(cached_vec)
-                if folder_vecs and all(
-                    self.embedding_manager.validate_vector_dimension(v)
-                    for v in folder_vecs
-                ):
-                    D = self.embedding_manager.dimensions
-                    file_vecs = []
-                    valid_rows = []
-                    for fn in filenames:
-                        v = file_vecs_dict.get(fn.replace("\\", "/"))
-                        if (
-                            v is not None
-                            and self.embedding_manager.validate_vector_dimension(v)
-                        ):
-                            file_vecs.append(v)
-                            valid_rows.append(True)
-                        else:
-                            file_vecs.append([0.0] * D)
-                            valid_rows.append(False)
-                    sem_sims = np.nan_to_num(
-                        cosine_similarity(np.array(file_vecs), np.array(folder_vecs)),
-                        nan=0.0,
-                    )
-                    mask = np.array(valid_rows)[:, None]
-                    sims = np.where(mask, np.maximum(sem_sims, tfidf_sims), tfidf_sims)
+                if getattr(em, "is_degraded", False) is True:
+                    anchor_vec_cache = getattr(self, "_folder_anchor_vec_cache", None)
+                    if anchor_vec_cache is not None:
+                        anchor_vec_cache.clear()
+                    sims = tfidf_sims
+                else:
+                    anchor_vec_cache = getattr(self, "_folder_anchor_vec_cache", None)
+                    if anchor_vec_cache is None:
+                        anchor_vec_cache = {}
+                        self._folder_anchor_vec_cache = anchor_vec_cache
+                    em_id = id(em)
+                    folder_vecs = []
+                    degraded_during_folders = False
+                    for fp in folder_profiles:
+                        cache_key = (em_id, fp)
+                        cached_vec = anchor_vec_cache.get(cache_key)
+                        if cached_vec is None:
+                            cached_vec = em.generate_embedding(fp)
+                            if getattr(em, "is_degraded", False) is True:
+                                degraded_during_folders = True
+                                anchor_vec_cache.clear()
+                                break
+                            if cached_vec is not None:
+                                anchor_vec_cache[cache_key] = cached_vec
+                        folder_vecs.append(cached_vec)
+                    if (
+                        degraded_during_folders
+                        or getattr(em, "is_degraded", False) is True
+                    ):
+                        anchor_vec_cache.clear()
+                        sims = tfidf_sims
+                    elif folder_vecs and all(
+                        em.validate_vector_dimension(v) for v in folder_vecs
+                    ):
+                        D = em.dimensions
+                        file_vecs = []
+                        valid_rows = []
+                        for fn in filenames:
+                            v = file_vecs_dict.get(fn.replace("\\", "/"))
+                            if v is not None and em.validate_vector_dimension(v):
+                                file_vecs.append(v)
+                                valid_rows.append(True)
+                            else:
+                                file_vecs.append([0.0] * D)
+                                valid_rows.append(False)
+                        sem_sims = np.nan_to_num(
+                            cosine_similarity(
+                                np.array(file_vecs), np.array(folder_vecs)
+                            ),
+                            nan=0.0,
+                        )
+                        mask = np.array(valid_rows)[:, None]
+                        sims = np.where(
+                            mask, np.maximum(sem_sims, tfidf_sims), tfidf_sims
+                        )
             except (ValueError, RuntimeError, TypeError, OSError):
                 sims = tfidf_sims
 
@@ -2921,12 +2947,17 @@ class IncrementalAnalyzer:
 
                     from app.core.db_conn import get_db_connection
 
-                    # Check if embedding reconstruction is active or mock state is detected
+                    # Check if embedding reconstruction is active, degraded, or mock state is detected
                     is_mock = self.embedding_manager.is_mock
+                    is_degraded = (
+                        getattr(self.embedding_manager, "is_degraded", False) is True
+                    )
                     is_reconstruction_active = (
                         self.embedding_manager.is_reconstruction_active()
                     )
-                    use_semantic = not is_mock and not is_reconstruction_active
+                    use_semantic = (
+                        not is_mock and not is_degraded and not is_reconstruction_active
+                    )
 
                     # 1. Fetch existing vectors from DB batch-wise (regenerating active on-the-fly if semantic is enabled)
                     hist_filepaths = [doc["filepath"] for doc in historical_docs]
@@ -2935,9 +2966,26 @@ class IncrementalAnalyzer:
                         ai_vectors_dict = self.embedding_manager.get_vectors_batch(
                             base_dir, ai_filenames, regenerate=True
                         )
-                        hist_vectors_dict = self.embedding_manager.get_vectors_batch(
-                            base_dir, hist_filepaths, regenerate=False
-                        )
+                        if (
+                            getattr(self.embedding_manager, "is_degraded", False)
+                            is True
+                        ):
+                            use_semantic = False
+                            ai_vectors_dict = {}
+                            hist_vectors_dict = {}
+                        else:
+                            hist_vectors_dict = (
+                                self.embedding_manager.get_vectors_batch(
+                                    base_dir, hist_filepaths, regenerate=False
+                                )
+                            )
+                            if (
+                                getattr(self.embedding_manager, "is_degraded", False)
+                                is True
+                            ):
+                                use_semantic = False
+                                ai_vectors_dict = {}
+                                hist_vectors_dict = {}
                     else:
                         ai_vectors_dict = {}
                         hist_vectors_dict = {}
@@ -3260,7 +3308,10 @@ class IncrementalAnalyzer:
             if (
                 active_strategy_name
                 and active_strategy_name != "generative"
-                and self.embedding_manager.is_mock
+                and (
+                    self.embedding_manager.is_mock
+                    or getattr(self.embedding_manager, "is_degraded", False) is True
+                )
             ):
                 active_strategy_name = "default"
 
@@ -3284,7 +3335,11 @@ class IncrementalAnalyzer:
                         cast(Any, strategy).db = self.db
                         cast(Any, strategy).base_dir = base_dir
 
-                    use_semantic = not self.embedding_manager.is_mock
+                    use_semantic = (
+                        not self.embedding_manager.is_mock
+                        and getattr(self.embedding_manager, "is_degraded", False)
+                        is not True
+                    )
                     pre_fetched_vectors = None
 
                     if use_semantic and ai_filenames:
@@ -3293,19 +3348,25 @@ class IncrementalAnalyzer:
                             ai_vectors_dict = self.embedding_manager.get_vectors_batch(
                                 base_dir, ai_filenames, regenerate=True
                             )
-                            vectors = []
-                            for f_name in ai_filenames:
-                                v = ai_vectors_dict.get(f_name.replace("\\", "/"))
-                                if (
-                                    v is not None
-                                    and self.embedding_manager.validate_vector_dimension(
-                                        v
-                                    )
-                                ):
-                                    vectors.append(v)
-                                else:
-                                    vectors.append(None)
-                            pre_fetched_vectors = vectors
+                            if (
+                                getattr(self.embedding_manager, "is_degraded", False)
+                                is True
+                            ):
+                                pre_fetched_vectors = None
+                            else:
+                                vectors = []
+                                for f_name in ai_filenames:
+                                    v = ai_vectors_dict.get(f_name.replace("\\", "/"))
+                                    if (
+                                        v is not None
+                                        and self.embedding_manager.validate_vector_dimension(
+                                            v
+                                        )
+                                    ):
+                                        vectors.append(v)
+                                    else:
+                                        vectors.append(None)
+                                pre_fetched_vectors = vectors
                         except Exception as e:
                             logging.error(
                                 f"Lazy semantic vector generation/caching failed: {e}. Falling back to standard TF-IDF.",
@@ -4408,7 +4469,10 @@ class IncrementalAnalyzer:
                     self.strategy_name
                     and self.strategy_name != "generative"
                     and getattr(self, "embedding_manager", None)
-                    and self.embedding_manager.is_mock
+                    and (
+                        self.embedding_manager.is_mock
+                        or getattr(self.embedding_manager, "is_degraded", False) is True
+                    )
                 ):
                     active_strategy_name = "default"
                 if active_strategy_name:
