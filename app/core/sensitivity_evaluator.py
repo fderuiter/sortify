@@ -18,11 +18,14 @@ import time
 import xml.etree.ElementTree as ET
 import zipfile
 from collections.abc import Callable
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.cache import BoundedMemoryCache
+
+if TYPE_CHECKING:
+    from app.core.extractor import ExtractionResult
 
 logger = logging.getLogger(__name__)
 
@@ -740,37 +743,120 @@ _SENSITIVITY_EXTRACTORS: dict[
 }
 
 
+def can_scan_file_on_disk(file_path: str) -> bool:
+    """Return True if ``SensitivityEvaluator`` can directly scan ``file_path`` from disk.
+
+    Checks whether the file extension is supported by either
+    ``_PLAIN_SNIPPET_EXTENSIONS`` or ``_SENSITIVITY_EXTRACTORS``. Formats that
+    require upstream OCR, audio transcription, or archive unpacking return False.
+    """
+    if not file_path:
+        return False
+    ext = os.path.splitext(file_path)[1].lower()
+    return ext in _PLAIN_SNIPPET_EXTENSIONS or ext in _SENSITIVITY_EXTRACTORS
+
+
+def _unwrap_caller_text(
+    text_content: "str | ExtractionResult | None",
+) -> tuple[str | None, bool, str | None, dict[str, Any] | None]:
+    """Unwrap caller-supplied ``str`` or ``ExtractionResult`` into text and truncation metadata."""
+    if text_content is None:
+        return None, False, None, None
+    if isinstance(text_content, str):
+        return text_content, False, None, None
+
+    from app.core.extractor import ExtractionResult, ExtractionStatus
+
+    if isinstance(text_content, ExtractionResult):
+        raw_text = (
+            text_content.text
+            if text_content.status == ExtractionStatus.SUCCESS
+            else (text_content.text or "")
+        )
+        return (
+            raw_text,
+            bool(text_content.truncated),
+            text_content.truncation_reason,
+            text_content.truncated_bounds,
+        )
+
+    return str(text_content), False, None, None
+
+
+def _should_use_caller_text(
+    file_path: str,
+    raw_text: str | None,
+    *,
+    caller_truncated: bool,
+    text_is_complete: bool,
+) -> tuple[bool, bool]:
+    """Decide whether to scan caller-supplied text vs. reading ``file_path`` from disk.
+
+    Returns ``(use_caller_text, can_read_disk)``.
+    """
+    can_read_disk = (
+        bool(file_path)
+        and os.path.isfile(file_path)
+        and can_scan_file_on_disk(file_path)
+    )
+    if raw_text is None:
+        return False, can_read_disk
+    if can_read_disk:
+        return bool(text_is_complete and raw_text and not caller_truncated), True
+    return True, False
+
+
 def _extract_bounded_sensitivity_text(
     file_path: str,
-    text_content: str | None = None,
+    text_content: "str | ExtractionResult | None" = None,
     *,
     max_chars: int = DEFAULT_SENSITIVITY_MAX_CHARS,
     stat_key: tuple[str, float, int] | None = None,
+    text_is_complete: bool = False,
 ) -> tuple[str, SensitivityEvaluationStatus, dict[str, Any]]:
     """Extract normalized lowercase text up to ``max_chars`` for compliance sensitivity scanning.
 
     Decoupled from ``extract_fast_snippet`` (4 KB) so multi-page PDFs, multi-sheet
     spreadsheets, >4 KB caller text, and >10 MB plain-text files are scanned up to
     the configured budget with explicit ``OK``, ``TRUNCATED``, or ``ERROR`` status.
+
+    When ``file_path`` exists on disk and ``can_scan_file_on_disk(file_path)`` is
+    True, disk scanning up to ``max_chars`` is preferred unless ``text_is_complete``
+    is True and the caller-supplied text is non-empty and not truncated.
     """
-    if text_content is not None:
-        raw = str(text_content)
-        if len(raw) > max_chars:
-            sliced = raw[:max_chars].lower()
+    raw_text, caller_truncated, caller_reason, caller_bounds = _unwrap_caller_text(
+        text_content
+    )
+    use_caller_text, _ = _should_use_caller_text(
+        file_path,
+        raw_text,
+        caller_truncated=caller_truncated,
+        text_is_complete=text_is_complete,
+    )
+    if use_caller_text and raw_text is not None:
+        if len(raw_text) > max_chars:
+            sliced = raw_text[:max_chars].lower()
             if stat_key is not None:
                 _SHARED_SNIPPET_CACHE.set(stat_key, sliced[:4096])
-            return (
-                sliced,
-                "TRUNCATED",
-                {
-                    "truncated": True,
-                    "truncation_reason": "MAX_CHARACTERS_EXCEEDED",
-                    "original_chars": len(raw),
-                },
-            )
-        normalized = raw.lower()
+            meta: dict[str, Any] = {
+                "truncated": True,
+                "truncation_reason": caller_reason or "MAX_CHARACTERS_EXCEEDED",
+                "original_chars": len(raw_text),
+            }
+            if caller_bounds:
+                meta["truncated_bounds"] = caller_bounds
+            return sliced, "TRUNCATED", meta
+        normalized = raw_text.lower()
         if stat_key is not None:
             _SHARED_SNIPPET_CACHE.set(stat_key, normalized[:4096])
+        if caller_truncated:
+            meta = {
+                "truncated": True,
+                "truncation_reason": caller_reason or "CALLER_EXTRACTION_TRUNCATED",
+            }
+            if caller_bounds:
+                meta["truncated_bounds"] = caller_bounds
+            return normalized, "TRUNCATED", meta
         return normalized, "OK", {}
 
     if not file_path:
@@ -1264,17 +1350,19 @@ class SensitivityEvaluator:
     def evaluate(
         self,
         file_path: str,
-        text_content: str | None = None,
+        text_content: "str | ExtractionResult | None" = None,
         *,
         filename: str | None = None,
         cache_key_path: str | None = None,
+        text_is_complete: bool = False,
     ) -> SensitivityEvaluationResult:
         """Evaluate file sensitivity across all tiers independently.
 
         Inspects filename stem (without extension bias) and bounded full-text content
-        up to ``self.max_chars`` (default 256 KB). Caches non-error results by
-        ``(abs_path, mtime, size, rule_version)`` when evaluating directly from disk
-        without caller-supplied text or filename overrides.
+        up to ``self.max_chars`` (default 256 KB). Prefers disk scanning up to
+        ``self.max_chars`` for disk-scannable formats unless ``text_is_complete=True``
+        with non-empty, non-truncated caller text. Caches non-error disk-authoritative
+        results by ``(abs_path, mtime, size, rule_version)``.
         """
         start_time = time.perf_counter()
         try:
@@ -1285,13 +1373,27 @@ class SensitivityEvaluator:
                     chars_scanned=0,
                 )
 
+            raw_text, caller_truncated, _, _ = _unwrap_caller_text(text_content)
+            use_caller_text, can_read_disk = _should_use_caller_text(
+                file_path,
+                raw_text,
+                caller_truncated=caller_truncated,
+                text_is_complete=text_is_complete,
+            )
+            disk_authoritative = not use_caller_text and can_read_disk
+
             stat_key = (
                 get_canonical_stat_key(file_path, cache_key_path)
                 if (file_path or cache_key_path)
                 else None
             )
+            filename_matches_key = filename is None or (
+                stat_key is not None and os.path.basename(stat_key[0]) == filename
+            )
             use_cache = (
-                stat_key is not None and text_content is None and filename is None
+                stat_key is not None
+                and (disk_authoritative or text_content is None)
+                and filename_matches_key
             )
             cache_key = (
                 (stat_key[0], stat_key[1], stat_key[2], self.rule_version)
@@ -1319,6 +1421,7 @@ class SensitivityEvaluator:
                 text_content=text_content,
                 max_chars=self.max_chars,
                 stat_key=stat_key,
+                text_is_complete=text_is_complete,
             )
 
             if eval_status == "ERROR":

@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "fdba7efc7c2ef13a98f4085dded97ab673f547da9372e9e056a2536f79513ebe"
+    "checksum": "f4541f6e25e3d0cd0cdf823a638b9c0ef3a4ff34a954616a35fe82d7763811dd"
   },
   "classes": [
     {
@@ -139,7 +139,7 @@
               "name": "file_path"
             },
             {
-              "annotation": "str | None",
+              "annotation": "'str | ExtractionResult | None'",
               "default": "None",
               "name": "text_content"
             },
@@ -152,6 +152,11 @@
               "annotation": "str | None",
               "default": "None",
               "name": "cache_key_path"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "text_is_complete"
             }
           ],
           "returns": "SensitivityEvaluationResult"
@@ -178,6 +183,19 @@
     }
   ],
   "functions": [
+    {
+      "async": false,
+      "decorators": [],
+      "name": "can_scan_file_on_disk",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "file_path"
+        }
+      ],
+      "returns": "bool"
+    },
     {
       "async": false,
       "decorators": [],

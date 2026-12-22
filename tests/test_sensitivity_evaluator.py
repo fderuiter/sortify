@@ -4,6 +4,7 @@ import json
 import os
 import threading
 import time
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -12,6 +13,7 @@ import pytest
 from app.config import Settings
 from app.core.analyzer import IncrementalAnalyzer
 from app.core.db import Database
+from app.core.extractor import ExtractionResult, ExtractionStatus, extract_file_text
 from app.core.jev_classifier import JevClassifierEngine
 from app.core.model_registry import SharedModelRegistry
 from app.core.mover import AsyncMoveEngine
@@ -22,6 +24,7 @@ from app.core.sensitivity_evaluator import (
     SENSITIVITY_RULE_VERSION,
     SensitivityEvaluationResult,
     SensitivityEvaluator,
+    can_scan_file_on_disk,
     clear_shared_snippet_cache,
     extract_fast_snippet,
 )
@@ -776,3 +779,322 @@ def test_compiled_single_pass_latency_64kb_and_256kb_under_sla():
         assert elapsed_ms < threshold, (
             f"Scanning {size_bytes} bytes took {elapsed_ms:.2f}ms (SLA: <{threshold}ms)"
         )
+
+
+def test_can_scan_file_on_disk_formats():
+    """can_scan_file_on_disk returns True only for plain-text and sensitivity-extractor formats."""
+    for disk_path in (
+        "notes.txt",
+        "data.csv",
+        "export.JSON",
+        "report.pdf",
+        "contract.docx",
+        "ledger.xlsx",
+        "mail.eml",
+        "page.html",
+    ):
+        assert can_scan_file_on_disk(disk_path) is True
+
+    for non_disk_path in (
+        "",
+        "scan.png",
+        "photo.jpg",
+        "voice_note.mp3",
+        "recording.wav",
+        "bundle.zip",
+        "archive.tar.gz",
+    ):
+        assert can_scan_file_on_disk(non_disk_path) is False
+
+
+def test_empty_text_content_and_memory_cache_for_disk_scannable_file(tmp_path):
+    """Empty text_content falls back to disk scan, and disk-authoritative scans use memory_cache."""
+    clear_shared_snippet_cache()
+    phi_file = tmp_path / "clinical_note.txt"
+    phi_file.write_text(
+        "Patient MRN: 8842-9910 ICD-10: E11.9 clinical discharge summary.",
+        encoding="utf-8",
+    )
+
+    evaluator = SensitivityEvaluator()
+    assert evaluator.max_chars == DEFAULT_SENSITIVITY_MAX_CHARS
+
+    # Empty text_content="" must fall back to disk scanning instead of returning LOW/OK
+    res_empty_default = evaluator.evaluate(str(phi_file), text_content="")
+    assert res_empty_default.sensitivity_rating == "CRITICAL"
+    assert res_empty_default.evaluation_status == "OK"
+    assert res_empty_default.chars_scanned > 0
+
+    evaluator.memory_cache.clear()
+    res_empty_complete = evaluator.evaluate(
+        str(phi_file), text_content="", text_is_complete=True
+    )
+    assert res_empty_complete.sensitivity_rating == "CRITICAL"
+    assert res_empty_complete.evaluation_status == "OK"
+
+    # Repeated disk-authoritative evaluations with truncated caller text hit memory_cache
+    evaluator.memory_cache.clear()
+    first = evaluator.evaluate(
+        str(phi_file), text_content="partial snippet", text_is_complete=False
+    )
+    assert first.sensitivity_rating == "CRITICAL"
+    assert first.metadata.get("cache_hit") is False
+
+    second = evaluator.evaluate(
+        str(phi_file), text_content="partial snippet", text_is_complete=False
+    )
+    assert second.sensitivity_rating == "CRITICAL"
+    assert second.metadata.get("cache_hit") is True
+
+
+def test_default_256kb_completeness_contract_over_50kb_phi_and_over_256kb_benign(
+    tmp_path, monkeypatch, session_db
+):
+    """Default 256 KB SensitivityEvaluator catches >50 KB PHI and holds >256 KB benign files end-to-end."""
+    clear_shared_snippet_cache()
+
+    ws = tmp_path / "quarantine_ws"
+    ws.mkdir()
+
+    # 1. 60 KB .txt file with PHI placed at byte ~55,000 (past 50 KB Extractor budget)
+    phi_marker = " Patient MRN: 8842-9910 ICD-10: E11.9 discharge diagnosis "
+    prefix_55k = ("neutral public operational notes " * 2000)[:55000]
+    suffix_5k = ("ordinary reference notes " * 300)[
+        : 60 * 1024 - 55000 - len(phi_marker)
+    ]
+    phi_60kb_text = prefix_55k + phi_marker + suffix_5k
+    phi_60kb_file = ws / "large_clinical_notes.txt"
+    phi_60kb_file.write_text(phi_60kb_text, encoding="utf-8")
+
+    # Confirm real Extractor truncates at 50 KB and omits the PHI at byte 55,000
+    real_phi_extract = extract_file_text(str(phi_60kb_file))
+    assert isinstance(real_phi_extract, ExtractionResult)
+    assert real_phi_extract.truncated is True
+    assert "8842-9910" not in str(real_phi_extract)
+
+    # 2. 360 KB benign .txt file (exceeds default 256 KB SensitivityEvaluator budget)
+    benign_360kb_text = ("ordinary neutral operational summary text " * 9000)[
+        : 360 * 1024
+    ]
+    benign_360kb_file = ws / "large_benign_log.txt"
+    benign_360kb_file.write_text(benign_360kb_text, encoding="utf-8")
+
+    real_benign_extract = extract_file_text(str(benign_360kb_file))
+    assert isinstance(real_benign_extract, ExtractionResult)
+    assert real_benign_extract.truncated is True
+
+    # QuarantineInterceptorService with default 256 KB SensitivityEvaluator
+    default_eval = SensitivityEvaluator()
+    assert default_eval.max_chars == DEFAULT_SENSITIVITY_MAX_CHARS
+    service = QuarantineInterceptorService(
+        db=session_db,
+        auto_quarantine_ratings=["CRITICAL"],
+        sensitivity_evaluator=default_eval,
+    )
+
+    staged_phi = service.stage_incoming_file(
+        source_path=str(phi_60kb_file), base_dir=str(ws)
+    )
+    res_phi_job = service.process_quarantine_job(staged_phi["job_id"])
+    assert res_phi_job["status"] == "QUARANTINED"
+
+    staged_benign = service.stage_incoming_file(
+        source_path=str(benign_360kb_file), base_dir=str(ws)
+    )
+    res_benign_job = service.process_quarantine_job(staged_benign["job_id"])
+    assert res_benign_job["status"] == "MANUAL_REVIEW_REQUIRED"
+
+    # IncrementalAnalyzer with DB-cached 50 KB truncated Extractor strings and default 256 KB evaluator
+    analyzer_ws = tmp_path / "analyzer_ws"
+    analyzer_ws.mkdir()
+    a_phi = analyzer_ws / "large_clinical_notes.txt"
+    a_phi.write_text(phi_60kb_text, encoding="utf-8")
+    a_benign = analyzer_ws / "large_benign_log.txt"
+    a_benign.write_text(benign_360kb_text, encoding="utf-8")
+
+    session_db.upsert_documents(
+        [
+            (
+                str(analyzer_ws),
+                "large_clinical_notes.txt",
+                resilient_file_hash(str(a_phi)),
+                str(extract_file_text(str(a_phi))),
+            ),
+            (
+                str(analyzer_ws),
+                "large_benign_log.txt",
+                resilient_file_hash(str(a_benign)),
+                str(extract_file_text(str(a_benign))),
+            ),
+        ]
+    )
+
+    registry = SharedModelRegistry.get_instance()
+    monkeypatch.setattr(registry, "get_sensitivity_evaluator", lambda: default_eval)
+
+    auto_settings = Settings()
+    auto_settings.AUTO_QUARANTINE_RATINGS = ["CRITICAL"]
+    analyzer = IncrementalAnalyzer(max_folders=10, stop_words=set(), db=session_db)
+    plan = analyzer.generate_sorting_plan(
+        base_dir=str(analyzer_ws),
+        runtime_settings=auto_settings,
+    )
+
+    assert "_Compliance_Quarantine" in plan
+    q_folder = plan["_Compliance_Quarantine"]
+    assert "large_clinical_notes.txt" in q_folder
+    assert q_folder["large_clinical_notes.txt"]["sensitivity_rating"] == "CRITICAL"
+    assert "large_benign_log.txt" in q_folder
+    assert (
+        q_folder["large_benign_log.txt"]["sensitivity_evaluation_status"] == "TRUNCATED"
+    )
+    assert (
+        q_folder["large_benign_log.txt"]["quarantine_reason"]
+        == "sensitivity_scan_truncated"
+    )
+
+
+def test_locked_phi_file_quarantined_unless_approved_release(
+    tmp_path, monkeypatch, session_db
+):
+    """Locked PHI file routes to _Compliance_Quarantine unless an approved release matches its hash."""
+    clear_shared_snippet_cache()
+
+    ws = tmp_path / "locked_ws"
+    ws.mkdir()
+    locked_phi = ws / "locked_phi.txt"
+    phi_body = "Patient MRN: 8842-9910 ICD-10: E11.9"
+    locked_phi.write_text(phi_body, encoding="utf-8")
+    phi_hash = resilient_file_hash(str(locked_phi))
+
+    session_db.upsert_documents([(str(ws), "locked_phi.txt", phi_hash, phi_body)])
+
+    default_eval = SensitivityEvaluator()
+    registry = SharedModelRegistry.get_instance()
+    monkeypatch.setattr(registry, "get_sensitivity_evaluator", lambda: default_eval)
+
+    auto_settings = Settings()
+    auto_settings.AUTO_QUARANTINE_RATINGS = ["CRITICAL"]
+    analyzer = IncrementalAnalyzer(max_folders=10, stop_words=set(), db=session_db)
+
+    # Without an approved release, locked PHI file must route to _Compliance_Quarantine
+    plan_unapproved = analyzer.generate_sorting_plan(
+        base_dir=str(ws),
+        locked_files={"locked_phi.txt": "General_Notes"},
+        runtime_settings=auto_settings,
+    )
+    assert "_Compliance_Quarantine" in plan_unapproved
+    assert "locked_phi.txt" in plan_unapproved["_Compliance_Quarantine"]
+    assert "locked_phi.txt" not in plan_unapproved.get("General_Notes", {})
+
+    # Record an explicit approved release matching the file hash
+    session_db.stage_quarantine_record(
+        job_id="approved-locked-phi-1",
+        base_dir=str(ws),
+        original_filepath="locked_phi.txt",
+        staged_filepath=str(locked_phi),
+        file_hash=phi_hash,
+        policy_action="sensitivity_hold",
+    )
+    session_db.update_quarantine_status(
+        job_id="approved-locked-phi-1",
+        status="IN_INSPECTION",
+        audit_entry={"timestamp": time.time(), "status": "IN_INSPECTION"},
+    )
+    session_db.update_quarantine_status(
+        job_id="approved-locked-phi-1",
+        status="QUARANTINED",
+        policy_action="sensitivity_hold",
+        audit_entry={"timestamp": time.time(), "status": "QUARANTINED"},
+    )
+    session_db.update_quarantine_status(
+        job_id="approved-locked-phi-1",
+        status="RELEASED",
+        policy_action="release",
+        audit_entry={"timestamp": time.time(), "status": "RELEASED"},
+    )
+
+    plan_approved = analyzer.generate_sorting_plan(
+        base_dir=str(ws),
+        locked_files={"locked_phi.txt": "General_Notes"},
+        runtime_settings=auto_settings,
+    )
+    assert "General_Notes" in plan_approved
+    assert "locked_phi.txt" in plan_approved["General_Notes"]
+    assert "locked_phi.txt" not in plan_approved.get("_Compliance_Quarantine", {})
+
+
+def test_non_disk_scannable_ocr_audio_and_archive_member_truncation(
+    tmp_path, session_db
+):
+    """Images/OCR, audio transcripts, and unpacked archives scan caller text and propagate truncation."""
+    clear_shared_snippet_cache()
+    evaluator = SensitivityEvaluator()
+    assert evaluator.max_chars == DEFAULT_SENSITIVITY_MAX_CHARS
+
+    # 1. Image / OCR caller-supplied text (plain str and truncated ExtractionResult)
+    img_path = tmp_path / "lab_scan.png"
+    img_path.write_bytes(b"\x89PNG\r\n\x1a\n")
+    res_ocr = evaluator.evaluate(
+        str(img_path),
+        text_content="OCR extracted Patient MRN: 8842-9910 ICD-10: E11.9",
+    )
+    assert res_ocr.sensitivity_rating == "CRITICAL"
+    assert res_ocr.evaluation_status == "OK"
+
+    res_ocr_trunc = evaluator.evaluate(
+        str(img_path),
+        text_content=ExtractionResult(
+            text="ordinary neutral image caption",
+            status=ExtractionStatus.SUCCESS,
+            truncated=True,
+            truncation_reason="OCR_PAGE_LIMIT_EXCEEDED",
+        ),
+    )
+    assert res_ocr_trunc.sensitivity_rating == "LOW"
+    assert res_ocr_trunc.evaluation_status == "TRUNCATED"
+
+    # 2. Audio transcript caller-supplied text
+    audio_path = tmp_path / "consult_recording.mp3"
+    audio_path.write_bytes(b"ID3\x03\x00\x00\x00\x00\x00\x00")
+    res_audio = evaluator.evaluate(
+        str(audio_path),
+        text_content="Transcript: Patient MRN: 8842-9910 diagnosed with ICD-10: E11.9",
+    )
+    assert res_audio.sensitivity_rating == "CRITICAL"
+    assert res_audio.evaluation_status == "OK"
+
+    # 3. Unpacked archive with >50 KB benign member -> member ExtractionResult.truncated propagates -> MANUAL_REVIEW_REQUIRED
+    ws = tmp_path / "archive_ws"
+    ws.mkdir()
+
+    trunc_zip = ws / "bundle_truncated_member.zip"
+    with zipfile.ZipFile(trunc_zip, "w") as zf:
+        zf.writestr(
+            "big_member.txt", ("neutral operational archive text " * 2000)[:60000]
+        )
+
+    phi_zip = ws / "bundle_phi_member.zip"
+    with zipfile.ZipFile(phi_zip, "w") as zf:
+        zf.writestr(
+            "clinical_member.txt",
+            "Patient MRN: 8842-9910 ICD-10: E11.9 discharge notes",
+        )
+
+    service = QuarantineInterceptorService(
+        db=session_db,
+        auto_quarantine_ratings=["CRITICAL"],
+        sensitivity_evaluator=evaluator,
+    )
+
+    staged_trunc_zip = service.stage_incoming_file(
+        source_path=str(trunc_zip), base_dir=str(ws)
+    )
+    res_trunc_zip = service.process_quarantine_job(staged_trunc_zip["job_id"])
+    assert res_trunc_zip["status"] == "MANUAL_REVIEW_REQUIRED"
+
+    staged_phi_zip = service.stage_incoming_file(
+        source_path=str(phi_zip), base_dir=str(ws)
+    )
+    res_phi_zip = service.process_quarantine_job(staged_phi_zip["job_id"])
+    assert res_phi_zip["status"] == "QUARANTINED"
