@@ -3242,6 +3242,12 @@ def extract_ambiguous_items(
                     raw_conf = _node_attr(content, "confidence")
                     conf_val = float(raw_conf) if raw_conf is not None else None
 
+                    def _clean_prov(val: Any) -> str | None:
+                        if val is None:
+                            return None
+                        text = str(val).strip()
+                        return text or None
+
                     held_candidates.append(
                         {
                             "base_dir": effective_base,
@@ -3250,6 +3256,14 @@ def extract_ambiguous_items(
                             "suggested_folder": raw_suggested,
                             "ambiguity_reason": str(raw_reason),
                             "confidence": conf_val,
+                            "clustering_backend": _clean_prov(
+                                _node_attr(content, "clustering_backend")
+                            ),
+                            "fallback_reason": _clean_prov(
+                                _node_attr(content, "fallback_reason")
+                            ),
+                            "routed_by": _clean_prov(_node_attr(content, "routed_by")),
+                            "match": _clean_prov(_node_attr(content, "match")),
                         }
                     )
                 else:
@@ -3296,6 +3310,10 @@ def record_held_items(
             except OSError:
                 file_hash = ""
 
+        routing_match = cand.get("match")
+        if routing_match is None:
+            routing_match = cand.get("routing_match")
+
         if callable(upsert_fn):
             item_row, created = upsert_fn(
                 item_base,
@@ -3304,6 +3322,10 @@ def record_held_items(
                 suggested_folder=cand.get("suggested_folder"),
                 ambiguity_reason=str(cand.get("ambiguity_reason") or "ambiguous"),
                 confidence=cand.get("confidence"),
+                clustering_backend=cand.get("clustering_backend"),
+                fallback_reason=cand.get("fallback_reason"),
+                routed_by=cand.get("routed_by"),
+                routing_match=routing_match,
             )
             if isinstance(item_row, dict):
                 # Dismissed unchanged files stay untouched on disk and are NOT re-queued.
@@ -3324,6 +3346,10 @@ def record_held_items(
                         cand.get("ambiguity_reason") or "ambiguous"
                     ),
                     "confidence": cand.get("confidence"),
+                    "clustering_backend": cand.get("clustering_backend"),
+                    "fallback_reason": cand.get("fallback_reason"),
+                    "routed_by": cand.get("routed_by"),
+                    "routing_match": routing_match,
                     "status": "pending",
                     "newly_queued": True,
                 }
@@ -3452,6 +3478,53 @@ def approve_review_queue_item(
             "session_id": None,
         }
 
+    from app.config import AppSettings
+    from app.core.model_registry import SharedModelRegistry
+    from app.core.sensitivity_evaluator import SENSITIVITY_RULE_VERSION
+    from app.core.services import acquire_services
+
+    effective_settings = settings or AppSettings()
+
+    # Evaluate sensitivity on disk before building move_plan (explicit text completeness contract).
+    sens_rating = "LOW"
+    sens_score = 0.0
+    sens_matched_rules: list[str] = []
+    sens_rule_version = SENSITIVITY_RULE_VERSION
+    sens_eval_status = "OK"
+    try:
+        sensitivity_evaluator = (
+            SharedModelRegistry.get_instance().get_sensitivity_evaluator()
+        )
+        if sensitivity_evaluator is not None:
+            sens_res = sensitivity_evaluator.evaluate(
+                abs_src,
+                text_content=None,
+                filename=os.path.basename(rel_src),
+                text_is_complete=False,
+            )
+            sens_rating = str(
+                getattr(sens_res, "sensitivity_rating", "LOW") or "LOW"
+            ).upper()
+            sens_score = float(getattr(sens_res, "sensitivity_score", 0.0) or 0.0)
+            sens_matched_rules = list(getattr(sens_res, "matched_rules", []) or [])
+            sens_rule_version = str(
+                getattr(sens_res, "rule_version", SENSITIVITY_RULE_VERSION)
+                or SENSITIVITY_RULE_VERSION
+            )
+            sens_eval_status = str(
+                getattr(sens_res, "evaluation_status", "OK") or "OK"
+            ).upper()
+    except (OSError, RuntimeError, ValueError, TypeError) as sens_err:
+        logging.warning(
+            "SensitivityEvaluator failed during review approval for '%s': %s",
+            rel_src,
+            sens_err,
+        )
+        sens_rating = "UNVERIFIED"
+        sens_score = 0.0
+        sens_matched_rules = []
+        sens_eval_status = "ERROR"
+
     # Build nested confirmed plan for the chosen destination folder
     parts = [p for p in chosen_folder.split("/") if p]
     move_plan: dict[str, Any] = {}
@@ -3466,16 +3539,18 @@ def approve_review_queue_item(
                 "routed_by": "review_approval",
                 "is_confirmed": True,
                 "user_confirmed": True,
+                "sensitivity_rating": sens_rating,
+                "sensitivity_score": sens_score,
+                "sensitivity_matched_rules": sens_matched_rules,
+                "sensitivity_rule_version": sens_rule_version,
+                "sensitivity_evaluation_status": sens_eval_status,
             }
         else:
             cursor = cursor[part]
 
-    from app.config import AppSettings
-    from app.core.services import acquire_services
-
     lease = acquire_services(db_path=str(db.db_path))
     session = AppSession(
-        settings or AppSettings(),
+        effective_settings,
         base_dir=base_dir,
         store=lease.store,
     )
@@ -3501,7 +3576,9 @@ def approve_review_queue_item(
 
     audit_records = (summary.get("audit_report") or {}).get("records") or []
     failed_records = [
-        r for r in audit_records if r.get("status") in ("MISMATCH_FAIL", "MOVE_FAIL")
+        r
+        for r in audit_records
+        if r.get("status") in ("MISMATCH_FAIL", "MOVE_FAIL") or bool(r.get("error"))
     ]
     if failed_records:
         reason = failed_records[0].get("error") or failed_records[0].get("status")
@@ -3513,12 +3590,115 @@ def approve_review_queue_item(
             "summary": summary,
         }
 
+    successful_records = [
+        r
+        for r in audit_records
+        if r.get("status") in ("VERIFIED_PASS", "QUARANTINED", "UNVERIFIED")
+    ]
+    if not successful_records:
+        skipped_records = [r for r in audit_records if r.get("status") == "SKIPPED"]
+        conflict_policy = str(
+            getattr(effective_settings, "CONFLICT_POLICY", "rename") or "rename"
+        ).lower()
+        planned_abs_dest = os.path.normpath(os.path.join(base_dir, planned_dest_path))
+        if skipped_records and skipped_records[0].get("error"):
+            skip_reason = f"Move skipped for '{rel_src}': {skipped_records[0]['error']}"
+        elif conflict_policy == "skip" and os.path.exists(planned_abs_dest):
+            skip_reason = (
+                f"Move skipped for '{rel_src}': destination '{planned_dest_path}' "
+                f"already exists under conflict policy 'skip'."
+            )
+        else:
+            skip_reason = (
+                f"Move skipped for '{rel_src}': no relocated file was recorded; "
+                f"review item remains pending."
+            )
+        return {
+            "ok": False,
+            "stale": False,
+            "skipped": True,
+            "error": skip_reason,
+            "item": item,
+            "summary": summary,
+        }
+
+    moved_rec = successful_records[0]
+    moved_rel_dest: str | None = None
+    if moved_rec.get("relative_destination"):
+        moved_rel_dest = (
+            str(moved_rec["relative_destination"]).replace("\\", "/").lstrip("/")
+        )
+    moved_abs_dest = str(moved_rec.get("destination_path") or "")
+    if not moved_abs_dest and moved_rel_dest:
+        moved_abs_dest = os.path.normpath(os.path.join(base_dir, moved_rel_dest))
+
+    same_location = bool(moved_abs_dest) and os.path.normcase(
+        os.path.abspath(moved_abs_dest)
+    ) == os.path.normcase(os.path.abspath(abs_src))
+    relocated = (
+        bool(moved_abs_dest)
+        and os.path.exists(moved_abs_dest)
+        and (same_location or not os.path.exists(abs_src))
+    )
+    if not relocated:
+        return {
+            "ok": False,
+            "stale": False,
+            "skipped": True,
+            "error": (
+                f"Move verification failed for '{rel_src}': file did not relocate "
+                f"to '{moved_rel_dest or planned_dest_path}'."
+            ),
+            "item": item,
+            "summary": summary,
+        }
+
+    quarantine_dir_name = (
+        str(
+            getattr(effective_settings, "QUARANTINE_DIR_NAME", "_Compliance_Quarantine")
+            or "_Compliance_Quarantine"
+        )
+        .replace("\\", "/")
+        .strip("/")
+    )
+    is_quarantined = (
+        moved_rec.get("status") == "QUARANTINED"
+        or bool(moved_rec.get("quarantined"))
+        or (
+            bool(moved_rel_dest)
+            and (
+                moved_rel_dest == quarantine_dir_name
+                or moved_rel_dest.startswith(f"{quarantine_dir_name}/")
+            )
+        )
+    )
+    if is_quarantined:
+        # Downstream compliance barrier intercepted this item: do NOT record
+        # chosen_folder as a user-verified target.
+        updated_item = db.update_review_queue_status(
+            int(item_id), "approved", resolved_folder=quarantine_dir_name
+        )
+        quarantine_dest_path = (
+            moved_rel_dest or f"{quarantine_dir_name}/{os.path.basename(rel_src)}"
+        )
+        return {
+            "ok": True,
+            "stale": False,
+            "quarantined": True,
+            "sensitivity_rating": sens_rating,
+            "requested_folder": chosen_folder,
+            "item": updated_item or item,
+            "destination_folder": quarantine_dir_name,
+            "destination_path": quarantine_dest_path,
+            "session_id": summary.get("session_id"),
+            "summary": summary,
+            "message": (
+                f"Compliance hold ({sens_rating}): redirected '{rel_src}' to "
+                f"'{quarantine_dir_name}' instead of '{chosen_folder}'."
+            ),
+        }
+
     # Feedback loop: record verified folder choice for future classification
-    moved_rel_dest = None
-    for rec in audit_records:
-        if rec.get("relative_destination"):
-            moved_rel_dest = str(rec["relative_destination"]).replace("\\", "/")
-            break
     if hasattr(db, "set_user_verified_target") and current_hash:
         with suppress(OSError, RuntimeError, ValueError):
             db.set_user_verified_target(base_dir, current_hash, chosen_folder)
@@ -3534,6 +3714,7 @@ def approve_review_queue_item(
     return {
         "ok": True,
         "stale": False,
+        "quarantined": False,
         "item": updated_item or item,
         "destination_folder": chosen_folder,
         "destination_path": moved_rel_dest

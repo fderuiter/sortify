@@ -26,6 +26,7 @@ from app.core.db import (
     _migrate_create_review_queue_table,
     _migrate_purge_legacy_index_and_plaintext_vectors,
     _migrate_quarantine_query_indexes,
+    _migrate_review_queue_provenance_columns,
     _normalize_quarantine_base_dir,
     migrate_add_user_verified_target_name,
 )
@@ -212,6 +213,11 @@ STORE_MIGRATIONS = (
         13,
         "moves_path_fts",
         _migrate_moves_path_fts,
+    ),
+    Migration(
+        14,
+        "review_queue_provenance_columns",
+        _migrate_review_queue_provenance_columns,
     ),
 )
 
