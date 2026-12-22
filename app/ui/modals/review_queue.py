@@ -106,6 +106,36 @@ class ReviewQueueModal(ResponsiveModalScreen[bool]):
         color: $text-muted;
         margin-bottom: 1;
     }
+    .review-button-row {
+        dock: bottom;
+        width: 100%;
+        margin-top: 1;
+        layout: grid;
+        grid-size: 3;
+        grid-columns: 1fr 1fr 1fr;
+        grid-gutter: 0 1;
+        height: auto;
+    }
+    .review-button-row Button {
+        width: 100%;
+        min-width: 0;
+        margin: 0;
+    }
+    ReviewQueueModal {
+        &.compact .review-button-row {
+            margin-top: 0;
+        }
+        &.narrow .review-button-row {
+            grid-size: 2;
+            grid-columns: 1fr 1fr;
+        }
+        &.compact .review-button-row Button {
+            height: 1;
+            min-height: 1;
+            border: none;
+            padding: 0 1;
+        }
+    }
     """
 
     _ACTION_CONTROL_SELECTORS: tuple[str, ...] = (
@@ -192,44 +222,46 @@ class ReviewQueueModal(ResponsiveModalScreen[bool]):
 
                 yield Static("", id="review-status-line", classes="review-status-line")
 
-            with ModalActionBar():
-                btn_close = Button("Close", id="btn-review-close")
-                btn_close.tooltip = "Close the Review Queue dialog"
-                yield btn_close
+            btn_close = Button("Close", id="btn-review-close")
+            btn_close.tooltip = "Close the Review Queue dialog"
 
-                btn_toggle = Button(
-                    "Toggle Select",
-                    id="btn-review-toggle-select",
-                )
-                btn_toggle.tooltip = "Toggle bulk selection on the highlighted row"
-                yield btn_toggle
+            btn_toggle = Button(
+                "Toggle Select",
+                id="btn-review-toggle-select",
+            )
+            btn_toggle.tooltip = "Toggle bulk selection on the highlighted row"
 
-                btn_preview = Button(
-                    "Preview File",
-                    id="btn-review-preview",
-                )
-                btn_preview.tooltip = "Preview the highlighted file in read-only mode"
-                yield btn_preview
+            btn_preview = Button(
+                "Preview File",
+                id="btn-review-preview",
+            )
+            btn_preview.tooltip = "Preview the highlighted file in read-only mode"
 
-                btn_dismiss = Button(
-                    "Dismiss",
-                    id="btn-review-dismiss",
-                    variant="warning",
-                )
-                btn_dismiss.tooltip = (
-                    "Dismiss selected or highlighted item(s) and keep files in place"
-                )
-                yield btn_dismiss
+            btn_dismiss = Button(
+                "Dismiss",
+                id="btn-review-dismiss",
+                variant="warning",
+            )
+            btn_dismiss.tooltip = (
+                "Dismiss selected or highlighted item(s) and keep files in place"
+            )
 
-                btn_approve = Button(
-                    "Approve / Move",
-                    id="btn-review-approve",
-                    variant="primary",
-                )
-                btn_approve.tooltip = (
-                    "Move selected or highlighted item(s) to the chosen folder"
-                )
-                yield btn_approve
+            btn_approve = Button(
+                "Approve / Move",
+                id="btn-review-approve",
+                variant="primary",
+            )
+            btn_approve.tooltip = (
+                "Move selected or highlighted item(s) to the chosen folder"
+            )
+
+            yield ModalActionBar(
+                left=[btn_close],
+                center=[btn_toggle, btn_preview],
+                right=[btn_dismiss, btn_approve],
+                grid=True,
+                classes="review-button-row",
+            )
 
     def on_mount(self) -> None:
         """Initialize table columns and load review queue items."""
