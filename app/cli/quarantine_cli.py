@@ -195,6 +195,11 @@ def register_subparser(subparsers: argparse._SubParsersAction) -> None:
         default=False,
         help="Allow release destination outside base directory boundary",
     )
+    add_confirmation_args(
+        p_release,
+        yes_help="Confirm releasing quarantined files without prompting",
+        dry_run_help="Preview quarantined items that would be released without moving files or modifying the database",
+    )
 
     # dismiss
     p_dismiss = quarantine_subparsers.add_parser(
@@ -482,6 +487,8 @@ def handle_quarantine_command(args: argparse.Namespace, settings: AppSettings) -
             dest_dir_override = getattr(args, "dest_dir", None)
             conflict_policy = getattr(args, "conflict_policy", None)
             allow_external = getattr(args, "allow_external_dest", False)
+            assume_yes = bool(getattr(args, "yes", False))
+            dry_run = bool(getattr(args, "dry_run", False))
             if settings is not None:
                 active_settings = settings
             else:
@@ -493,6 +500,128 @@ def handle_quarantine_command(args: argparse.Namespace, settings: AppSettings) -
                 db=db,
                 runtime_settings=active_settings,
             )
+            if dry_run:
+                try:
+                    preview_items = service.preview_release_quarantine_batch(
+                        job_ids,
+                        dest_dir=dest_dir_override,
+                        conflict_policy=conflict_policy,
+                        allow_external=allow_external,
+                    )
+                except Exception as e:
+                    logger.debug(
+                        "Quarantine batch release preview failed", exc_info=True
+                    )
+                    emit_cli_error(
+                        f"Error previewing quarantine release batch: {e}",
+                        json_mode=is_json,
+                        exit_code=1,
+                    )
+
+                failed_count = sum(
+                    1 for item in preview_items if item.get("status") == "FAILED"
+                )
+                succeeded_count = max(0, len(preview_items) - failed_count)
+                batch_outcome = resolve_batch_outcome(
+                    succeeded_count=succeeded_count,
+                    failed_count=failed_count,
+                )
+
+                res = build_dry_run_payload(
+                    succeeded_count=succeeded_count,
+                    failed_count=failed_count,
+                    count=len(preview_items),
+                    results=preview_items,
+                )
+                if len(preview_items) == 1:
+                    res["job_id"] = preview_items[0].get("job_id")
+                    res["status_code"] = preview_items[0].get("status")
+                    if "destination" in preview_items[0]:
+                        res["destination"] = preview_items[0].get("destination")
+                    if "error" in preview_items[0]:
+                        res["error"] = preview_items[0].get("error")
+
+                if is_json:
+                    sys.stdout.write(
+                        json.dumps(res, indent=2, default=json_default) + "\n"
+                    )
+                    sys.stdout.flush()
+                else:
+                    if not quiet:
+                        print(
+                            f"Dry-run: would release {succeeded_count}/{len(preview_items)} quarantine item(s):",
+                            file=sys.stderr,
+                        )
+                    for item in preview_items:
+                        st = item.get("status", "UNKNOWN")
+                        jid = item.get("job_id", "")
+                        if st == "FAILED":
+                            print(
+                                f"  [{st}] {jid}: {item.get('error') or item.get('details')}",
+                                file=sys.stderr,
+                            )
+                        elif st == "RELEASED":
+                            print(
+                                f"  [{st}] {jid}: {item.get('details') or 'already released'}",
+                                file=sys.stderr,
+                            )
+                        else:
+                            dest = item.get("destination", "")
+                            print(f"  [{st}] {jid} -> {dest}", file=sys.stderr)
+                sys.exit(batch_outcome.exit_code)
+
+            try:
+                raw_preview = service.preview_release_quarantine_batch(
+                    job_ids,
+                    dest_dir=dest_dir_override,
+                    conflict_policy=conflict_policy,
+                    allow_external=allow_external,
+                )
+            except Exception as e:
+                logger.debug("Quarantine batch release preview failed", exc_info=True)
+                emit_cli_error(
+                    f"Error releasing quarantine batch: {e}",
+                    json_mode=is_json,
+                    exit_code=1,
+                )
+
+            if isinstance(raw_preview, list):
+                eligible_preview = [
+                    item
+                    for item in raw_preview
+                    if isinstance(item, dict)
+                    and item.get("status") not in ("FAILED", "RELEASED")
+                ]
+                eligible_count = len(eligible_preview)
+                release_preview_lines = [
+                    f"  [{item.get('status', 'QUARANTINED')}] {item.get('job_id', '')} -> {item.get('destination', '')}"
+                    for item in eligible_preview
+                ]
+            else:
+                eligible_count = len(job_ids)
+                release_preview_lines = [f"  {jid}" for jid in job_ids]
+
+            if eligible_count > 0:
+                require_confirmation(
+                    f"Release {eligible_count} quarantined item(s) to destination? [y/N]: ",
+                    args=args,
+                    settings=settings,
+                    confirmed=assume_yes,
+                    is_json=is_json,
+                    non_interactive_message=(
+                        f"Releasing {eligible_count} quarantined item(s) "
+                        "requires confirmation in non-interactive mode."
+                    ),
+                    hint="Re-run with --yes (-y) to confirm release, or --dry-run to preview.",
+                    cancel_message="Quarantine release cancelled.",
+                    preview_lines=[
+                        f"Quarantine items to release ({eligible_count}):",
+                        *release_preview_lines,
+                    ],
+                    quiet=quiet,
+                    extra={"count": eligible_count},
+                )
+
             try:
                 results = service.release_quarantine_batch(
                     job_ids,

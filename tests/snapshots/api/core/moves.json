@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "0c810b0c3213f46b7d74655961caa52d1bc2f17ef4ea3d5cc77017e60a078ed0"
+    "checksum": "c1c26fa4db00b8687e28b5f4e6cac56bfa512be3fdf1ad4d178378b78a318e52"
   },
   "classes": [
     {
@@ -422,6 +422,56 @@
         },
         {
           "async": false,
+          "decorators": [
+            "@overload"
+          ],
+          "name": "reconcile_incomplete_transactions",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "Any",
+              "default": "None",
+              "name": "db"
+            },
+            {
+              "annotation": "Literal[False]",
+              "default": "False",
+              "name": "dry_run"
+            }
+          ],
+          "returns": "int"
+        },
+        {
+          "async": false,
+          "decorators": [
+            "@overload"
+          ],
+          "name": "reconcile_incomplete_transactions",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "Any",
+              "default": "None",
+              "name": "db"
+            },
+            {
+              "annotation": "Literal[True]",
+              "default": null,
+              "name": "dry_run"
+            }
+          ],
+          "returns": "dict[str, Any]"
+        },
+        {
+          "async": false,
           "decorators": [],
           "name": "reconcile_incomplete_transactions",
           "parameters": [
@@ -434,9 +484,14 @@
               "annotation": "Any",
               "default": "None",
               "name": "db"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "dry_run"
             }
           ],
-          "returns": "int"
+          "returns": "int | dict[str, Any]"
         },
         {
           "async": false,

@@ -7,6 +7,8 @@ import json
 import sys
 from typing import TYPE_CHECKING, Any
 
+from app.cli.confirmation import add_confirmation_args, require_confirmation
+from app.cli.dry_run import build_dry_run_payload
 from app.cli.error_emitter import emit_cli_error
 from app.cli.settings_args import build_global_subparser_parent
 
@@ -73,6 +75,11 @@ def register_subparser(subparsers: argparse._SubParsersAction) -> None:
         default=None,
         help="Optional destination folder override (uses suggested folder if omitted)",
     )
+    add_confirmation_args(
+        p_approve,
+        yes_help="Confirm moving the approved review item without prompting",
+        dry_run_help="Preview the approved review move without moving files or modifying the database",
+    )
 
     # move
     p_move = review_subparsers.add_parser(
@@ -92,6 +99,11 @@ def register_subparser(subparsers: argparse._SubParsersAction) -> None:
         type=str,
         required=True,
         help="Destination folder relative to the item's workspace",
+    )
+    add_confirmation_args(
+        p_move,
+        yes_help="Confirm moving the review item without prompting",
+        dry_run_help="Preview the review move without moving files or modifying the database",
     )
 
     # dismiss
@@ -167,6 +179,74 @@ def handle_review_command(args: argparse.Namespace, settings: AppSettings) -> bo
 
             item_id = int(getattr(args, "item_id"))
             folder = getattr(args, "folder", None)
+            dry_run = bool(getattr(args, "dry_run", False))
+            assume_yes = bool(getattr(args, "yes", False))
+            quiet = bool(getattr(args, "quiet", False))
+
+            preview = approve_review_queue_item(
+                db,
+                item_id,
+                target_folder=folder,
+                settings=settings,
+                dry_run=True,
+            )
+            if not preview.get("ok"):
+                if json_mode:
+                    sys.stdout.write(json.dumps(preview, indent=2) + "\n")
+                    sys.stdout.flush()
+                    sys.exit(1)
+                emit_cli_error(
+                    str(preview.get("error") or "Failed to approve review item."),
+                    json_mode=False,
+                    exit_code=1,
+                )
+
+            preview_item = preview.get("item") or {}
+            dest_folder = str(preview.get("destination_folder") or "")
+            dest_path = str(preview.get("destination_path") or "")
+            src_label = str(preview_item.get("source_path") or f"#{item_id}")
+
+            if dry_run:
+                if json_mode:
+                    payload = build_dry_run_payload(
+                        item=preview.get("item"),
+                        destination_folder=dest_folder,
+                        destination_path=dest_path,
+                        session_id=None,
+                    )
+                    sys.stdout.write(json.dumps(payload, indent=2) + "\n")
+                    sys.stdout.flush()
+                elif not quiet:
+                    print(
+                        f"Dry run: would move review item #{item_id} '{src_label}' "
+                        f"to '{dest_folder}' ({dest_path})."
+                    )
+                sys.exit(0)
+
+            require_confirmation(
+                f"Move review item #{item_id} ('{src_label}') to '{dest_folder}'? [y/N]: ",
+                args=args,
+                settings=settings,
+                confirmed=assume_yes,
+                is_json=json_mode,
+                non_interactive_message=(
+                    f"Moving review item #{item_id} requires confirmation in non-interactive mode."
+                ),
+                hint="Re-run with --yes (-y) to confirm, or --dry-run to preview the planned move.",
+                cancel_message="Review move cancelled.",
+                preview_lines=[
+                    f"Review item: #{item_id}",
+                    f"Source: {src_label}",
+                    f"Destination: {dest_path or dest_folder}",
+                ],
+                quiet=quiet,
+                extra={
+                    "item_id": item_id,
+                    "destination_folder": dest_folder,
+                    "destination_path": dest_path,
+                },
+            )
+
             res = approve_review_queue_item(
                 db,
                 item_id,

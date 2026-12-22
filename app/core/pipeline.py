@@ -3337,8 +3337,13 @@ def approve_review_queue_item(
     *,
     target_folder: str | None = None,
     settings: Any = None,
+    dry_run: bool = False,
 ) -> dict[str, Any]:
-    """Validate path+hash, move an approved review item via the standard mover, and record verified feedback."""
+    """Validate path+hash, move an approved review item via the standard mover, and record verified feedback.
+
+    When ``dry_run=True``, performs all status, path, and SHA-256 hash validations
+    and returns the planned destination without moving files or mutating the database.
+    """
     from app.core.mover import is_subpath_or_equal
     from app.core.path_utils import validate_target_path
     from app.core.session import AppSession
@@ -3432,6 +3437,19 @@ def approve_review_queue_item(
                 f"Dismiss item #{item_id} or re-scan before moving."
             ),
             "item": item,
+        }
+
+    planned_dest_path = f"{chosen_folder}/{os.path.basename(rel_src)}"
+    if dry_run:
+        return {
+            "ok": True,
+            "dry_run": True,
+            "stale": False,
+            "item": item,
+            "source_path": abs_src,
+            "destination_folder": chosen_folder,
+            "destination_path": planned_dest_path,
+            "session_id": None,
         }
 
     # Build nested confirmed plan for the chosen destination folder

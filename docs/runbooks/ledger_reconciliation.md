@@ -171,25 +171,36 @@ Inspect pending, interrupted, or failed transaction entries currently recorded i
 Reconciliation scans all non-terminal transactions (`PENDING` and `MOVED_PHYSICAL`), queries actual physical filesystem state, aligns database records, updates terminal statuses, and purges completed entries.
 
 #### Flags for `reconcile`
+- `-y`, `--yes`: Confirm transaction ledger reconciliation without prompting. **Required** for headless scripts, cron jobs, CI, and `--json` invocations when incomplete entries exist.
+- `--dry-run`: Preview incomplete ledger transactions (pending moves, displaced restorations, duplicate removals, conflicts, and missing files) without modifying files or SQLite.
 - `--ledger-db PATH`: Target a custom ledger database file.
-- `--json`: Output result as a JSON dictionary `{"status": "success", "reconciled_count": <int>}`.
+- `--json`: Output result as a JSON dictionary `{"status": "success", "reconciled_count": <int>}` (or dry-run preview payload with `"dry_run": true`).
 - `-q`, `--quiet`: Suppress confirmation prints to stderr.
 - `--no-color`: Disable color output.
 
 #### Practical Examples
 
-1. **Standard headless reconciliation:**
+1. **Preview incomplete transactions without modifying disk or SQLite:**
    ```bash
-   sortify ledger reconcile
+   sortify ledger reconcile --dry-run
+   ```
+   *Example Output:*
+   ```text
+   Dry run: 2 incomplete ledger entry(ies) would be reconciled (1 pending move(s), 1 duplicate removal(s)).
+   ```
+
+2. **Standard headless reconciliation:**
+   ```bash
+   sortify ledger reconcile --yes
    ```
    *Example Output:*
    ```text
    Transaction ledger reconciliation completed. Reconciled 2 entry(ies).
    ```
 
-2. **Headless cron execution with JSON telemetry:**
+3. **Headless cron execution with JSON telemetry:**
    ```bash
-   sortify ledger reconcile --json --quiet
+   sortify ledger reconcile --yes --json --quiet
    ```
    *Example JSON Output:*
    ```json

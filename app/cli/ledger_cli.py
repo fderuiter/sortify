@@ -118,6 +118,11 @@ def register_subparser(subparsers: argparse._SubParsersAction) -> None:
         help="Execute automated headless reconciliation for interrupted file moves",
     )
     add_ledger_common(p_reconcile)
+    add_confirmation_args(
+        p_reconcile,
+        yes_help="Confirm transaction ledger reconciliation without prompting",
+        dry_run_help="Preview incomplete ledger transactions that would be reconciled without modifying files or database",
+    )
 
     p_retry = ledger_subparsers.add_parser(
         "retry",
@@ -142,10 +147,10 @@ def register_subparser(subparsers: argparse._SubParsersAction) -> None:
         default=None,
         help="Retry a specific failed ledger entry ID (repeatable, e.g. <session_id>:<seq>)",
     )
-    p_retry.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Preview eligible failed entries without moving files or writing to the ledger",
+    add_confirmation_args(
+        p_retry,
+        yes_help="Confirm retrying failed moves or resetting dead-letter entries without prompting",
+        dry_run_help="Preview eligible failed or dead-letter entries without moving files or writing to the ledger",
     )
     p_retry.add_argument(
         "--dead-letter",
@@ -251,7 +256,7 @@ def handle_ledger_command(args: argparse.Namespace, settings: AppSettings) -> bo
     db = None
     lease = None
     ledger: MoveLedger | None = None
-    if ledger_cmd not in ("export", "retry"):
+    if ledger_cmd not in ("export", "retry", "reconcile"):
         ledger_db_path = getattr(args, "ledger_db", None)
         if ledger_db_path is None:
             from app.core.services import acquire_services
@@ -333,9 +338,138 @@ def handle_ledger_command(args: argparse.Namespace, settings: AppSettings) -> bo
             sys.exit(0)
 
         elif ledger_cmd == "reconcile":
-            assert ledger is not None
+            dry_run = bool(getattr(args, "dry_run", False))
+            assume_yes = bool(getattr(args, "yes", False))
+            ledger_db_path = getattr(args, "ledger_db", None)
+
+            if ledger_db_path is None:
+                from app.config import get_app_dir
+                from app.core.store import STORE_FILENAME
+
+                ro_db_path = str(get_app_dir() / STORE_FILENAME)
+            else:
+                ro_db_path = ledger_db_path
+
+            preview: dict[str, Any]
+            if os.path.exists(ro_db_path):
+                from app.core.moves import MoveLedger
+
+                ro_ledger = MoveLedger(db_path=ro_db_path, auto_init=False)
+                preview = ro_ledger.reconcile_incomplete_transactions(dry_run=True)
+            else:
+                preview = {
+                    "total_incomplete": 0,
+                    "reconcilable_count": 0,
+                    "locked_skipped_count": 0,
+                    "pending_moves_count": 0,
+                    "displaced_restorations_count": 0,
+                    "duplicate_removals_count": 0,
+                    "conflicts_count": 0,
+                    "missing_count": 0,
+                    "entries": [],
+                }
+
+            reconcilable_count = int(preview["reconcilable_count"])
+            summary_parts: list[str] = []
+            if preview["pending_moves_count"] > 0:
+                summary_parts.append(
+                    f"{preview['pending_moves_count']} pending move(s)"
+                )
+            if preview["displaced_restorations_count"] > 0:
+                summary_parts.append(
+                    f"{preview['displaced_restorations_count']} displaced restoration(s)"
+                )
+            if preview["duplicate_removals_count"] > 0:
+                summary_parts.append(
+                    f"{preview['duplicate_removals_count']} duplicate removal(s)"
+                )
+            if preview["conflicts_count"] > 0:
+                summary_parts.append(f"{preview['conflicts_count']} conflict(s)")
+            if preview["missing_count"] > 0:
+                summary_parts.append(f"{preview['missing_count']} missing")
+            summary_detail = f" ({', '.join(summary_parts)})" if summary_parts else ""
+
+            if dry_run:
+                res = build_dry_run_payload(
+                    reconciled_count=0,
+                    reconcilable_count=reconcilable_count,
+                    total_incomplete=preview["total_incomplete"],
+                    locked_skipped_count=preview["locked_skipped_count"],
+                    pending_moves_count=preview["pending_moves_count"],
+                    displaced_restorations_count=preview[
+                        "displaced_restorations_count"
+                    ],
+                    duplicate_removals_count=preview["duplicate_removals_count"],
+                    conflicts_count=preview["conflicts_count"],
+                    missing_count=preview["missing_count"],
+                    entries=preview["entries"],
+                )
+                if is_json:
+                    sys.stdout.write(json.dumps(res, indent=2) + "\n")
+                    sys.stdout.flush()
+                else:
+                    if not quiet:
+                        print(
+                            f"Dry run: {reconcilable_count} incomplete ledger entry(ies) "
+                            f"would be reconciled{summary_detail}.",
+                            file=sys.stderr,
+                        )
+                    for entry in preview["entries"]:
+                        print(
+                            f"  [{entry.get('action')}] {entry.get('entry_id')} | "
+                            f"Source: {entry.get('source_path')} -> Dest: {entry.get('dest_path')}",
+                            file=sys.stderr,
+                        )
+                sys.exit(0)
+
+            if reconcilable_count > 0:
+                preview_lines = [
+                    f"Incomplete ledger entries to reconcile ({reconcilable_count}){summary_detail}:",
+                    *[
+                        f"  [{entry.get('action')}] {entry.get('entry_id')}: "
+                        f"{entry.get('source_path')} -> {entry.get('dest_path')}"
+                        for entry in preview["entries"][:10]
+                    ],
+                ]
+                if len(preview["entries"]) > 10:
+                    preview_lines.append(
+                        f"  ... and {len(preview['entries']) - 10} more"
+                    )
+                require_confirmation(
+                    f"Reconcile {reconcilable_count} incomplete ledger entry(ies){summary_detail}? [y/N]: ",
+                    args=args,
+                    settings=settings,
+                    confirmed=assume_yes,
+                    is_json=is_json,
+                    non_interactive_message=(
+                        f"Reconciling {reconcilable_count} incomplete ledger entry(ies) "
+                        "requires confirmation in non-interactive mode."
+                    ),
+                    hint="Re-run with --yes (-y) to confirm, or --dry-run to preview reconciliation actions.",
+                    cancel_message="Ledger reconciliation cancelled.",
+                    preview_lines=preview_lines,
+                    quiet=quiet,
+                    extra={
+                        "reconcilable_count": reconcilable_count,
+                        "pending_moves_count": preview["pending_moves_count"],
+                        "displaced_restorations_count": preview[
+                            "displaced_restorations_count"
+                        ],
+                        "duplicate_removals_count": preview["duplicate_removals_count"],
+                    },
+                )
+
             sync_warning: str | None = None
-            if lease is None:
+            if ledger_db_path is None:
+                from app.core.services import acquire_services
+
+                lease = acquire_services()
+                db = lease.db
+                ledger = lease.history.moves
+            else:
+                from app.core.moves import MoveLedger
+
+                ledger = MoveLedger(db_path=ledger_db_path, auto_init=True)
                 try:
                     from app.core.services import acquire_services
 
@@ -459,6 +593,94 @@ def handle_ledger_command(args: argparse.Namespace, settings: AppSettings) -> bo
                 sys.exit(0)
 
             if reset_dead_letter:
+                assume_yes = bool(getattr(args, "yes", False))
+                if ledger_db_path is None:
+                    from app.config import get_app_dir
+                    from app.core.store import STORE_FILENAME
+
+                    ro_db_path = str(get_app_dir() / STORE_FILENAME)
+                else:
+                    ro_db_path = ledger_db_path
+
+                if os.path.exists(ro_db_path):
+                    from app.core.moves import MoveLedger
+
+                    ro_ledger = MoveLedger(db_path=ro_db_path, auto_init=False)
+                    raw_failed = ro_ledger.get_pending_entries(
+                        session_id=session_id,
+                        failed_only=True,
+                    )
+                    matching_dead_letters = _filter_unresolved_failed_entries(
+                        ro_ledger,
+                        raw_failed,
+                        entry_ids=entry_ids,
+                        latest=False,
+                        dead_letter_only=True,
+                    )
+                else:
+                    matching_dead_letters = []
+
+                if dry_run:
+                    res = build_dry_run_payload(
+                        reset_count=len(matching_dead_letters),
+                        matching_count=len(matching_dead_letters),
+                        session_id=session_id,
+                        entry_ids=list(entry_ids) if entry_ids else [],
+                        entries=matching_dead_letters,
+                    )
+                    if is_json:
+                        sys.stdout.write(json.dumps(res, indent=2) + "\n")
+                        sys.stdout.flush()
+                    else:
+                        if not quiet:
+                            print(
+                                f"Dry run: {len(matching_dead_letters)} dead-lettered ledger entry(ies) "
+                                "would be reset for a fresh retry.",
+                                file=sys.stderr,
+                            )
+                        for entry in matching_dead_letters:
+                            print(
+                                f"  [DEAD-LETTER] {entry.get('entry_id')} | "
+                                f"Source: {entry.get('source_path')} -> Dest: {entry.get('dest_path')}",
+                                file=sys.stderr,
+                            )
+                    sys.exit(0)
+
+                if matching_dead_letters:
+                    preview_lines = [
+                        f"Dead-lettered entries to reset ({len(matching_dead_letters)}):",
+                        *[
+                            f"  [DEAD-LETTER] {entry.get('entry_id')}: "
+                            f"{entry.get('source_path')} -> {entry.get('dest_path')}"
+                            for entry in matching_dead_letters[:10]
+                        ],
+                    ]
+                    if len(matching_dead_letters) > 10:
+                        preview_lines.append(
+                            f"  ... and {len(matching_dead_letters) - 10} more"
+                        )
+                    require_confirmation(
+                        f"Reset {len(matching_dead_letters)} dead-lettered ledger entry(ies) "
+                        "for a fresh retry? [y/N]: ",
+                        args=args,
+                        settings=settings,
+                        confirmed=assume_yes,
+                        is_json=is_json,
+                        non_interactive_message=(
+                            f"Resetting {len(matching_dead_letters)} dead-lettered ledger entry(ies) "
+                            "requires confirmation in non-interactive mode."
+                        ),
+                        hint="Re-run with --yes (-y) to confirm, or --dry-run to preview matching dead-letter entries.",
+                        cancel_message="Dead-letter reset cancelled.",
+                        preview_lines=preview_lines,
+                        quiet=quiet,
+                        extra={
+                            "matching_count": len(matching_dead_letters),
+                            "session_id": session_id,
+                            "entry_ids": list(entry_ids) if entry_ids else [],
+                        },
+                    )
+
                 from app.core.services import acquire_services
 
                 lease = (
@@ -617,6 +839,37 @@ def handle_ledger_command(args: argparse.Namespace, settings: AppSettings) -> bo
                             file=sys.stderr,
                         )
                 sys.exit(0)
+
+            assume_yes = bool(getattr(args, "yes", False))
+            retry_preview_lines = [
+                f"Failed moves to retry ({len(eligible)}):",
+                *[
+                    f"  [{entry.get('status')}] {entry.get('entry_id')}: "
+                    f"{entry.get('source_path')} -> {entry.get('dest_path')}"
+                    for entry in eligible[:10]
+                ],
+            ]
+            if len(eligible) > 10:
+                retry_preview_lines.append(f"  ... and {len(eligible) - 10} more")
+            require_confirmation(
+                f"Retry {len(eligible)} failed file move(s)? [y/N]: ",
+                args=args,
+                settings=settings,
+                confirmed=assume_yes,
+                is_json=is_json,
+                non_interactive_message=(
+                    f"Retrying {len(eligible)} failed ledger entry(ies) "
+                    "requires confirmation in non-interactive mode."
+                ),
+                hint="Re-run with --yes (-y) to confirm, or --dry-run to preview eligible entries.",
+                cancel_message="Ledger retry cancelled.",
+                preview_lines=retry_preview_lines,
+                quiet=quiet,
+                extra={
+                    "eligible_count": len(eligible),
+                    "skipped_dead_letter_count": skipped_dead_letter_count,
+                },
+            )
 
             grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
             for entry in eligible:

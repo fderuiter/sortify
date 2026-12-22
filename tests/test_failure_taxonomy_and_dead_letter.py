@@ -414,6 +414,7 @@ def test_ledger_cli_dead_letter_listing_skipped_count_and_reset(
             dry_run=False,
             dead_letter=False,
             reset_dead_letter=True,
+            yes=True,
             json=True,
             quiet=False,
         )

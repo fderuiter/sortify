@@ -16,7 +16,7 @@ import time
 from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
-from typing import Any, NamedTuple, Protocol
+from typing import Any, Literal, NamedTuple, Protocol, overload
 
 from app.core.cache import BoundedMemoryCache
 from app.core.db_conn import DB_ERRORS, get_db_connection
@@ -2574,8 +2574,120 @@ class MoveLedger(LifecycleTelemetryMixin):
             )
         return results
 
-    def reconcile_incomplete_transactions(self, db: Any = None) -> int:
-        """Resolve in-flight ``intent`` rows in ``moves`` by inspecting filesystem paths and hashes."""
+    @staticmethod
+    def _preview_reconcile_entries(
+        incomplete: list[dict[str, Any]],
+        *,
+        is_entry_locked: Callable[[str, str, str], bool],
+        sha256_file: Callable[[str], str],
+        same_file_content_fn: Callable[[str, str], bool],
+    ) -> dict[str, Any]:
+        """Classify incomplete moves for reconciliation dry-run without mutating disk or SQLite."""
+        entries: list[dict[str, Any]] = []
+        locked_skipped_count = 0
+        pending_moves_count = 0
+        displaced_restorations_count = 0
+        duplicate_removals_count = 0
+        conflicts_count = 0
+        missing_count = 0
+
+        for entry in incomplete:
+            entry_id = entry["entry_id"]
+            sid = entry["session_id"]
+            seq = entry["seq"]
+            base_dir = entry["base_dir"]
+            src = entry["source_path"]
+            dst = entry["dest_path"]
+            displaced = entry.get("displaced")
+            expected_hash = entry.get("file_hash") or None
+
+            if is_entry_locked(base_dir, src, dst):
+                locked_skipped_count += 1
+                continue
+
+            src_exists = os.path.exists(src) or os.path.islink(src)
+            dst_exists = os.path.exists(dst) or os.path.islink(dst)
+
+            if dst_exists and not src_exists:
+                hash_ok = True
+                verified = False
+                if expected_hash and not os.path.islink(dst) and os.path.isfile(dst):
+                    try:
+                        actual_hash = sha256_file(dst)
+                    except OSError:
+                        actual_hash = None
+                    if actual_hash == expected_hash:
+                        verified = True
+                    else:
+                        hash_ok = False
+                if not hash_ok:
+                    action = "mark_failed_conflict"
+                    conflicts_count += 1
+                else:
+                    action = "complete_move_verified" if verified else "complete_move"
+                    pending_moves_count += 1
+            elif src_exists and not dst_exists:
+                if displaced and (
+                    os.path.exists(displaced) or os.path.islink(displaced)
+                ):
+                    action = "restore_displaced"
+                    displaced_restorations_count += 1
+                else:
+                    action = "mark_aborted"
+                    pending_moves_count += 1
+            elif src_exists and dst_exists:
+                if same_file_content_fn(src, dst):
+                    action = "remove_duplicate"
+                    duplicate_removals_count += 1
+                else:
+                    action = "mark_failed_conflict"
+                    conflicts_count += 1
+            else:
+                action = "mark_failed_missing"
+                missing_count += 1
+
+            entries.append(
+                {
+                    "entry_id": entry_id,
+                    "session_id": sid,
+                    "seq": seq,
+                    "source_path": src,
+                    "dest_path": dst,
+                    "displaced": displaced,
+                    "action": action,
+                }
+            )
+
+        return {
+            "total_incomplete": len(incomplete),
+            "reconcilable_count": len(entries),
+            "locked_skipped_count": locked_skipped_count,
+            "pending_moves_count": pending_moves_count,
+            "displaced_restorations_count": displaced_restorations_count,
+            "duplicate_removals_count": duplicate_removals_count,
+            "conflicts_count": conflicts_count,
+            "missing_count": missing_count,
+            "entries": entries,
+        }
+
+    @overload
+    def reconcile_incomplete_transactions(
+        self, db: Any = None, *, dry_run: Literal[False] = False
+    ) -> int: ...
+
+    @overload
+    def reconcile_incomplete_transactions(
+        self, db: Any = None, *, dry_run: Literal[True]
+    ) -> dict[str, Any]: ...
+
+    def reconcile_incomplete_transactions(
+        self, db: Any = None, *, dry_run: bool = False
+    ) -> int | dict[str, Any]:
+        """Resolve in-flight ``intent`` rows in ``moves`` by inspecting filesystem paths and hashes.
+
+        When ``dry_run=True``, classifies pending moves, displaced restorations,
+        duplicate removals, conflicts, and missing entries without mutating disk or SQLite.
+        """
         from app.core.folder_lock import FolderBusyError, FolderLock, _lock_path
         from app.core.resilient_file_ops import (
             resilient_move,
@@ -2634,6 +2746,14 @@ class MoveLedger(LifecycleTelemetryMixin):
             return digest.hexdigest()
 
         incomplete = self.get_pending_entries(include_failed=False)
+        if dry_run:
+            return self._preview_reconcile_entries(
+                incomplete,
+                is_entry_locked=_is_entry_locked,
+                sha256_file=_sha256_file,
+                same_file_content_fn=same_file_content,
+            )
+
         if not incomplete:
             return 0
 
