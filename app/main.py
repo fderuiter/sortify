@@ -2953,11 +2953,9 @@ def _configure_settings_and_logging(
             if settings_filepath
             else app_settings_cls()
         )
-        if (
-            is_readonly_cli
-            and not existed_before_load
-            and not bool(getattr(args, "create_profile", False))
-        ):
+        if settings_filepath and not existed_before_load and hasattr(settings, "flush"):
+            settings.flush()
+        elif is_readonly_cli and not existed_before_load:
             timer = getattr(settings, "_save_timer", None)
             if timer is not None:
                 timer.cancel()
@@ -2965,10 +2963,6 @@ def _configure_settings_and_logging(
             cancel_fn = getattr(settings, "_cancel_file_timer", None)
             if callable(cancel_fn):
                 cancel_fn(getattr(settings, "_filepath", effective_settings_path))
-        elif (
-            settings_filepath and not existed_before_load and hasattr(settings, "flush")
-        ):
-            settings.flush()
         if should_apply_sort_overrides(args):
             apply_config_overrides(settings, args)
         else:
