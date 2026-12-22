@@ -22,6 +22,7 @@ Build, packaging and CI scripts under `scripts/` and `.github/` reach package in
 | Vulnerability ID | Package | Affected Version | Status / Justification |
 | --- | --- | --- | --- |
 | `GHSA-w8v5-vhqr-4h9v` | `diskcache` | `5.6.3` | Unsafe pickle deserialization (`CVE-2025-69872`). No upstream fix version is available. Exempted via `--ignore-until-fixed GHSA-w8v5-vhqr-4h9v` in CI dependency audit gate until a patch is released by maintainers. |
+| `GHSA-rr9w-vmjp-9cg9` | `pillow` | `13.0.0` | `ImageMath` integer division/modulo overflow (`CVE-2026-137940`). No upstream fix version is available, and Sortify does not import or call `PIL.ImageMath`. Exempted via `--ignore-until-fixed GHSA-rr9w-vmjp-9cg9` in CI dependency audit gate until a patch is released by maintainers. |
 
 ## Network Dependencies
 

@@ -105,7 +105,7 @@ jobs:
 
     - name: Run Dependency Audit
       run: |
-        uv audit --ignore-until-fixed GHSA-w8v5-vhqr-4h9v
+        uv audit --ignore-until-fixed GHSA-w8v5-vhqr-4h9v --ignore-until-fixed GHSA-rr9w-vmjp-9cg9
 
     - name: Scope Secret Scan Commits
       id: scope-gitleaks
