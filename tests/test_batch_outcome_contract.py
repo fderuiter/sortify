@@ -140,7 +140,7 @@ def test_drop_command_human_mode_success_no_json_leak(
 
     with patch.object(DropBatchCoordinator, "execute_batch", return_value=fake_result):
         code, stdout, stderr = _invoke_cli(
-            ["drop", str(src), "--decline-ai-consent"],
+            ["drop", str(src), "--yes", "--decline-ai-consent"],
             cwd=tmp_path,
             app_dir=app_dir,
             keys_dir=keys_dir,
@@ -187,7 +187,14 @@ def test_drop_command_partial_and_total_failure_json_human_and_quiet(
     ):
         # JSON mode partial_success -> exit 3
         code_j, out_j, _err_j = _invoke_cli(
-            ["drop", str(src_ok), str(src_fail), "--json", "--decline-ai-consent"],
+            [
+                "drop",
+                str(src_ok),
+                str(src_fail),
+                "--yes",
+                "--json",
+                "--decline-ai-consent",
+            ],
             cwd=tmp_path,
             app_dir=app_dir,
             keys_dir=keys_dir,
@@ -207,7 +214,7 @@ def test_drop_command_partial_and_total_failure_json_human_and_quiet(
 
         # Human mode partial_success -> exit 3, plan_lines on stdout, failures & hints on stderr
         code_h, out_h, err_h = _invoke_cli(
-            ["drop", str(src_ok), str(src_fail), "--decline-ai-consent"],
+            ["drop", str(src_ok), str(src_fail), "--yes", "--decline-ai-consent"],
             cwd=tmp_path,
             app_dir=app_dir,
             keys_dir=keys_dir,
@@ -225,7 +232,14 @@ def test_drop_command_partial_and_total_failure_json_human_and_quiet(
 
         # Quiet human mode partial_success -> exit 3, summaries/hints suppressed, failure line visible
         code_q, out_q, err_q = _invoke_cli(
-            ["drop", str(src_ok), str(src_fail), "--quiet", "--decline-ai-consent"],
+            [
+                "drop",
+                str(src_ok),
+                str(src_fail),
+                "--yes",
+                "--quiet",
+                "--decline-ai-consent",
+            ],
             cwd=tmp_path,
             app_dir=app_dir,
             keys_dir=keys_dir,
@@ -256,7 +270,7 @@ def test_drop_command_partial_and_total_failure_json_human_and_quiet(
         DropBatchCoordinator, "execute_batch", return_value=total_fail_result
     ):
         code_fj, out_fj, _ = _invoke_cli(
-            ["drop", str(src_fail), "--json", "--decline-ai-consent"],
+            ["drop", str(src_fail), "--yes", "--json", "--decline-ai-consent"],
             cwd=tmp_path,
             app_dir=app_dir,
             keys_dir=keys_dir,
@@ -269,7 +283,7 @@ def test_drop_command_partial_and_total_failure_json_human_and_quiet(
         assert "sortify ledger retry --latest" in fail_payload["recovery_hint"]
 
         code_fh, out_fh, err_fh = _invoke_cli(
-            ["drop", str(src_fail), "--decline-ai-consent"],
+            ["drop", str(src_fail), "--yes", "--decline-ai-consent"],
             cwd=tmp_path,
             app_dir=app_dir,
             keys_dir=keys_dir,
@@ -294,6 +308,7 @@ def test_drop_command_partial_and_total_failure_json_human_and_quiet(
                 "dest_dir": None,
                 "conflict_policy": "rename",
                 "allow_external_dest": False,
+                "yes": True,
             },
         ),
         (

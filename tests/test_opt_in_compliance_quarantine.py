@@ -389,6 +389,7 @@ def test_batch_release_resolves_full_workspace_paths_from_any_cwd(
         db_path=str(isolated_db.db_path),
         json=True,
         quiet=True,
+        yes=True,
     )
     buf = io.StringIO()
     monkeypatch.setattr("sys.stdout", buf)

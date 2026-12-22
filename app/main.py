@@ -1865,11 +1865,124 @@ def handle_drop_command(args: argparse.Namespace, settings: AppSettings):
             exit_code=1,
         )
 
-    dry_run = getattr(args, "dry_run", False)
+    dry_run = bool(getattr(args, "dry_run", False))
     flush_trash = bool(getattr(args, "flush_trash", False))
-    quiet = getattr(args, "quiet", False)
+    quiet = bool(getattr(args, "quiet", False))
 
     batch_plan = coordinator.plan_batch(validated_paths, dest_dir=resolved_dest)
+    if not dry_run:
+        from app.cli.confirmation import require_confirmation
+        from app.core.verifier import _RECOVERABLE_COLLISION_TYPES
+
+        moving_sources = {it.item_id for it in batch_plan.items if not it.is_excluded}
+        critical_dest_norms = {
+            os.path.normcase(os.path.abspath(str(col.get("path"))))
+            for col in batch_plan.collisions
+            if col.get("path") and col.get("type") not in _RECOVERABLE_COLLISION_TYPES
+        }
+        seen_winners: set[str] = set()
+        planned_moves = 0
+        planned_staged = 0
+        planned_trashed = 0
+        for it in batch_plan.items:
+            if it.is_excluded:
+                continue
+            d_act = (
+                str(it.node_ref.get("duplicate_action") or "").strip().lower()
+                if isinstance(it.node_ref, dict)
+                else ""
+            )
+            p_act = (
+                str(it.node_ref.get("policy_action") or "").strip().lower()
+                if isinstance(it.node_ref, dict)
+                else ""
+            )
+            if p_act == "trash" or d_act == "trash":
+                if flush_trash:
+                    planned_trashed += 1
+                else:
+                    planned_staged += 1
+            elif d_act == "stage":
+                planned_staged += 1
+            else:
+                norm_dest = os.path.normcase(os.path.abspath(it.dest_path))
+                existing_on_disk = (
+                    os.path.lexists(it.dest_path)
+                    and not os.path.isdir(it.dest_path)
+                    and norm_dest not in moving_sources
+                    and norm_dest != it.item_id
+                )
+                if norm_dest in critical_dest_norms:
+                    continue
+                if it.has_collision and it.conflict_policy == "skip":
+                    if existing_on_disk or norm_dest in seen_winners:
+                        continue
+                seen_winners.add(norm_dest)
+                planned_moves += 1
+
+        if (
+            planned_moves == 0
+            and planned_staged == 0
+            and planned_trashed == 0
+            and not batch_plan.items
+            and batch_plan.groups
+        ):
+            from app.core.plan_format import count_plan_actions
+
+            for grp in batch_plan.groups:
+                grp_counts = count_plan_actions(grp.plan)
+                planned_moves += grp_counts["moved"]
+                planned_staged += grp_counts["staged"]
+                planned_trashed += grp_counts["trashed"]
+
+        planned_actions = planned_moves + planned_staged + planned_trashed
+        if planned_actions > 0:
+            summary_parts: list[str] = []
+            if planned_moves > 0:
+                summary_parts.append(f"{planned_moves} move(s)")
+            if planned_staged > 0:
+                summary_parts.append(f"{planned_staged} staged")
+            if planned_trashed > 0:
+                summary_parts.append(f"{planned_trashed} trashed")
+            summary_text = ", ".join(summary_parts)
+            preview_lines = [
+                f"Targets ({len(validated_paths)}): {', '.join(validated_paths[:3])}"
+                + (
+                    f" (+{len(validated_paths) - 3} more)"
+                    if len(validated_paths) > 3
+                    else ""
+                ),
+            ]
+            if batch_plan.resolved_dest:
+                preview_lines.append(
+                    f"Destination directory: {batch_plan.resolved_dest}"
+                )
+            preview_lines.append(f"Planned actions ({planned_actions}): {summary_text}")
+            try:
+                require_confirmation(
+                    f"Drop-sort {planned_actions} file(s) ({summary_text})? [y/N]: ",
+                    args=args,
+                    settings=settings,
+                    confirmed=bool(getattr(args, "yes", False)),
+                    is_json=json_output,
+                    non_interactive_message=(
+                        f"Drop-sorting {planned_actions} file(s) "
+                        "requires confirmation in non-interactive mode."
+                    ),
+                    hint="Re-run with --yes (-y) to confirm, or --dry-run to preview planned moves.",
+                    cancel_message="Drop operation cancelled.",
+                    preview_lines=preview_lines,
+                    quiet=quiet,
+                    extra={
+                        "planned_count": planned_actions,
+                        "target_count": len(validated_paths),
+                        "destination_dir": batch_plan.resolved_dest,
+                    },
+                )
+            except BaseException:
+                coordinator.close_batch(batch_plan)
+                raise
+
     if getattr(args, "export_report", None):
         from app.core.pipeline import _merge_rerooted_plans_into_dest
 
@@ -2374,10 +2487,10 @@ def build_parser(prog: str | None = "sortify") -> argparse.ArgumentParser:
         default=None,
         help="Destination directory for sorted files",
     )
-    parser_drop.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Perform dry run analysis without executing physical moves",
+    add_confirmation_args(
+        parser_drop,
+        yes_help="Confirm drop file moves without prompting",
+        dry_run_help="Perform dry run analysis without executing physical moves",
     )
     parser_drop.add_argument(
         "--flush-trash",

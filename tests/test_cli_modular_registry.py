@@ -58,7 +58,7 @@ def test_ledger_status_and_reconcile():
 
             # 3. Reconcile
             code_rec, stdout_rec, stderr_rec = run_cli(
-                ["ledger", "reconcile", "--ledger-db", ledger_db, "--json"]
+                ["ledger", "reconcile", "--ledger-db", ledger_db, "--yes", "--json"]
             )
             assert code_rec == 0, (
                 f"Expected 0 exit code, got {code_rec}. Stderr: {stderr_rec}"

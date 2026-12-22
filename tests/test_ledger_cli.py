@@ -171,6 +171,7 @@ def test_reconcile_text_and_json(temp_ledger, capsys):
         subcommand="ledger",
         ledger_command="reconcile",
         ledger_db=db_path,
+        yes=True,
         json=True,
         quiet=False,
     )
@@ -186,6 +187,7 @@ def test_reconcile_text_and_json(temp_ledger, capsys):
         subcommand="ledger",
         ledger_command="reconcile",
         ledger_db=db_path,
+        yes=True,
         json=False,
         quiet=False,
     )
@@ -418,6 +420,7 @@ def test_reconcile_warns_when_acquire_services_fails_in_text_and_json(
             subcommand="ledger",
             ledger_command="reconcile",
             ledger_db=db_path,
+            yes=True,
             json=True,
             quiet=False,
         )
@@ -450,6 +453,7 @@ def test_reconcile_warns_when_acquire_services_fails_in_text_and_json(
             subcommand="ledger",
             ledger_command="reconcile",
             ledger_db=db_path,
+            yes=True,
             json=False,
             quiet=False,
         )
@@ -614,6 +618,7 @@ def test_ledger_retry_session_id_and_idempotency(tmp_path, monkeypatch, capsys):
             latest=False,
             entry_id=None,
             dry_run=False,
+            yes=True,
             json=True,
             quiet=False,
         )
@@ -706,6 +711,7 @@ def test_ledger_retry_latest_partial_success_and_total_failure(
             latest=True,
             entry_id=None,
             dry_run=False,
+            yes=True,
             json=True,
             quiet=False,
         )
@@ -736,6 +742,7 @@ def test_ledger_retry_latest_partial_success_and_total_failure(
             dry_run=False,
             dead_letter=False,
             reset_dead_letter=True,
+            yes=True,
             json=True,
             quiet=False,
         )
@@ -764,6 +771,7 @@ def test_ledger_retry_latest_partial_success_and_total_failure(
             latest=False,
             entry_id=[f"{old_sid}:{old_seq}"],
             dry_run=False,
+            yes=True,
             json=True,
             quiet=False,
         )

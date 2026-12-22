@@ -1025,7 +1025,7 @@ usage: sortify drop [-h] [--settings-file SETTINGS_FILE | --profile PROFILE]
                     [--contextual-renaming] [--no-contextual-renaming]
                     [--export-report EXPORT_REPORT]
                     [--report-format {html,json}] [--tui] [--interactive]
-                    [--dest-dir DEST_DIR] [--dry-run] [--flush-trash]
+                    [--dest-dir DEST_DIR] [-y] [--dry-run] [--flush-trash]
                     [paths ...]
 
 positional arguments:
@@ -1092,6 +1092,7 @@ options:
   --tui                 Launch full-screen Textual TUI interface
   --interactive         Launch full-screen interactive TUI mode
   --dest-dir DEST_DIR   Destination directory for sorted files
+  -y, --yes             Confirm drop file moves without prompting
   --dry-run             Perform dry run analysis without executing physical
                         moves
   --flush-trash         Export staged duplicate copies to the OS Trash after
@@ -2425,6 +2426,7 @@ usage: sortify ledger reconcile [-h]
                                 [--defer-model-download]
                                 [--prefetch-without-runtime] [--skip-wizard]
                                 [--non-interactive] [--ledger-db LEDGER_DB]
+                                [-y] [--dry-run]
 
 options:
   -h, --help            show this help message and exit
@@ -2454,6 +2456,10 @@ options:
                         modal dialogs
   --ledger-db LEDGER_DB
                         Path to sidecar transaction ledger database file
+  -y, --yes             Confirm transaction ledger reconciliation without
+                        prompting
+  --dry-run             Preview incomplete ledger transactions that would be
+                        reconciled without modifying files or database
 ```
 
 ###### `ledger retry`
@@ -2466,8 +2472,8 @@ usage: sortify ledger retry [-h]
                             [--prefetch-without-runtime] [--skip-wizard]
                             [--non-interactive] [--ledger-db LEDGER_DB]
                             [--session-id SESSION_ID] [--latest]
-                            [--entry-id ENTRY_ID] [--dry-run] [--dead-letter]
-                            [--reset-dead-letter]
+                            [--entry-id ENTRY_ID] [-y] [--dry-run]
+                            [--dead-letter] [--reset-dead-letter]
 
 options:
   -h, --help            show this help message and exit
@@ -2503,8 +2509,10 @@ options:
                         unresolved failures
   --entry-id ENTRY_ID   Retry a specific failed ledger entry ID (repeatable,
                         e.g. <session_id>:<seq>)
-  --dry-run             Preview eligible failed entries without moving files
-                        or writing to the ledger
+  -y, --yes             Confirm retrying failed moves or resetting dead-letter
+                        entries without prompting
+  --dry-run             Preview eligible failed or dead-letter entries without
+                        moving files or writing to the ledger
   --dead-letter         List dead-lettered failed entries with classified
                         causes and remediation steps without retrying
   --reset-dead-letter   Reset matching dead-lettered entries (clearing retry
@@ -3079,7 +3087,7 @@ usage: sortify quarantine release [-h]
                                   [--job-id JOB_ID] [--job-ids JOB_IDS]
                                   [--dest-dir DEST_DIR]
                                   [--conflict-policy {rename,skip,overwrite}]
-                                  [--allow-external-dest]
+                                  [--allow-external-dest] [-y] [--dry-run]
                                   [JOB_ID ...]
 
 positional arguments:
@@ -3122,6 +3130,9 @@ options:
   --allow-external-dest
                         Allow release destination outside base directory
                         boundary
+  -y, --yes             Confirm releasing quarantined files without prompting
+  --dry-run             Preview quarantined items that would be released
+                        without moving files or modifying the database
 ```
 
 ###### `quarantine dismiss`
@@ -3280,7 +3291,7 @@ usage: sortify review approve [-h]
                               [--defer-model-download]
                               [--prefetch-without-runtime] [--skip-wizard]
                               [--non-interactive] [--db-path DB_PATH]
-                              [--folder FOLDER]
+                              [--folder FOLDER] [-y] [--dry-run]
                               ID
 
 positional arguments:
@@ -3315,6 +3326,10 @@ options:
   --db-path DB_PATH     Path to local SQLite database file
   --folder FOLDER       Optional destination folder override (uses suggested
                         folder if omitted)
+  -y, --yes             Confirm moving the approved review item without
+                        prompting
+  --dry-run             Preview the approved review move without moving files
+                        or modifying the database
 ```
 
 ###### `review move`
@@ -3326,7 +3341,7 @@ usage: sortify review move [-h]
                            [--defer-model-download]
                            [--prefetch-without-runtime] [--skip-wizard]
                            [--non-interactive] [--db-path DB_PATH] --folder
-                           FOLDER
+                           FOLDER [-y] [--dry-run]
                            ID
 
 positional arguments:
@@ -3360,6 +3375,9 @@ options:
                         modal dialogs
   --db-path DB_PATH     Path to local SQLite database file
   --folder FOLDER       Destination folder relative to the item's workspace
+  -y, --yes             Confirm moving the review item without prompting
+  --dry-run             Preview the review move without moving files or
+                        modifying the database
 ```
 
 ###### `review dismiss`

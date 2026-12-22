@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "a9f9957070a62f04119dc0701325368221afac528c84db730dc469cd818dbb7c"
+    "checksum": "78b4be786b96c095d7d9b90559128a080f55bdcdf437af01d0cc31fdf57a8a68"
   },
   "classes": [
     {
@@ -819,6 +819,11 @@
           "annotation": "Any",
           "default": "None",
           "name": "settings"
+        },
+        {
+          "annotation": "bool",
+          "default": "False",
+          "name": "dry_run"
         }
       ],
       "returns": "dict[str, Any]"

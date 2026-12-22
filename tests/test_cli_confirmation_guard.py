@@ -1137,3 +1137,735 @@ def test_sort_tui_bypasses_headless_confirmation_guard(tmp_path, monkeypatch):
         handle_sort_command(args, settings)
     assert exc.value.code == 0
     assert launched == [str(tmp_path.resolve())]
+
+
+# ---------------------------------------------------------------------------
+# 8. Six file-moving CLI commands: drop, quarantine release, review approve/move,
+#    ledger reconcile, ledger retry (+ --reset-dead-letter)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["drop", "/tmp/sample.txt", "-y", "--dry-run"],
+        ["quarantine", "release", "job_1", "--yes", "--dry-run"],
+        ["review", "approve", "1", "-y", "--dry-run"],
+        ["review", "move", "1", "--folder", "Archive", "--yes", "--dry-run"],
+        ["ledger", "reconcile", "-y", "--dry-run"],
+        ["ledger", "retry", "--yes", "--dry-run"],
+    ],
+)
+def test_six_file_moving_commands_accept_yes_and_dry_run_flags(argv):
+    """All six file-moving CLI commands register -y/--yes and --dry-run via add_confirmation_args."""
+    parser = build_parser()
+    ns = parser.parse_args(argv)
+    assert ns.yes is True
+    assert ns.dry_run is True
+
+
+def test_drop_confirmation_guard_dry_run_block_cancel_yes_and_empty(
+    tmp_path, monkeypatch, capsys
+):
+    """drop enforces --dry-run, non-interactive exit 2, interactive decline exit 1, --yes, and skips empty plans."""
+    from app.main import handle_drop_command
+
+    app_dir = tmp_path / "app_state"
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
+    monkeypatch.delenv("NON_INTERACTIVE", raising=False)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+
+    ws = tmp_path / "drop_ws"
+    ws.mkdir()
+    doc = ws / "invoice_q4.txt"
+    doc.write_text("Quarterly invoice statement", encoding="utf-8")
+
+    dest = tmp_path / "drop_dest"
+    dest.mkdir()
+
+    settings_path = tmp_path / "settings.json"
+    seed = AppSettings(filepath=str(settings_path))
+    seed.KEYWORD_RULES = {"invoice": "Invoices"}
+    seed.flush()
+
+    parser = build_parser()
+
+    # 1. --dry-run JSON leaves file untouched and exits 0
+    monkeypatch.setattr("builtins.input", _forbid_input)
+    args_dry = parser.parse_args(
+        [
+            "drop",
+            str(doc),
+            "--dest-dir",
+            str(dest),
+            "--settings-file",
+            str(settings_path),
+            "--dry-run",
+            "--json",
+            "--decline-ai-consent",
+        ]
+    )
+    with pytest.raises(SystemExit) as exc:
+        handle_drop_command(args_dry, AppSettings(filepath=str(settings_path)))
+    assert exc.value.code == 0
+    dry_payload = json.loads(capsys.readouterr().out)
+    assert dry_payload["dry_run"] is True
+    assert dry_payload["would_move_count"] == 1
+    assert doc.exists()
+
+    # 2. --non-interactive without --yes exits 2 with CONFIRMATION_REQUIRED and moves nothing
+    args_ni = parser.parse_args(
+        [
+            "drop",
+            str(doc),
+            "--dest-dir",
+            str(dest),
+            "--settings-file",
+            str(settings_path),
+            "--non-interactive",
+            "--decline-ai-consent",
+        ]
+    )
+    settings_ni = AppSettings(filepath=str(settings_path))
+    apply_global_cli_flags(settings_ni, args_ni)
+    with pytest.raises(SystemExit) as exc:
+        handle_drop_command(args_ni, settings_ni)
+    assert exc.value.code == 2
+    assert CONFIRMATION_REQUIRED_CODE in capsys.readouterr().err
+    assert doc.exists()
+
+    # 3. Interactive TTY decline exits 1 and leaves file untouched
+    monkeypatch.setattr("builtins.input", lambda _: "n")
+    args_cancel = parser.parse_args(
+        [
+            "drop",
+            str(doc),
+            "--dest-dir",
+            str(dest),
+            "--settings-file",
+            str(settings_path),
+            "--decline-ai-consent",
+        ]
+    )
+    with pytest.raises(SystemExit) as exc:
+        handle_drop_command(args_cancel, AppSettings(filepath=str(settings_path)))
+    assert exc.value.code == 1
+    assert "Drop operation cancelled" in capsys.readouterr().err
+    assert doc.exists()
+
+    # 4. --yes executes drop move and exits 0
+    monkeypatch.setattr("builtins.input", _forbid_input)
+    args_yes = parser.parse_args(
+        [
+            "drop",
+            str(doc),
+            "--dest-dir",
+            str(dest),
+            "--settings-file",
+            str(settings_path),
+            "--yes",
+            "--json",
+            "--decline-ai-consent",
+        ]
+    )
+    with pytest.raises(SystemExit) as exc:
+        handle_drop_command(args_yes, AppSettings(filepath=str(settings_path)))
+    assert exc.value.code == 0
+    live_payload = json.loads(capsys.readouterr().out)
+    assert live_payload["status"] == "success"
+    assert live_payload["moved_count"] == 1
+    assert not doc.exists()
+    assert (dest / "Invoices" / "invoice_q4.txt").is_file()
+
+    # 5. Empty directory (0 planned actions) skips confirmation even in non-interactive mode
+    empty_dir = tmp_path / "empty_drop"
+    empty_dir.mkdir()
+    args_empty = parser.parse_args(
+        [
+            "drop",
+            str(empty_dir),
+            "--settings-file",
+            str(settings_path),
+            "--non-interactive",
+            "--json",
+            "--decline-ai-consent",
+        ]
+    )
+    settings_empty = AppSettings(filepath=str(settings_path))
+    apply_global_cli_flags(settings_empty, args_empty)
+    with pytest.raises(SystemExit) as exc:
+        handle_drop_command(args_empty, settings_empty)
+    assert exc.value.code == 0
+    empty_payload = json.loads(capsys.readouterr().out)
+    assert empty_payload["moved_count"] == 0
+
+
+def test_quarantine_release_confirmation_guard_and_dry_run(
+    tmp_path, monkeypatch, capsys
+):
+    """quarantine release supports --dry-run, blocks non-interactive without --yes, handles TTY cancel, and executes with --yes."""
+    from app.core.quarantine_interceptor import QuarantineInterceptorService
+    from app.core.services import acquire_services
+
+    monkeypatch.delenv("NON_INTERACTIVE", raising=False)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+
+    ws = tmp_path / "q_ws"
+    ws.mkdir()
+    src = ws / "report_draft.txt"
+    src.write_text("Quarterly report draft", encoding="utf-8")
+
+    db_path = tmp_path / "quarantine.db"
+    lease = acquire_services(db_path=str(db_path))
+    try:
+        db = lease.db
+        service = QuarantineInterceptorService(db=db)
+        staged_info = service.stage_incoming_file(
+            source_path=str(src), base_dir=str(ws)
+        )
+        job_id = staged_info["job_id"]
+        rec_initial = db.get_quarantine_record(job_id)
+        assert rec_initial is not None
+        initial_status = rec_initial["status"]
+        staged_path = Path(rec_initial["staged_filepath"])
+        assert staged_path.is_file()
+
+        release_dest = ws / "Released"
+        release_dest.mkdir()
+
+        parser = build_parser()
+        settings = AppSettings()
+
+        # 1. --dry-run JSON previews destination without moving file or updating DB
+        monkeypatch.setattr("builtins.input", _forbid_input)
+        args_dry = parser.parse_args(
+            [
+                "quarantine",
+                "release",
+                job_id,
+                "--dest-dir",
+                str(release_dest),
+                "--db-path",
+                str(db_path),
+                "--dry-run",
+                "--json",
+            ]
+        )
+        with pytest.raises(SystemExit) as exc:
+            handle_quarantine_command(args_dry, settings)
+        assert exc.value.code == 0
+        dry_data = json.loads(capsys.readouterr().out)
+        assert dry_data["status"] == "success"
+        assert dry_data["dry_run"] is True
+        assert dry_data["count"] == 1
+        assert dry_data["results"][0]["job_id"] == job_id
+        assert staged_path.is_file()
+        assert not (release_dest / "report_draft.txt").exists()
+        rec_after_dry = db.get_quarantine_record(job_id)
+        assert rec_after_dry is not None
+        assert rec_after_dry["status"] == initial_status
+
+        # 2. --non-interactive without --yes exits 2 with CONFIRMATION_REQUIRED
+        args_ni = parser.parse_args(
+            [
+                "quarantine",
+                "release",
+                job_id,
+                "--dest-dir",
+                str(release_dest),
+                "--db-path",
+                str(db_path),
+                "--non-interactive",
+            ]
+        )
+        ni_settings = AppSettings()
+        apply_global_cli_flags(ni_settings, args_ni)
+        with pytest.raises(SystemExit) as exc:
+            handle_quarantine_command(args_ni, ni_settings)
+        assert exc.value.code == 2
+        assert CONFIRMATION_REQUIRED_CODE in capsys.readouterr().err
+        assert staged_path.is_file()
+        rec_after_ni = db.get_quarantine_record(job_id)
+        assert rec_after_ni is not None
+        assert rec_after_ni["status"] == initial_status
+
+        # 3. Interactive TTY decline exits 1 and leaves staged file untouched
+        monkeypatch.setattr("builtins.input", lambda _: "n")
+        args_cancel = parser.parse_args(
+            [
+                "quarantine",
+                "release",
+                job_id,
+                "--dest-dir",
+                str(release_dest),
+                "--db-path",
+                str(db_path),
+            ]
+        )
+        with pytest.raises(SystemExit) as exc:
+            handle_quarantine_command(args_cancel, settings)
+        assert exc.value.code == 1
+        assert "Quarantine release cancelled" in capsys.readouterr().err
+        assert staged_path.is_file()
+
+        # 4. --yes releases the file and marks record RELEASED
+        monkeypatch.setattr("builtins.input", _forbid_input)
+        args_yes = parser.parse_args(
+            [
+                "quarantine",
+                "release",
+                job_id,
+                "--dest-dir",
+                str(release_dest),
+                "--db-path",
+                str(db_path),
+                "--yes",
+                "--json",
+            ]
+        )
+        with pytest.raises(SystemExit) as exc:
+            handle_quarantine_command(args_yes, settings)
+        assert exc.value.code == 0
+        live_data = json.loads(capsys.readouterr().out)
+        assert live_data["status"] == "success"
+        assert (release_dest / "report_draft.txt").is_file()
+        rec_after_yes = db.get_quarantine_record(job_id)
+        assert rec_after_yes is not None
+        assert rec_after_yes["status"] == "RELEASED"
+
+        # 5. Re-running on already-RELEASED item (0 eligible mutations) skips confirmation
+        args_noop = parser.parse_args(
+            [
+                "quarantine",
+                "release",
+                job_id,
+                "--dest-dir",
+                str(release_dest),
+                "--db-path",
+                str(db_path),
+                "--non-interactive",
+                "--json",
+            ]
+        )
+        noop_settings = AppSettings()
+        apply_global_cli_flags(noop_settings, args_noop)
+        with pytest.raises(SystemExit) as exc:
+            handle_quarantine_command(args_noop, noop_settings)
+        assert exc.value.code == 0
+    finally:
+        lease.close()
+
+
+def test_review_approve_and_move_confirmation_guards_and_dry_run(
+    tmp_path, monkeypatch, capsys
+):
+    """review approve and review move enforce --dry-run, non-interactive exit 2, TTY decline exit 1, and --yes."""
+    from app.cli.review_cli import handle_review_command
+    from app.core.pipeline import compute_review_file_hash
+    from app.core.services import acquire_services
+
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_state"))
+    monkeypatch.delenv("NON_INTERACTIVE", raising=False)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+
+    ws = tmp_path / "review_ws"
+    ws.mkdir()
+    f_approve = ws / "approve_doc.txt"
+    f_approve.write_text("Approve target content", encoding="utf-8")
+    f_move = ws / "move_doc.txt"
+    f_move.write_text("Move target content", encoding="utf-8")
+
+    db_path = tmp_path / "review_guard.db"
+    lease = acquire_services(db_path=str(db_path))
+    try:
+        it_approve, _ = lease.db.upsert_review_queue_item(
+            str(ws),
+            "approve_doc.txt",
+            compute_review_file_hash(str(f_approve)),
+            suggested_folder="Finance",
+            ambiguity_reason="low_similarity_outlier",
+            confidence=0.4,
+        )
+        it_move, _ = lease.db.upsert_review_queue_item(
+            str(ws),
+            "move_doc.txt",
+            compute_review_file_hash(str(f_move)),
+            suggested_folder=None,
+            ambiguity_reason="low_cohesion_cluster",
+            confidence=0.2,
+        )
+    finally:
+        lease.close()
+
+    parser = build_parser()
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+
+    for subcmd, item_id, extra_args, expected_folder, src_file in [
+        ("approve", it_approve["id"], [], "Finance", f_approve),
+        ("move", it_move["id"], ["--folder", "Legal"], "Legal", f_move),
+    ]:
+        # 1. --dry-run JSON leaves file in place and exits 0
+        monkeypatch.setattr("builtins.input", _forbid_input)
+        args_dry = parser.parse_args(
+            [
+                "review",
+                subcmd,
+                str(item_id),
+                *extra_args,
+                "--db-path",
+                str(db_path),
+                "--dry-run",
+                "--json",
+            ]
+        )
+        with pytest.raises(SystemExit) as exc:
+            handle_review_command(args_dry, settings)
+        assert exc.value.code == 0
+        dry_payload = json.loads(capsys.readouterr().out)
+        assert dry_payload["status"] == "success"
+        assert dry_payload["dry_run"] is True
+        assert dry_payload["destination_folder"] == expected_folder
+        assert src_file.is_file()
+        assert not (ws / expected_folder / src_file.name).exists()
+
+        # 2. --non-interactive without --yes exits 2 with CONFIRMATION_REQUIRED
+        args_ni = parser.parse_args(
+            [
+                "review",
+                subcmd,
+                str(item_id),
+                *extra_args,
+                "--db-path",
+                str(db_path),
+                "--non-interactive",
+            ]
+        )
+        ni_settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+        apply_global_cli_flags(ni_settings, args_ni)
+        with pytest.raises(SystemExit) as exc:
+            handle_review_command(args_ni, ni_settings)
+        assert exc.value.code == 2
+        assert CONFIRMATION_REQUIRED_CODE in capsys.readouterr().err
+        assert src_file.is_file()
+
+        # 3. Interactive TTY decline exits 1 and leaves file untouched
+        monkeypatch.setattr("builtins.input", lambda _: "n")
+        args_cancel = parser.parse_args(
+            [
+                "review",
+                subcmd,
+                str(item_id),
+                *extra_args,
+                "--db-path",
+                str(db_path),
+            ]
+        )
+        with pytest.raises(SystemExit) as exc:
+            handle_review_command(args_cancel, settings)
+        assert exc.value.code == 1
+        assert "Review move cancelled" in capsys.readouterr().err
+        assert src_file.is_file()
+
+        # 4. --yes executes move and exits 0
+        monkeypatch.setattr("builtins.input", _forbid_input)
+        args_yes = parser.parse_args(
+            [
+                "review",
+                subcmd,
+                str(item_id),
+                *extra_args,
+                "--db-path",
+                str(db_path),
+                "--yes",
+                "--json",
+            ]
+        )
+        with pytest.raises(SystemExit) as exc:
+            handle_review_command(args_yes, settings)
+        assert exc.value.code == 0
+        live_payload = json.loads(capsys.readouterr().out)
+        assert live_payload["status"] == "approved"
+        assert live_payload["destination_folder"] == expected_folder
+        assert not src_file.exists()
+        assert (ws / expected_folder / src_file.name).is_file()
+
+
+def test_ledger_reconcile_confirmation_guard_and_dry_run(tmp_path, monkeypatch, capsys):
+    """ledger reconcile classifies actions in --dry-run, enforces confirmation, and skips when 0 incomplete entries exist."""
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_state"))
+    monkeypatch.delenv("NON_INTERACTIVE", raising=False)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+
+    ws = tmp_path / "rec_ws"
+    ws.mkdir()
+
+    # 1. Pending move already at destination
+    dst_only = ws / "dest_only.txt"
+    dst_only.write_text("already moved", encoding="utf-8")
+
+    # 2. Displaced restoration (src exists, dst missing, displaced exists)
+    src_disp = ws / "src_disp.txt"
+    src_disp.write_text("source file", encoding="utf-8")
+    dst_disp = ws / "dst_disp.txt"
+    displaced_bak = ws / "dst_disp.txt.bak"
+    displaced_bak.write_text("original displaced content", encoding="utf-8")
+
+    # 3. Duplicate removal (src and dst both exist with identical content)
+    src_dup = ws / "src_dup.txt"
+    dst_dup = ws / "dst_dup.txt"
+    src_dup.write_text("identical duplicate payload", encoding="utf-8")
+    dst_dup.write_text("identical duplicate payload", encoding="utf-8")
+
+    db_path = str(tmp_path / "reconcile_guard.db")
+    ledger = MoveLedger(db_path=db_path, auto_init=True)
+    ledger.record_intent("sess_rec", str(ws / "src_only.txt"), str(dst_only))
+    seq_disp = ledger.record_intent("sess_rec", str(src_disp), str(dst_disp))
+    ledger.record_displacement("sess_rec", seq_disp, str(displaced_bak))
+    ledger.record_intent("sess_rec", str(src_dup), str(dst_dup))
+
+    parser = build_parser()
+    settings = AppSettings()
+
+    # 1. --dry-run JSON classifies all 3 actions without mutating disk or SQLite
+    monkeypatch.setattr("builtins.input", _forbid_input)
+    args_dry = parser.parse_args(
+        ["ledger", "reconcile", "--ledger-db", db_path, "--dry-run", "--json"]
+    )
+    with pytest.raises(SystemExit) as exc:
+        handle_ledger_command(args_dry, settings)
+    assert exc.value.code == 0
+    dry_data = json.loads(capsys.readouterr().out)
+    assert dry_data["status"] == "success"
+    assert dry_data["dry_run"] is True
+    assert dry_data["reconcilable_count"] == 3
+    assert dry_data["pending_moves_count"] == 1
+    assert dry_data["displaced_restorations_count"] == 1
+    assert dry_data["duplicate_removals_count"] == 1
+    assert displaced_bak.exists() and not dst_disp.exists()
+    assert dst_dup.exists()
+    assert len(ledger.get_pending_entries(include_failed=False)) == 3
+
+    # 2. --non-interactive without --yes exits 2 with CONFIRMATION_REQUIRED
+    args_ni = parser.parse_args(
+        ["ledger", "reconcile", "--ledger-db", db_path, "--non-interactive"]
+    )
+    ni_settings = AppSettings()
+    apply_global_cli_flags(ni_settings, args_ni)
+    with pytest.raises(SystemExit) as exc:
+        handle_ledger_command(args_ni, ni_settings)
+    assert exc.value.code == 2
+    assert CONFIRMATION_REQUIRED_CODE in capsys.readouterr().err
+    assert displaced_bak.exists() and not dst_disp.exists()
+    assert dst_dup.exists()
+    assert len(ledger.get_pending_entries(include_failed=False)) == 3
+
+    # 3. Interactive TTY decline exits 1 and mutates nothing
+    monkeypatch.setattr("builtins.input", lambda _: "n")
+    args_cancel = parser.parse_args(["ledger", "reconcile", "--ledger-db", db_path])
+    with pytest.raises(SystemExit) as exc:
+        handle_ledger_command(args_cancel, settings)
+    assert exc.value.code == 1
+    assert "Ledger reconciliation cancelled" in capsys.readouterr().err
+    assert displaced_bak.exists() and dst_dup.exists()
+
+    # 4. --yes executes reconciliation and mutates disk & SQLite
+    monkeypatch.setattr("builtins.input", _forbid_input)
+    args_yes = parser.parse_args(
+        ["ledger", "reconcile", "--ledger-db", db_path, "--yes", "--json"]
+    )
+    with pytest.raises(SystemExit) as exc:
+        handle_ledger_command(args_yes, settings)
+    assert exc.value.code == 0
+    live_data = json.loads(capsys.readouterr().out)
+    assert live_data["status"] == "success"
+    assert live_data["reconciled_count"] == 3
+    assert dst_disp.is_file() and not displaced_bak.exists()
+    assert not dst_dup.exists() and src_dup.is_file()
+    assert len(ledger.get_pending_entries(include_failed=False)) == 0
+
+    # 5. Re-running with 0 incomplete entries skips confirmation even in non-interactive mode
+    args_noop = parser.parse_args(
+        ["ledger", "reconcile", "--ledger-db", db_path, "--non-interactive", "--json"]
+    )
+    noop_settings = AppSettings()
+    apply_global_cli_flags(noop_settings, args_noop)
+    with pytest.raises(SystemExit) as exc:
+        handle_ledger_command(args_noop, noop_settings)
+    assert exc.value.code == 0
+    noop_data = json.loads(capsys.readouterr().out)
+    assert noop_data["reconciled_count"] == 0
+
+
+def test_ledger_retry_and_reset_dead_letter_confirmation_guards(
+    tmp_path, monkeypatch, capsys
+):
+    """ledger retry and --reset-dead-letter enforce --dry-run and confirmation, while --dead-letter stays read-only."""
+    from app.core import services
+    from app.core.db_conn import clear_connection_cache
+
+    app_dir = tmp_path / "app_retry_guard"
+    keys_dir = tmp_path / "keys_retry_guard"
+    app_dir.mkdir()
+    keys_dir.mkdir()
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
+    monkeypatch.setenv("SORTIFY_KEYS_DIR", str(keys_dir))
+    monkeypatch.delenv("NON_INTERACTIVE", raising=False)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    clear_connection_cache()
+
+    ws = tmp_path / "retry_ws"
+    ws.mkdir()
+    src = ws / "retry_doc.txt"
+    dst = ws / "Sorted" / "retry_doc.txt"
+    src.write_text("retry payload", encoding="utf-8")
+
+    try:
+        with services.acquire_services() as lease:
+            sid = lease.history.start_session(str(ws))
+            seq = lease.history.moves.record_intent(sid, str(src), str(dst))
+            lease.history.moves.record_retry_failure(
+                sid, seq, error="PermissionError: locked", max_retries=1
+            )
+
+        parser = build_parser()
+        settings = AppSettings()
+
+        # 1. --dead-letter is read-only and requires NO confirmation even in --non-interactive
+        monkeypatch.setattr("builtins.input", _forbid_input)
+        args_dl = parser.parse_args(
+            ["ledger", "retry", "--dead-letter", "--non-interactive", "--json"]
+        )
+        dl_settings = AppSettings()
+        apply_global_cli_flags(dl_settings, args_dl)
+        with pytest.raises(SystemExit) as exc:
+            handle_ledger_command(args_dl, dl_settings)
+        assert exc.value.code == 0
+        dl_data = json.loads(capsys.readouterr().out)
+        assert dl_data["dead_letter_count"] == 1
+
+        # 2. --reset-dead-letter --dry-run previews without mutating SQLite
+        args_reset_dry = parser.parse_args(
+            [
+                "ledger",
+                "retry",
+                "--reset-dead-letter",
+                "--session-id",
+                sid,
+                "--dry-run",
+                "--json",
+            ]
+        )
+        with pytest.raises(SystemExit) as exc:
+            handle_ledger_command(args_reset_dry, settings)
+        assert exc.value.code == 0
+        reset_dry_data = json.loads(capsys.readouterr().out)
+        assert reset_dry_data["status"] == "success"
+        assert reset_dry_data["dry_run"] is True
+        assert reset_dry_data["matching_count"] == 1
+        assert reset_dry_data["reset_count"] == 1
+        # Still dead-lettered in SQLite
+        with services.acquire_services() as lease:
+            still_dl = [
+                e
+                for e in lease.history.moves.get_pending_entries(
+                    session_id=sid, failed_only=True
+                )
+                if e.get("is_dead_letter")
+            ]
+            assert len(still_dl) == 1
+
+        # 3. --reset-dead-letter --non-interactive without --yes exits 2 with CONFIRMATION_REQUIRED
+        args_reset_ni = parser.parse_args(
+            [
+                "ledger",
+                "retry",
+                "--reset-dead-letter",
+                "--session-id",
+                sid,
+                "--non-interactive",
+            ]
+        )
+        ni_settings = AppSettings()
+        apply_global_cli_flags(ni_settings, args_reset_ni)
+        with pytest.raises(SystemExit) as exc:
+            handle_ledger_command(args_reset_ni, ni_settings)
+        assert exc.value.code == 2
+        assert CONFIRMATION_REQUIRED_CODE in capsys.readouterr().err
+
+        # 4. --reset-dead-letter interactive TTY decline exits 1
+        monkeypatch.setattr("builtins.input", lambda _: "n")
+        args_reset_cancel = parser.parse_args(
+            ["ledger", "retry", "--reset-dead-letter", "--session-id", sid]
+        )
+        with pytest.raises(SystemExit) as exc:
+            handle_ledger_command(args_reset_cancel, settings)
+        assert exc.value.code == 1
+        assert "Dead-letter reset cancelled" in capsys.readouterr().err
+
+        # 5. --reset-dead-letter --yes resets the dead-lettered entry
+        monkeypatch.setattr("builtins.input", _forbid_input)
+        args_reset_yes = parser.parse_args(
+            [
+                "ledger",
+                "retry",
+                "--reset-dead-letter",
+                "--session-id",
+                sid,
+                "--yes",
+                "--json",
+            ]
+        )
+        with pytest.raises(SystemExit) as exc:
+            handle_ledger_command(args_reset_yes, settings)
+        assert exc.value.code == 0
+        assert json.loads(capsys.readouterr().out)["reset_count"] == 1
+
+        # 6. ledger retry --non-interactive without --yes exits 2 with CONFIRMATION_REQUIRED
+        args_retry_ni = parser.parse_args(
+            ["ledger", "retry", "--session-id", sid, "--non-interactive"]
+        )
+        ni_retry_settings = AppSettings()
+        apply_global_cli_flags(ni_retry_settings, args_retry_ni)
+        with pytest.raises(SystemExit) as exc:
+            handle_ledger_command(args_retry_ni, ni_retry_settings)
+        assert exc.value.code == 2
+        assert CONFIRMATION_REQUIRED_CODE in capsys.readouterr().err
+        assert src.is_file() and not dst.exists()
+
+        # 7. ledger retry interactive TTY decline exits 1
+        monkeypatch.setattr("builtins.input", lambda _: "n")
+        args_retry_cancel = parser.parse_args(["ledger", "retry", "--session-id", sid])
+        with pytest.raises(SystemExit) as exc:
+            handle_ledger_command(args_retry_cancel, settings)
+        assert exc.value.code == 1
+        assert "Ledger retry cancelled" in capsys.readouterr().err
+        assert src.is_file() and not dst.exists()
+
+        # 8. ledger retry --yes executes the retry move
+        monkeypatch.setattr("builtins.input", _forbid_input)
+        args_retry_yes = parser.parse_args(
+            ["ledger", "retry", "--session-id", sid, "--yes", "--json"]
+        )
+        with pytest.raises(SystemExit) as exc:
+            handle_ledger_command(args_retry_yes, settings)
+        assert exc.value.code == 0
+        retry_live = json.loads(capsys.readouterr().out)
+        assert retry_live["status"] == "success"
+        assert retry_live["verified_count"] == 1
+        assert not src.exists() and dst.is_file()
+
+        # 9. ledger retry with 0 eligible entries skips confirmation even in --non-interactive
+        args_retry_noop = parser.parse_args(
+            ["ledger", "retry", "--session-id", sid, "--non-interactive", "--json"]
+        )
+        noop_retry_settings = AppSettings()
+        apply_global_cli_flags(noop_retry_settings, args_retry_noop)
+        with pytest.raises(SystemExit) as exc:
+            handle_ledger_command(args_retry_noop, noop_retry_settings)
+        assert exc.value.code == 0
+        assert json.loads(capsys.readouterr().out)["retried_count"] == 0
+    finally:
+        for graph in list(services._services.values()):
+            graph.worker.stop(stop_embeddings=False)
+        services._services.clear()
+        clear_connection_cache()

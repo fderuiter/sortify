@@ -619,6 +619,7 @@ def test_sort_scan_and_drop_accept_conflict_policy_overwrite(
         [
             "drop",
             str(drop_file),
+            "--yes",
             "--dest-dir",
             str(drop_dest),
             "--conflict-policy",

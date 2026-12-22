@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "c8650382f061f112ff76bf8b9ad0d119cada32dd159cdbd87b179ffc2735f34c"
+    "checksum": "ab406a1a9ae500b07e85d72fae6bf9f8f064977c416115ee6d99a91a46aa5167"
   },
   "classes": [
     {
@@ -107,6 +107,44 @@
               "annotation": "str",
               "default": "'restore'",
               "name": "disposition"
+            }
+          ],
+          "returns": "list[dict[str, Any]]"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "preview_release_quarantine_batch",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "list[str]",
+              "default": null,
+              "name": "job_ids"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "dest_dir"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "conflict_policy"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "allow_external"
+            },
+            {
+              "annotation": "Any",
+              "default": null,
+              "name": "**kwargs"
             }
           ],
           "returns": "list[dict[str, Any]]"
