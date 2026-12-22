@@ -1793,7 +1793,17 @@ class TreeViewMixin:
         render_ctx: _TreeRenderContext | None = None,
     ) -> int:
         """Recursively build tree nodes, filtering by search query if specified. Returns count of nodes added."""
+        from app.core.pipeline import is_ambiguous_plan_node
+
         added_count = 0
+        ambig_policy = (
+            str(
+                getattr(self.settings, "AMBIGUOUS_ROUTING_POLICY", "hold_in_place")
+                or "hold_in_place"
+            )
+            .strip()
+            .lower()
+        )
         if render_ctx is None:
             render_ctx = TreeViewMixin._create_render_context(
                 self,
@@ -1959,6 +1969,13 @@ class TreeViewMixin:
                 if is_collision:
                     label_parts.append(f"[COLLISION: {pol.upper()}]")
 
+                is_held_for_review = (
+                    ambig_policy != "move_to_folder"
+                    and is_ambiguous_plan_node(current_folder, file_info)
+                )
+                if is_held_for_review:
+                    label_parts.append("[HELD FOR REVIEW]")
+
                 label_parts.append(file_key)
                 if target_filename and target_filename != file_key:
                     label_parts.append(f"-> {target_filename}")
@@ -1983,6 +2000,7 @@ class TreeViewMixin:
                     "is_excluded": is_excluded,
                     "is_selected": is_selected,
                     "is_collision": is_collision,
+                    "is_held_for_review": is_held_for_review,
                     "conflict_policy": pol,
                     "target_path": target_path,
                     "routing_badge": routing_badge,

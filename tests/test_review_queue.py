@@ -719,3 +719,210 @@ def test_approve_review_item_respects_approved_quarantine_release(tmp_path: Path
         assert not (ws / "_Compliance_Quarantine" / "released_payroll.txt").exists()
     finally:
         lease.close()
+
+
+def test_project_plan_and_dry_run_preview_separate_held_items(tmp_path: Path):
+    """simulate_plan_preview and count_plan_actions report moved == 0 and held == 3 under hold_in_place."""
+    from app.core.pipeline import project_plan_for_ambiguous_policy
+    from app.core.plan_format import count_plan_actions, simulate_plan_preview
+
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    for fname in ("a.txt", "b.txt", "c.bin"):
+        (ws / fname).write_text("ambiguous content", encoding="utf-8")
+
+    plan = {
+        "Review Required": {
+            "a.txt": {
+                "__type__": "file",
+                "relative_source": "a.txt",
+                "source_path": str(ws / "a.txt"),
+                "requires_review": True,
+                "ambiguity_reason": "low_similarity_outlier",
+                "suggested_folder": "Finance",
+            },
+            "b.txt": {
+                "__type__": "file",
+                "relative_source": "b.txt",
+                "source_path": str(ws / "b.txt"),
+                "ambiguity_reason": "low_cohesion_cluster",
+            },
+        },
+        "Miscellaneous": {
+            "c.bin": {
+                "__type__": "file",
+                "relative_source": "c.bin",
+                "source_path": str(ws / "c.bin"),
+                "routed_by": "fallback",
+            },
+        },
+    }
+
+    exec_plan, held = project_plan_for_ambiguous_policy(
+        str(ws), plan, ambiguous_routing_policy="hold_in_place"
+    )
+    assert exec_plan == {}
+    assert len(held) == 3
+
+    counts_hold = count_plan_actions(
+        plan, base_dir=str(ws), ambiguous_routing_policy="hold_in_place"
+    )
+    assert counts_hold["moved"] == 0
+    assert counts_hold["held"] == 3
+
+    preview_hold = simulate_plan_preview(
+        str(ws), plan, conflict_policy="skip", ambiguous_routing_policy="hold_in_place"
+    )
+    assert preview_hold["would_move_count"] == 0
+    assert preview_hold["held_count"] == 3
+    assert len(preview_hold["held_items"]) == 3
+    assert preview_hold["lines"] == []
+
+    # Legacy move_to_folder preserves existing move behavior
+    counts_legacy = count_plan_actions(
+        plan, base_dir=str(ws), ambiguous_routing_policy="move_to_folder"
+    )
+    assert counts_legacy["moved"] == 3
+    assert counts_legacy["held"] == 0
+
+    preview_legacy = simulate_plan_preview(
+        str(ws),
+        plan,
+        conflict_policy="skip",
+        ambiguous_routing_policy="move_to_folder",
+    )
+    assert preview_legacy["would_move_count"] == 3
+    assert preview_legacy["held_count"] == 0
+    assert preview_legacy["held_items"] == []
+
+
+def test_dismiss_review_queue_item_rejects_non_pending_status(tmp_path: Path):
+    """dismiss_review_queue_item refuses to overwrite an already approved item."""
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    doc = ws / "approved_doc.txt"
+    doc.write_text("Approved content", encoding="utf-8")
+
+    db_path = tmp_path / "sortify.db"
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    lease = acquire_services(db_path=str(db_path))
+    try:
+        db = lease.db
+        item, _ = db.upsert_review_queue_item(
+            str(ws),
+            "approved_doc.txt",
+            compute_review_file_hash(str(doc)),
+            suggested_folder="Finance",
+            ambiguity_reason="low_similarity_outlier",
+            confidence=0.4,
+        )
+        approve_res = approve_review_queue_item(db, item["id"], settings=settings)
+        assert approve_res["ok"] is True
+
+        dismiss_res = dismiss_review_queue_item(db, item["id"])
+        assert dismiss_res["ok"] is False
+        assert "approved" in str(dismiss_res.get("error", "")).lower()
+
+        refreshed = db.get_review_queue_item(item["id"])
+        assert refreshed is not None
+        assert refreshed["status"] == "approved"
+    finally:
+        lease.close()
+
+
+def test_cli_prompt_mode_skip_and_custom_path_validation(
+    tmp_path: Path, monkeypatch, capsys
+):
+    """CLI prompt mode removes [s]kip files without queuing, rejects ../escape, and prunes nested buckets."""
+    import argparse
+    import sys
+
+    from app.main import handle_sort_command
+
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_dir"))
+    monkeypatch.delenv("NON_INTERACTIVE", raising=False)
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    f_skip = ws / "skip_me.txt"
+    f_skip.write_text("skip content", encoding="utf-8")
+    f_move = ws / "route_me.txt"
+    f_move.write_text("move content", encoding="utf-8")
+
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    settings.AMBIGUOUS_ROUTING_POLICY = "prompt"
+    settings.PROTECT_PROJECT_DIRS = False
+
+    nested_plan = {
+        "Review Required": {
+            "NestedBucket": {
+                "skip_me.txt": {
+                    "__type__": "file",
+                    "relative_source": "skip_me.txt",
+                    "source_path": str(f_skip),
+                    "requires_review": True,
+                    "ambiguity_reason": "low_similarity_outlier",
+                },
+                "route_me.txt": {
+                    "__type__": "file",
+                    "relative_source": "route_me.txt",
+                    "source_path": str(f_move),
+                    "requires_review": True,
+                    "ambiguity_reason": "low_cohesion_cluster",
+                },
+            }
+        }
+    }
+
+    args = argparse.Namespace(
+        directory=str(ws),
+        dest_dir=None,
+        dry_run=False,
+        json=False,
+        yes=True,
+        quiet=False,
+        non_interactive=False,
+        flush_trash=False,
+        export_report=None,
+        report_format=None,
+        tui=False,
+        interactive=False,
+    )
+
+    # First item -> 's' (skip); second item -> '../escape' (rejected) then 'Custom/Folder' (accepted)
+    answers = iter(["s", "../escape", "Custom/Folder"])
+
+    def _fake_input(_prompt: str = "") -> str:
+        return next(answers)
+
+    monkeypatch.setattr("builtins.input", _fake_input)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+
+    def _fake_plan(self, *_a, **_kw):
+        from app.core.pipeline import PipelineLifecycleState
+
+        self.transition_to(PipelineLifecycleState.PLANNED)
+        return nested_plan
+
+    with (
+        patch.object(SortPipeline, "plan", autospec=True, side_effect=_fake_plan),
+        patch("app.main.sys.exit") as mock_exit,
+    ):
+        handle_sort_command(args, settings)
+        mock_exit.assert_called_once_with(0)
+
+    stderr = capsys.readouterr().err
+    assert "Invalid target folder" in stderr
+
+    # Skipped file remains untouched and is NOT queued in review_queue
+    assert f_skip.is_file()
+    # Custom-routed file moved to Custom/Folder and pruned from nested bucket
+    assert not f_move.exists()
+    assert (ws / "Custom" / "Folder" / "route_me.txt").is_file()
+    assert not (ws / "Review Required").exists()
+
+    # Verify zero rows inserted into review_queue
+    sess = AppSession(settings, base_dir=str(ws))
+    try:
+        assert sess.db.list_review_queue_items(base_dir=str(ws), status="all") == []
+    finally:
+        sess.close()

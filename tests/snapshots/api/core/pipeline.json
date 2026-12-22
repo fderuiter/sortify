@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "78b4be786b96c095d7d9b90559128a080f55bdcdf437af01d0cc31fdf57a8a68"
+    "checksum": "4093697f72f7cfce8dab14f903c5216ede32f569c270f28b552a4fd6814a069f"
   },
   "classes": [
     {
@@ -961,6 +961,34 @@
         }
       ],
       "returns": "RollbackOutcome"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "project_plan_for_ambiguous_policy",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "base_dir"
+        },
+        {
+          "annotation": "Any",
+          "default": null,
+          "name": "plan"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "ambiguous_routing_policy"
+        },
+        {
+          "annotation": "Any",
+          "default": "None",
+          "name": "settings"
+        }
+      ],
+      "returns": "tuple[dict[str, Any], list[dict[str, Any]]]"
     },
     {
       "async": false,

@@ -220,3 +220,316 @@ async def test_tui_review_queue_workers_run_off_ui_thread_and_disable_controls(
                 assert dismiss_btn.disabled is False
     finally:
         lease.close()
+
+
+@pytest.mark.anyio
+async def test_tui_review_queue_clears_folder_input_preserves_cursor_and_opens_preview(
+    tmp_path: Path, monkeypatch
+):
+    """Sequential approvals clear #review-folder-input, Space preserves cursor row, and Preview opens read-only modal."""
+    from app.ui.modals.reports import ExtractionPreviewModal
+
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_dir"))
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    doc_a = ws / "item_a.txt"
+    doc_a.write_text("Invoice alpha details", encoding="utf-8")
+    doc_b = ws / "item_b.txt"
+    doc_b.write_text("Contract beta details", encoding="utf-8")
+
+    db_path = tmp_path / "tui_triage_hardening.db"
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    lease = acquire_services(db_path=str(db_path))
+    try:
+        db = lease.db
+        db.upsert_review_queue_item(
+            str(ws),
+            "item_a.txt",
+            compute_review_file_hash(str(doc_a)),
+            suggested_folder="General",
+            ambiguity_reason="low_similarity_outlier",
+            confidence=0.25,
+        )
+        db.upsert_review_queue_item(
+            str(ws),
+            "item_b.txt",
+            compute_review_file_hash(str(doc_b)),
+            suggested_folder="Legal/Contracts",
+            ambiguity_reason="low_cohesion_cluster",
+            confidence=0.41,
+        )
+
+        app = _ReviewModalTestApp(db=db, base_dir=str(ws), settings=settings)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await settle_tui(app, pilot)
+            modal = app.screen
+            assert isinstance(modal, ReviewQueueModal)
+
+            table = modal.query_one("#review-queue-table", DataTable)
+            assert table.row_count == 2
+
+            # Move cursor to row 1 and press Space -> cursor stays on row 1
+            table.focus()
+            table.move_cursor(row=1)
+            await pilot.pause()
+            assert table.cursor_row == 1
+            await pilot.press("space")
+            await pilot.pause()
+            assert table.cursor_row == 1
+            assert len(modal._selected_ids) == 1
+
+            # Untoggle row 1 and test read-only ExtractionPreviewModal
+            await pilot.press("space")
+            await pilot.pause()
+            assert table.cursor_row == 1
+            assert len(modal._selected_ids) == 0
+
+            modal.query_one("#btn-review-preview", Button).press()
+            await settle_tui(app, pilot)
+            assert isinstance(app.screen, ExtractionPreviewModal)
+            assert app.screen.read_only is True
+            app.pop_screen()
+            await settle_tui(app, pilot)
+            assert isinstance(app.screen, ReviewQueueModal)
+
+            # Move back to row 0 (item_a.txt), set custom folder, approve
+            table.move_cursor(row=0)
+            await pilot.pause()
+            folder_inp = modal.query_one("#review-folder-input", Input)
+            folder_inp.value = "Finance/Invoices"
+            modal.query_one("#btn-review-approve", Button).press()
+            await settle_tui(app, pilot)
+
+            assert (ws / "Finance" / "Invoices" / "item_a.txt").is_file()
+            # Input MUST be cleared so item_b uses its own suggested_folder
+            assert folder_inp.value == ""
+
+            # Approve item_b without typing a custom folder -> routes to Legal/Contracts
+            modal.query_one("#btn-review-approve", Button).press()
+            await settle_tui(app, pilot)
+
+            assert (ws / "Legal" / "Contracts" / "item_b.txt").is_file()
+            assert not (ws / "Finance" / "Invoices" / "item_b.txt").exists()
+    finally:
+        lease.close()
+
+
+@pytest.mark.anyio
+async def test_tui_review_queue_surfaces_all_bulk_errors_and_warns_non_pending(
+    tmp_path: Path, monkeypatch
+):
+    """ReviewQueueModal surfaces all bulk errors (not just errors[0]) and warns on non-pending clicks."""
+    from textual.widgets import Select
+
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_dir"))
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    doc1 = ws / "err1.txt"
+    doc1.write_text("One", encoding="utf-8")
+    doc2 = ws / "err2.txt"
+    doc2.write_text("Two", encoding="utf-8")
+
+    db_path = tmp_path / "tui_errors.db"
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    lease = acquire_services(db_path=str(db_path))
+    try:
+        db = lease.db
+        it1, _ = db.upsert_review_queue_item(
+            str(ws),
+            "err1.txt",
+            compute_review_file_hash(str(doc1)),
+            suggested_folder="Finance",
+            ambiguity_reason="low_similarity_outlier",
+            confidence=0.2,
+        )
+        it2, _ = db.upsert_review_queue_item(
+            str(ws),
+            "err2.txt",
+            compute_review_file_hash(str(doc2)),
+            suggested_folder="Legal",
+            ambiguity_reason="low_cohesion_cluster",
+            confidence=0.2,
+        )
+
+        notifications: list[tuple[str, str]] = []
+
+        app = _ReviewModalTestApp(db=db, base_dir=str(ws), settings=settings)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await settle_tui(app, pilot)
+            modal = app.screen
+            assert isinstance(modal, ReviewQueueModal)
+
+            orig_notify = modal.notify
+
+            def _capture_notify(message: str, **kwargs) -> None:
+                notifications.append((str(message), str(kwargs.get("severity", ""))))
+                orig_notify(message, **kwargs)
+
+            monkeypatch.setattr(modal, "notify", _capture_notify)
+
+            # Bulk approve with two distinct failures -> BOTH errors must appear
+            modal._selected_ids = {int(it1["id"]), int(it2["id"])}
+            modal._render_table()
+            await pilot.pause()
+
+            with patch(
+                "app.ui.modals.review_queue.approve_review_queue_item",
+                side_effect=[
+                    {"ok": False, "error": "First failure reason"},
+                    {"ok": False, "error": "Second failure reason"},
+                ],
+            ):
+                modal.query_one("#btn-review-approve", Button).press()
+                await settle_tui(app, pilot)
+
+            err_messages = [m for m, sev in notifications if sev == "error"]
+            assert any(
+                "First failure reason" in m and "Second failure reason" in m
+                for m in err_messages
+            )
+
+            # Mark item 1 dismissed, switch filter to 'dismissed', click Approve & Dismiss -> warning
+            db.update_review_queue_status(it1["id"], "dismissed")
+            modal._selected_ids.clear()
+            sel = modal.query_one("#review-status-filter", Select)
+            sel.value = "dismissed"
+            await settle_tui(app, pilot)
+
+            notifications.clear()
+            modal.query_one("#btn-review-approve", Button).press()
+            await pilot.pause()
+            assert any(
+                sev == "warning" and "not pending" in m.lower()
+                for m, sev in notifications
+            )
+
+            notifications.clear()
+            modal.query_one("#btn-review-dismiss", Button).press()
+            await pilot.pause()
+            assert any(
+                sev == "warning" and "not pending" in m.lower()
+                for m, sev in notifications
+            )
+    finally:
+        lease.close()
+
+
+@pytest.mark.anyio
+async def test_tui_settings_modal_exposes_and_persists_ambiguous_routing_policy(
+    tmp_path: Path, monkeypatch
+):
+    """SettingsModal displays AMBIGUOUS_ROUTING_POLICY options and returns updated policy on save."""
+    from textual.widgets import Select
+
+    from app.ui.modals.settings import SettingsModal
+
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_dir"))
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    settings.AMBIGUOUS_ROUTING_POLICY = "hold_in_place"
+
+    saved_results: list[dict | None] = []
+
+    class _SettingsHostApp(App[None]):
+        def compose(self) -> ComposeResult:
+            yield Static("Host", id="host-root")
+
+        def on_mount(self) -> None:
+            self.push_screen(
+                SettingsModal(settings),
+                callback=lambda res: saved_results.append(res),
+            )
+
+    app = _SettingsHostApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await settle_tui(app, pilot)
+        modal = app.screen
+        assert isinstance(modal, SettingsModal)
+
+        sel = modal.query_one("#select-ambiguous-routing-policy", Select)
+        option_vals = [val for _lbl, val in sel._options if val != Select.NULL]
+        assert "hold_in_place" in option_vals
+        assert "prompt" in option_vals
+        assert "move_to_folder" in option_vals
+        assert sel.value == "hold_in_place"
+
+        sel.value = "prompt"
+        await pilot.pause()
+        modal.query_one("#btn-save", Button).press()
+        await settle_tui(app, pilot)
+
+        assert saved_results and isinstance(saved_results[0], dict)
+        assert saved_results[0]["AMBIGUOUS_ROUTING_POLICY"] == "prompt"
+
+
+def test_tree_view_shows_held_for_review_badge_under_hold_policy(tmp_path: Path):
+    """TreeViewMixin._build_tree_nodes adds [HELD FOR REVIEW] under hold_in_place and omits it under move_to_folder."""
+    from typing import Any, cast
+
+    from app.ui.mixins.tree_view import TreeViewMixin
+
+    class _FakeTreeNode:
+        def __init__(self, label: str = "root", data: dict[str, Any] | None = None):
+            self.label = label
+            self.data: dict[str, Any] = data if data is not None else {}
+            self.children: list[_FakeTreeNode] = []
+
+        def add_leaf(
+            self, label: Any, data: dict[str, Any] | None = None
+        ) -> _FakeTreeNode:
+            child = _FakeTreeNode(str(label), data=data)
+            self.children.append(child)
+            return child
+
+        def add(
+            self,
+            label: Any,
+            data: dict[str, Any] | None = None,
+            expand: bool = False,
+        ) -> _FakeTreeNode:
+            child = _FakeTreeNode(str(label), data=data)
+            self.children.append(child)
+            return child
+
+    class _TreeHost(TreeViewMixin):
+        def __init__(self, settings: AppSettings, base_dir: str) -> None:
+            self.settings = settings
+            self.base_dir = base_dir
+            self.locked_files: set[str] = set()
+            self._ratings_cache: dict[str, str] = {}
+            self.excluded_paths: set[str] = set()
+            self.selected_paths: set[str] = set()
+            self.simulation_results: dict[str, Any] = {}
+            self._tree_expansion_memory: dict[str, bool] | None = {}
+            self._visual_anchor = None
+            self._visual_active = False
+
+    def _run_build(policy: str) -> _FakeTreeNode:
+        settings = AppSettings(filepath=str(tmp_path / f"settings_{policy}.json"))
+        settings.AMBIGUOUS_ROUTING_POLICY = policy
+        host: Any = _TreeHost(settings=settings, base_dir=str(tmp_path))
+        root = _FakeTreeNode("root")
+        node_dict: dict[str, Any] = {
+            "outlier.txt": {
+                "__type__": "file",
+                "relative_source": "outlier.txt",
+                "source_path": str(tmp_path / "outlier.txt"),
+                "requires_review": True,
+                "ambiguity_reason": "low_similarity_outlier",
+            }
+        }
+        host._build_tree_nodes(
+            node_dict,
+            cast(Any, root),
+            "Review Required",
+        )
+        return root
+
+    root_hold = _run_build("hold_in_place")
+    assert len(root_hold.children) == 1
+    assert "[HELD FOR REVIEW]" in root_hold.children[0].label
+    assert root_hold.children[0].data["is_held_for_review"] is True
+
+    root_legacy = _run_build("move_to_folder")
+    assert len(root_legacy.children) == 1
+    assert "[HELD FOR REVIEW]" not in root_legacy.children[0].label
+    assert root_legacy.children[0].data["is_held_for_review"] is False

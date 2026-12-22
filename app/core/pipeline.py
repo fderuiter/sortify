@@ -1461,9 +1461,11 @@ class SortPipeline(LifecycleTelemetryMixin):
 
             exec_plan = plan
             held_items: list[dict[str, Any]] = []
-            if effective_ambig_policy != "move_to_folder" and isinstance(plan, dict):
-                exec_plan, held_candidates = extract_ambiguous_items(
-                    effective_base, plan
+            if isinstance(plan, dict):
+                exec_plan, held_candidates = project_plan_for_ambiguous_policy(
+                    effective_base,
+                    plan,
+                    ambiguous_routing_policy=effective_ambig_policy,
                 )
                 if held_candidates:
                     held_items = record_held_items(
@@ -3285,6 +3287,41 @@ def extract_ambiguous_items(
     return executable_plan, held_candidates
 
 
+def project_plan_for_ambiguous_policy(
+    base_dir: str,
+    plan: Any,
+    *,
+    ambiguous_routing_policy: str | None = None,
+    settings: Any = None,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Project ``plan`` into ``(executable_plan, held_candidates)`` under ``AMBIGUOUS_ROUTING_POLICY``.
+
+    When the effective policy is ``move_to_folder``, returns the unwrapped plan as-is
+    with an empty held list so legacy fallback folder routing is preserved. For
+    ``hold_in_place`` and ``prompt``, delegates to ``extract_ambiguous_items``.
+    """
+    raw_plan = (
+        plan.plan if hasattr(plan, "plan") and isinstance(plan.plan, dict) else plan
+    )
+    if not isinstance(raw_plan, dict):
+        return {}, []
+
+    raw_policy = (
+        ambiguous_routing_policy
+        if ambiguous_routing_policy is not None
+        and str(ambiguous_routing_policy).strip()
+        else (
+            getattr(settings, "AMBIGUOUS_ROUTING_POLICY", "hold_in_place")
+            if settings is not None
+            else "hold_in_place"
+        )
+    )
+    effective_policy = str(raw_policy or "hold_in_place").strip().lower()
+    if effective_policy == "move_to_folder":
+        return raw_plan, []
+    return extract_ambiguous_items(base_dir, raw_plan)
+
+
 def record_held_items(
     db: Any,
     base_dir: str,
@@ -3731,6 +3768,15 @@ def dismiss_review_queue_item(db: Any, item_id: int) -> dict[str, Any]:
         return {
             "ok": False,
             "error": f"Review item #{item_id} was not found.",
+        }
+    if item.get("status") != "pending":
+        return {
+            "ok": False,
+            "error": (
+                f"Review item #{item_id} is already '{item.get('status')}' "
+                f"and cannot be dismissed."
+            ),
+            "item": item,
         }
     updated = db.update_review_queue_status(int(item_id), "dismissed")
     return {

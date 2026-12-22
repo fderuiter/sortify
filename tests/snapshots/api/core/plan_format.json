@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "732112b2925509304bd8fd36f858f2c518e73026f9f0d3a072bf6e33e79ee455"
+    "checksum": "363631666f7c2412a6ad1aae8d35f3bb2849890ac0574f60b835f683e191cc6b"
   },
   "classes": [],
   "functions": [
@@ -36,6 +36,16 @@
           "annotation": "dict[str, Any] | Any | None",
           "default": null,
           "name": "plan"
+        },
+        {
+          "annotation": "str",
+          "default": "''",
+          "name": "base_dir"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "ambiguous_routing_policy"
         }
       ],
       "returns": "dict[str, int]"
@@ -208,6 +218,11 @@
           "annotation": "str",
           "default": "'skip'",
           "name": "conflict_policy"
+        },
+        {
+          "annotation": "str",
+          "default": "'hold_in_place'",
+          "name": "ambiguous_routing_policy"
         }
       ],
       "returns": "dict[str, Any]"
