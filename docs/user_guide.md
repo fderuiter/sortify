@@ -51,7 +51,7 @@ The wizard opens automatically on first launch of `sortify`:
 1. **AI Consent & Live Model Status**: Use `[Tab]` / `[Shift+Tab]` to focus the AI Consent switch (`#switch-consent`), then press `[Space]` or `[Enter]` to toggle consent. The wizard inspects your local model directory and ONNX Runtime availability on launch and shows whether semantic AI is **Verified** (`[AI: Active]`), **Downloading**, **Missing**, or in `[AI: Fallback]` when `smart-autosorter[ml]` (`onnxruntime`) is not installed (`#lbl-wizard-model-status`).
 2. **Proxy & Deferred Download Options**: Optionally enter a corporate HTTP/HTTPS proxy URL (`#input-wizard-proxy`) or check **Defer model download (metered or offline network)** (`#chk-defer-download`) to skip background transfers and sort immediately using offline keyword/TF-IDF rules.
 3. **Workspace Directory & Quick Presets**: Enter the target directory path (`#input-dir`), or choose a quick preset button:
-   - **Demo Workspace**: creates `sandbox/demo_workspace` and automatically enables **Generate Sample Documents** (`#chk-sample-corpus`) so finishing setup renders a non-empty sorting plan immediately.
+   - **Demo Workspace**: creates `~/.autosorter/demo_workspace` (or `$AUTOSORTER_APP_DIR/demo_workspace`), automatically enables **Generate Sample Documents** (`#chk-sample-corpus`), and selects all 10 built-in starter packs as active scoped rules so finishing setup renders a populated sorting plan immediately.
    - **Downloads**: selects your user `~/Downloads` directory, expands the starter rule packs section, and suggests 3 Downloads starter packs (14 rules: `Media & Downloads`, `Screenshots & Captures`, and `Installers & Packages`) staged disabled for review (`#chk-wizard-stage-disabled`).
    - **Documents**: selects your user `~/Documents` directory, expands the starter rule packs section, and suggests 6 Documents starter packs (26 rules: `Financial & Tax Documents`, `Medical & Health Records`, `Legal & Contracts`, `Personal Admin & Utilities`, `Work & Projects`, and `Office & HR Records`) staged disabled for review (`#chk-wizard-stage-disabled`).
 4. **Opt-In Starter Rule Templates, Disabled Staging & Live Rule Counter**: All ten built-in starter rule template packs (`Media & Downloads`, `Developer Workspace`, `Screenshots & Captures`, `Installers & Packages`, `Financial & Tax Documents`, `Medical & Health Records`, `Legal & Contracts`, `Personal Admin & Utilities`, `Work & Projects`, and `Office & HR Records`) start unchecked on clean profiles so no rules are added unless you select them. **Stage new starter rules disabled for review** (`#chk-wizard-stage-disabled`) is unchecked by default for manual pack selections—and automatically checked when choosing the **Downloads** or **Documents** quick presets unless you uncheck it—so you can review preset suggestions in Active Rule Manager before enabling them. Checking packs updates the pinned rule counter and target preview (`#lbl-wizard-rule-summary`) above **Finish & Save** in real time. Select **Try Interactive Sample Playground** (`#btn-open-playground`) to preview sample documents and test how starter packs change live classification predictions before saving.
@@ -98,7 +98,7 @@ sortify quarantine dismiss <JOB_ID ...> [--restore-source | --trash] [--yes] [--
 
 ### From the command line
 ```bash
-sortify --demo                              # seed sandbox/demo_workspace and run an undoable demo sort
+sortify --demo                              # seed ~/.autosorter/demo_workspace and run an undoable demo sort
 sortify scan ~/Downloads                    # print the proposed folder tree (top-level files by default)
 sortify scan ~/Downloads --max-depth 2      # include nested subfolders up to 2 levels deep
 sortify scan ~/Downloads --json             # the same plan + scan_diagnostics as JSON, for scripts
@@ -123,7 +123,7 @@ Transient sort-override options for `sort`, `scan`, `drop`, `daemon start`, and 
 - `--duplicates off|review|skip|stage|trash` and `--detect-original-by`: byte-identical duplicate handling and survivor selection.
 - `--contextual-renaming` / `--no-contextual-renaming`: toggle AI contextual file renaming for the run.
 - `--export-report FILE --report-format html|json`: save an audit report of the run.
-- `--preset demo|downloads|documents` (on `sort` and `scan`): use a standard folder instead of naming one (`demo` seeds `sandbox/demo_workspace` with sample files whenever that folder is missing or empty, without overwriting existing user files).
+- `--preset demo|downloads|documents` (on `sort` and `scan`): use a standard folder instead of naming one (`demo` seeds `~/.autosorter/demo_workspace`—or `$AUTOSORTER_APP_DIR/demo_workspace`—with sample files whenever that folder is missing or empty, without overwriting existing user files).
 
 ## Command Palette
 <a id="command-palette"></a>

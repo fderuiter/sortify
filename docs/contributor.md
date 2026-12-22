@@ -36,7 +36,7 @@ To help new developers see the end-to-end data flow without reading the source, 
 
 ### Running the Demo
 
-The demo seeds sample documents into `sandbox/demo_workspace` whenever that folder is missing or empty (leaving any existing user files untouched), executes real file moves into topic subfolders, prints the resulting folder tree to `stdout` (or structured JSON when `--json` is passed), and records an undoable session in the app store so `uv run sortify undo --latest` restores the files.
+The demo seeds sample documents into `~/.autosorter/demo_workspace` (or `$AUTOSORTER_APP_DIR/demo_workspace`) whenever that folder is missing or empty (leaving any existing user files untouched), executes real file moves into topic subfolders, prints the resulting folder tree to `stdout` (or structured JSON when `--json` is passed), and records an undoable session in the app store so `uv run sortify undo --latest` restores the files.
 
 To run the demo and undo it, use:
 

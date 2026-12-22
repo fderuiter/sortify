@@ -2990,8 +2990,10 @@ class DirectorySelectModal(
 
     @on(Button.Pressed, "#preset-demo")
     def action_demo(self) -> None:
-        """Stage sandbox demo workspace preset in memory without writing to disk."""
-        path = os.path.abspath("sandbox/demo_workspace")
+        """Stage app-dir demo workspace preset in memory without writing to disk."""
+        from app.demo import get_demo_workspace_dir
+
+        path = str(get_demo_workspace_dir())
         if os.path.exists(path):
             err = self._validate_directory_path(path, settings=self.settings)
             if err:
@@ -3049,7 +3051,7 @@ class DirectorySelectModal(
             self._update_sources_widget()
 
         if self.selected_sources:
-            from app.core.sample_corpus import generate_sample_corpus
+            from app.demo import bootstrap_demo_workspace
             from app.ui.notifications import notify
 
             for source in list(self.selected_sources):
@@ -3082,14 +3084,24 @@ class DirectorySelectModal(
                         return
 
                     try:
-                        generate_sample_corpus(source, overwrite=False)
-                        sample_msg = f"Generated sample corpus documents in '{source}'."
-                        self.announce(sample_msg)
-                        notify(sample_msg, type="info")
-                    except FileExistsError:
-                        reuse_msg = f"Using the existing sample dataset in '{source}'."
-                        self.announce(reuse_msg)
-                        notify(reuse_msg, type="info")
+                        _, seeded_files = bootstrap_demo_workspace(
+                            self.settings,
+                            source,
+                            activate_packs=True,
+                            save_settings=True,
+                        )
+                        if seeded_files:
+                            sample_msg = (
+                                f"Generated sample corpus documents in '{source}'."
+                            )
+                            self.announce(sample_msg)
+                            notify(sample_msg, type="info")
+                        else:
+                            reuse_msg = (
+                                f"Using the existing sample dataset in '{source}'."
+                            )
+                            self.announce(reuse_msg)
+                            notify(reuse_msg, type="info")
                     except Exception as exc:
                         logger.error(
                             f"Failed to generate sample corpus in '{source}': {exc}"

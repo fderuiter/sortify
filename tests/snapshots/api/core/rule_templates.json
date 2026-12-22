@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "dae496f8899449d591d967f8db0eeee3c78754d0642c948f5b9f742a5267ad54"
+    "checksum": "97f329e78f0528e812f73ef21c4f6d30ffe321ecab0038ca4c49fc4fdab22e32"
   },
   "classes": [
     {
@@ -113,6 +113,11 @@
           "annotation": "dict[str, str] | None",
           "default": "None",
           "name": "resolutions"
+        },
+        {
+          "annotation": "bool",
+          "default": "True",
+          "name": "persist"
         }
       ],
       "returns": "tuple[dict[str, str], list[dict[str, Any]]]"

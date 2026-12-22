@@ -401,10 +401,12 @@ def get_starter_template_by_id(pack_id: str) -> StarterTemplatePack | None:
 
 
 def get_recommended_starter_pack_ids(preset: str) -> list[str]:
-    """Return starter template pack IDs recommended for a workspace preset (e.g. 'downloads')."""
+    """Return starter template pack IDs recommended for a workspace preset (e.g. 'downloads', 'demo')."""
     preset_low = str(preset or "").strip().lower()
     if not preset_low:
         return []
+    if preset_low == "demo":
+        return [pack.id for pack in BUILTIN_STARTER_TEMPLATES]
     return [
         pack.id
         for pack in BUILTIN_STARTER_TEMPLATES
@@ -751,6 +753,7 @@ def apply_starter_templates(
     stage_disabled: bool = False,
     default_strategy: str = "keep_existing",
     resolutions: dict[str, str] | None = None,
+    persist: bool = True,
 ) -> tuple[dict[str, str], list[dict[str, Any]]]:
     """Merge selected starter template packs into settings via ``ImportResult`` without overwriting custom rules.
 
@@ -762,6 +765,9 @@ def apply_starter_templates(
             and newly added policies with ``enabled=False``.
         default_strategy: Bulk conflict resolution strategy (defaults to ``'keep_existing'``).
         resolutions: Optional per-rule conflict resolution overrides.
+        persist: When True (default), save changes to ``settings.json``. When False,
+            merge starter templates into the in-memory settings object only without
+            writing ``settings.json``.
 
     Returns
     -------
@@ -781,9 +787,10 @@ def apply_starter_templates(
         default_strategy=default_strategy,
         import_disabled=stage_disabled,
         force_enable=not stage_disabled,
+        persist=persist,
     )
 
-    if hasattr(target_settings, "_save"):
+    if persist and hasattr(target_settings, "_save"):
         target_settings._save()
 
     return new_keywords, new_policies

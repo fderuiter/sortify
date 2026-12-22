@@ -492,6 +492,14 @@ def test_wizard_demo_preset_auto_enables_sample_corpus_and_renders_non_empty_pla
 
     from textual.widgets import Button, Checkbox, Input, Tree
 
+    from app.core.rule_templates import (
+        BUILTIN_STARTER_TEMPLATES,
+        get_recommended_starter_pack_ids,
+    )
+    from app.demo import get_demo_workspace_dir
+
+    app_dir = tmp_path / "app_state"
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
     monkeypatch.chdir(tmp_path)
 
     async def _test():
@@ -501,18 +509,30 @@ def test_wizard_demo_preset_auto_enables_sample_corpus_and_renders_non_empty_pla
         async with app.run_test() as pilot:
             modal = WizardModal(settings)
             app.push_screen(modal)
-            await pilot.pause(0.05)
+            await settle_tui(app, pilot)
 
             chk_sample = modal.query_one("#chk-sample-corpus", Checkbox)
             assert chk_sample.value is False
 
             # Choose Demo Workspace preset
             modal.query_one("#preset-demo", Button).press()
-            await pilot.pause(0.05)
+            await settle_tui(app, pilot)
 
             assert chk_sample.value is True
             demo_dir = modal.query_one("#input-dir", Input).value
-            assert demo_dir.endswith(os.path.join("sandbox", "demo_workspace"))
+            assert demo_dir == str(get_demo_workspace_dir())
+            assert not (tmp_path / "sandbox" / "demo_workspace").exists()
+
+            # All 10 built-in starter packs should be selected and active (not staged disabled)
+            demo_packs = get_recommended_starter_pack_ids("demo")
+            assert len(demo_packs) == len(BUILTIN_STARTER_TEMPLATES) == 10
+            for pack_id in demo_packs:
+                assert (
+                    modal.query_one(f"#chk-template-{pack_id}", Checkbox).value is True
+                )
+            assert (
+                modal.query_one("#chk-wizard-stage-disabled", Checkbox).value is False
+            )
 
             # Finish setup and wait for workspace scan to populate non-empty plan tree
             modal.query_one("#btn-finish", Button).press()
@@ -526,6 +546,16 @@ def test_wizard_demo_preset_auto_enables_sample_corpus_and_renders_non_empty_pla
             tree = app.query_one("#plan-tree", Tree)
             node_labels = [str(child.label) for child in tree.root.children]
             assert not any("Empty Workspace" in lbl for lbl in node_labels)
+
+            # Verify 29 active keyword rules and 16 active policies scoped to demo folder; globals untouched
+            scoped_demo = settings.for_folder(demo_dir, fallback_to_global=False)
+            assert len(scoped_demo.KEYWORD_RULES) == 29
+            assert len(scoped_demo.POLICIES) == 16
+            assert all(
+                p.get("enabled", True) is not False for p in scoped_demo.POLICIES
+            )
+            assert settings.KEYWORD_RULES == {}
+            assert settings.POLICIES == []
 
     asyncio.run(_test())
 

@@ -254,7 +254,8 @@ def test_headless_commands_probe_unavailable_keyring_at_most_once(
         assert not (home_dir / ".autosorter").exists()
         assert not (home_dir / ".sortify").exists()
         assert list(home_dir.iterdir()) == []
-        assert (work_dir / "sandbox" / "demo_workspace").is_dir()
+        assert (work_dir / "app_state" / "demo_workspace").is_dir()
+        assert not (work_dir / "sandbox" / "demo_workspace").exists()
 
 
 def test_simulated_25s_dbus_timeout_bounded_to_2s_in_demo(tmp_path: Path) -> None:
@@ -332,7 +333,8 @@ def test_simulated_25s_dbus_timeout_bounded_to_2s_in_demo(tmp_path: Path) -> Non
     assert metrics["elapsed"] < 20.0
     assert wall_elapsed < 22.0
     assert list(home_dir.iterdir()) == []
-    assert (demo_cwd / "sandbox" / "demo_workspace").is_dir()
+    assert (tmp_path / "app_state" / "demo_workspace").is_dir()
+    assert not (demo_cwd / "sandbox" / "demo_workspace").exists()
 
 
 def test_fresh_sandbox_auto_seeds_honors_quiet_no_color_and_resets_keys(

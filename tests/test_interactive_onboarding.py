@@ -49,9 +49,13 @@ def test_interactive_scan_displays_guided_setup_prompt():
 
 @pytest.mark.xdist_group(name="interactive_onboarding")
 def test_select_demo_preset_from_prompt(tmp_path, monkeypatch):
-    """Verify selecting Demo Workspace preset from prompt sets workspace path to sandbox/demo_workspace."""
+    """Verify selecting Demo Workspace preset from prompt sets workspace path to app-dir demo_workspace."""
+    from app.demo import get_demo_workspace_dir
+
+    app_dir = tmp_path / "app_state"
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
     monkeypatch.chdir(tmp_path)
-    demo_dir = tmp_path / "sandbox" / "demo_workspace"
+    demo_dir = get_demo_workspace_dir()
     create_sample_corpus(demo_dir)
 
     code, stdout, stderr = run_interactive_cli(
@@ -61,13 +65,18 @@ def test_select_demo_preset_from_prompt(tmp_path, monkeypatch):
     data = extract_json(stdout)
     assert data["status"] == "success"
     assert Path(data["target_directory"]).resolve() == demo_dir.resolve()
+    assert not (tmp_path / "sandbox" / "demo_workspace").exists()
 
 
 @pytest.mark.xdist_group(name="interactive_onboarding")
 def test_select_demo_preset_by_name(tmp_path, monkeypatch):
     """Verify entering 'demo' string selects Demo Workspace preset."""
+    from app.demo import get_demo_workspace_dir
+
+    app_dir = tmp_path / "app_state"
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
     monkeypatch.chdir(tmp_path)
-    demo_dir = tmp_path / "sandbox" / "demo_workspace"
+    demo_dir = get_demo_workspace_dir()
     create_sample_corpus(demo_dir)
 
     code, stdout, stderr = run_interactive_cli(

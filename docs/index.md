@@ -24,7 +24,7 @@ Install from PyPI in an isolated environment with [uv](https://docs.astral.sh/uv
 ```bash
 uv tool install smart-autosorter
 # or: pipx install smart-autosorter
-# or run the offline demo once without installing:
+# or run the offline demo once without installing (uses ~/.autosorter/demo_workspace):
 uvx smart-autosorter scan --preset demo --decline-ai-consent --no-color
 ```
 

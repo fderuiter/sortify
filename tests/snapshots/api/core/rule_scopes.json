@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "26cdc04304d29ed816d41af9941f0e22cdea64d6b36781ee4538a27b837f50ae"
+    "checksum": "9ba0669a48dee60b0ffeb1600a992b8b877fda1043cb01f6443fbc8bea5d581d"
   },
   "classes": [
     {
@@ -130,6 +130,29 @@
             }
           ],
           "returns": "str"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "override",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str",
+              "default": null,
+              "name": "name"
+            },
+            {
+              "annotation": "Any",
+              "default": null,
+              "name": "value"
+            }
+          ],
+          "returns": "None"
         },
         {
           "async": false,

@@ -111,7 +111,7 @@ Standalone binaries for Windows, macOS, and Linux (with `.sha256` checksums, Cyc
 
 **Package name note:** The Python distribution package name is `smart-autosorter`, which installs both the `sortify` and `smart-autosorter` CLI commands. Do not install the unrelated `sortify` package on PyPI. Prefer isolated tool installs (`uv tool install`, `pipx`, or `uvx`) over installing into a shared Python environment, as the `v0.1.0` wheel exposes the top-level `app` package.
 
-Preview the built-in 11-file demo workspace in any directory without cloning the repository, moving files, or downloading optional models:
+Preview the built-in 11-file demo workspace (seeded under `~/.autosorter/demo_workspace`, or `$AUTOSORTER_APP_DIR/demo_workspace`) in any directory without cloning the repository, modifying the current directory, moving files, or downloading optional models:
 
 ```bash
 uvx smart-autosorter scan --preset demo --decline-ai-consent --no-color
@@ -120,8 +120,8 @@ uvx smart-autosorter scan --preset demo --decline-ai-consent --no-color
 Expected output:
 
 ```text
-Scanned 11 file(s) in '.../sandbox/demo_workspace'. No files were moved.
-Would move 11 file(s) into 19 folder(s) in '.../sandbox/demo_workspace':
+Scanned 11 file(s) in '.../.autosorter/demo_workspace'. No files were moved.
+Would move 11 file(s) into 19 folder(s) in '.../.autosorter/demo_workspace':
 Dev/
   Patches/
     demo_dev_release.patch  [RULE: pattern "*.patch"]

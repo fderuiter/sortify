@@ -50,7 +50,7 @@ Starter PR workflow:
 <summary>Full everyday command reference (tests, linters, validators, and docs preview)</summary>
 
 ```bash
-uv run smart-autosorter --demo          # end-to-end sort in sandbox/demo_workspace (undo with `undo --latest`)
+uv run smart-autosorter --demo          # end-to-end sort in ~/.autosorter/demo_workspace (undo with `undo --latest`)
 uv run python sandbox_cli.py analyze -q --json  # isolated sandbox analysis (auto-seeds dataset)
 uv run pytest -m "not slow"             # fast suite (includes TUI snapshots), parallel by default (pytest-xdist)
 uv run pytest -m slow -n 0              # ML, full-repo gate and integration tests
