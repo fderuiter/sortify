@@ -73,11 +73,13 @@ def test_wizard_modal_preset_buttons_and_announcements(tmp_path):
             )
 
             # Press Demo Workspace preset
+            from app.demo import get_demo_workspace_dir
+
             btn_demo = modal.query_one("#preset-demo", Button)
             btn_demo.press()
             await pilot.pause(0.05)
 
-            demo_path = os.path.abspath("sandbox/demo_workspace")
+            demo_path = str(get_demo_workspace_dir())
             assert inp.value == demo_path
             assert os.path.isdir(demo_path)
             assert any(

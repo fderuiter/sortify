@@ -877,23 +877,33 @@ class WizardModal(ResponsiveModalScreen[None]):
 
     @on(Button.Pressed, "#preset-demo")
     def action_preset_demo(self) -> None:
-        """Select sandbox demo workspace quick preset and enable sample generation."""
-        path = os.path.abspath("sandbox/demo_workspace")
+        """Select app-dir demo workspace quick preset, enable sample generation, and activate demo starter packs."""
+        from app.demo import get_demo_workspace_dir
+
+        path = str(get_demo_workspace_dir())
         if not os.path.exists(path):
             try:
                 os.makedirs(path, exist_ok=True)
             except OSError as exc:
                 self._show_error(f"Failed to create directory '{path}': {exc}")
                 return
-        self._clear_auto_suggested_packs()
         self._set_directory_input(path, "demo workspace")
         with contextlib.suppress(*_UI_QUERY_ERRORS):
             chk_sample = self.query_one("#chk-sample-corpus", Checkbox)
             if not chk_sample.value:
                 self._sample_auto_enabled_by_demo = True
                 chk_sample.value = True
+        self._apply_preset_starter_packs(
+            "demo", "Demo Workspace", default_stage_disabled=False
+        )
 
-    def _apply_preset_starter_packs(self, preset: str, preset_label: str) -> None:
+    def _apply_preset_starter_packs(
+        self,
+        preset: str,
+        preset_label: str,
+        *,
+        default_stage_disabled: bool = True,
+    ) -> None:
         """Clear prior auto-suggested packs and select recommended packs for ``preset``, preserving manual toggles."""
         import contextlib
 
@@ -909,11 +919,19 @@ class WizardModal(ResponsiveModalScreen[None]):
                     if not chk.value:
                         chk.value = True
                         self._packs_auto_suggested_by_preset.add(pack_id)
-            if suggested and not self._stage_disabled_manually_unchecked:
+            if suggested:
                 with contextlib.suppress(NoMatches):
                     chk_stage = self.query_one("#chk-wizard-stage-disabled", Checkbox)
-                    if not chk_stage.value:
-                        chk_stage.value = True
+                    if default_stage_disabled:
+                        if (
+                            not self._stage_disabled_manually_unchecked
+                            and not chk_stage.value
+                        ):
+                            with chk_stage.prevent(Checkbox.Changed):
+                                chk_stage.value = True
+                    elif chk_stage.value:
+                        with chk_stage.prevent(Checkbox.Changed):
+                            chk_stage.value = False
         finally:
             self._updating_preset_packs = False
         if suggested:

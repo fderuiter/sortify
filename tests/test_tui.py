@@ -24,6 +24,7 @@ from app.ui.tui import (
     ShortcutCheatSheetModal,
     WizardModal,
 )
+from tests.conftest import settle_tui
 
 pytestmark = [
     pytest.mark.xdist_group(name="tui_core"),
@@ -1981,26 +1982,20 @@ def test_tui_enter_key_navigates_tree_without_executing_plan(temp_workspace):
 def test_directory_select_modal_demo_preset_auto_creation(
     temp_workspace, monkeypatch, tmp_path
 ):
-    """Verify selecting Demo Workspace preset auto-creates sandbox/demo_workspace if missing, sets base_dir, and scans."""
+    """Verify selecting Demo Workspace preset auto-creates app-dir demo_workspace on confirm, activates scoped packs, sets base_dir, and scans."""
     import shutil
 
+    from app.demo import get_demo_workspace_dir
     from app.ui.tui import AutoSorterTUI, DirectorySelectModal
 
-    demo_dir = tmp_path / "sandbox" / "demo_workspace"
+    app_dir = tmp_path / "app_state"
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
+    demo_dir = get_demo_workspace_dir()
     if demo_dir.exists():
         shutil.rmtree(demo_dir)
 
-    orig_abspath = os.path.abspath
-
-    def mock_abspath(p):
-        if p == "sandbox/demo_workspace":
-            return str(demo_dir)
-        return orig_abspath(p)
-
-    monkeypatch.setattr(os.path, "abspath", mock_abspath)
-
     async def _test():
-        settings = AppSettings()
+        settings = AppSettings(filepath=str(app_dir / "settings.json"))
         settings._settings_model.AI_CONSENT_GRANTED = True
         app = AutoSorterTUI(settings=settings, base_dir=str(temp_workspace))
 
@@ -2013,13 +2008,13 @@ def test_directory_select_modal_demo_preset_auto_creation(
 
         async with app.run_test() as pilot:
             await pilot.press("ctrl+b")
-            await pilot.pause(0.05)
+            await settle_tui(app, pilot)
             assert isinstance(app.screen, DirectorySelectModal)
 
             app.screen.query_one("#btn-clear-sources", Button).press()
-            await pilot.pause(0.05)
+            await settle_tui(app, pilot)
             app.screen.query_one("#preset-demo", Button).press()
-            await pilot.pause(0.05)
+            await settle_tui(app, pilot)
 
             assert isinstance(app.screen, DirectorySelectModal)
             assert app.screen.selected_sources == [str(demo_dir)]
@@ -2027,7 +2022,7 @@ def test_directory_select_modal_demo_preset_auto_creation(
             assert not demo_dir.exists()
 
             app.screen.query_one("#btn-confirm", Button).press()
-            await pilot.pause(0.05)
+            await settle_tui(app, pilot)
             assert demo_dir.exists()
             assert (demo_dir / "demo_finance.txt").exists()
             assert (demo_dir / "demo_tech.txt").exists()
@@ -2036,6 +2031,13 @@ def test_directory_select_modal_demo_preset_auto_creation(
             assert app.base_dir == str(demo_dir)
             assert len(scan_called) == 1
 
+            # Verify all 10 built-in starter packs activated strictly under the demo scope
+            scoped_demo = settings.for_folder(str(demo_dir), fallback_to_global=False)
+            assert len(scoped_demo.KEYWORD_RULES) == 29
+            assert len(scoped_demo.POLICIES) == 16
+            assert settings.KEYWORD_RULES == {}
+            assert settings.POLICIES == []
+
     asyncio.run(_test())
 
 
@@ -2043,24 +2045,18 @@ def test_directory_select_modal_demo_preset_existing_directory(
     temp_workspace, monkeypatch, tmp_path
 ):
     """Verify re-selecting Demo Workspace preset defers generation to confirm and preserves existing files."""
+    from app.demo import get_demo_workspace_dir
     from app.ui.tui import AutoSorterTUI, DirectorySelectModal
 
-    demo_dir = tmp_path / "sandbox" / "demo_workspace"
+    app_dir = tmp_path / "app_state"
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
+    demo_dir = get_demo_workspace_dir()
     demo_dir.mkdir(parents=True, exist_ok=True)
     existing_file = demo_dir / "demo_finance.txt"
     existing_file.write_text("USER CUSTOM DEMO CONTENT", encoding="utf-8")
 
-    orig_abspath = os.path.abspath
-
-    def mock_abspath(p):
-        if p == "sandbox/demo_workspace":
-            return str(demo_dir)
-        return orig_abspath(p)
-
-    monkeypatch.setattr(os.path, "abspath", mock_abspath)
-
     async def _test():
-        settings = AppSettings()
+        settings = AppSettings(filepath=str(app_dir / "settings.json"))
         settings._settings_model.AI_CONSENT_GRANTED = True
         app = AutoSorterTUI(settings=settings, base_dir=str(temp_workspace))
 
@@ -2073,13 +2069,13 @@ def test_directory_select_modal_demo_preset_existing_directory(
 
         async with app.run_test() as pilot:
             await pilot.press("ctrl+b")
-            await pilot.pause(0.05)
+            await settle_tui(app, pilot)
             assert isinstance(app.screen, DirectorySelectModal)
 
             app.screen.query_one("#btn-clear-sources", Button).press()
-            await pilot.pause(0.05)
+            await settle_tui(app, pilot)
             app.screen.query_one("#preset-demo", Button).press()
-            await pilot.pause(0.05)
+            await settle_tui(app, pilot)
 
             assert isinstance(app.screen, DirectorySelectModal)
             assert app.screen.selected_sources == [str(demo_dir)]
@@ -2089,7 +2085,7 @@ def test_directory_select_modal_demo_preset_existing_directory(
             assert not (demo_dir / "demo_tech.txt").exists()
 
             app.screen.query_one("#btn-confirm", Button).press()
-            await pilot.pause(0.05)
+            await settle_tui(app, pilot)
             assert (
                 existing_file.read_text(encoding="utf-8") == "USER CUSTOM DEMO CONTENT"
             )
@@ -2103,37 +2099,32 @@ def test_directory_select_modal_demo_preset_cancel_leaves_disk_unchanged(
     temp_workspace, monkeypatch, tmp_path
 ):
     """Clicking #preset-demo and then #btn-cancel creates no files and leaves existing files unmodified."""
+    from app.demo import get_demo_workspace_dir
     from app.ui.tui import AutoSorterTUI, DirectorySelectModal
 
-    demo_dir = tmp_path / "sandbox" / "demo_workspace"
-    orig_abspath = os.path.abspath
-
-    def mock_abspath(p):
-        if p == "sandbox/demo_workspace":
-            return str(demo_dir)
-        return orig_abspath(p)
-
-    monkeypatch.setattr(os.path, "abspath", mock_abspath)
+    app_dir = tmp_path / "app_state"
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
+    demo_dir = get_demo_workspace_dir()
 
     async def _test():
-        settings = AppSettings()
+        settings = AppSettings(filepath=str(app_dir / "settings.json"))
         settings._settings_model.AI_CONSENT_GRANTED = True
         app = AutoSorterTUI(settings=settings, base_dir=str(temp_workspace))
 
         async with app.run_test() as pilot:
             await pilot.press("ctrl+b")
-            await pilot.pause(0.05)
+            await settle_tui(app, pilot)
             assert isinstance(app.screen, DirectorySelectModal)
 
             app.screen.query_one("#btn-clear-sources", Button).press()
-            await pilot.pause(0.05)
+            await settle_tui(app, pilot)
             app.screen.query_one("#preset-demo", Button).press()
-            await pilot.pause(0.05)
+            await settle_tui(app, pilot)
             assert app.screen.selected_sources == [str(demo_dir)]
             assert not demo_dir.exists()
 
             app.screen.query_one("#btn-cancel", Button).press()
-            await pilot.pause(0.05)
+            await settle_tui(app, pilot)
             assert not demo_dir.exists()
             assert app.base_dir == str(temp_workspace)
 
@@ -2141,12 +2132,17 @@ def test_directory_select_modal_demo_preset_cancel_leaves_disk_unchanged(
 
 
 def test_directory_select_modal_preset_creation_error_graceful_handling(
-    temp_workspace, monkeypatch
+    temp_workspace, monkeypatch, tmp_path
 ):
     """Verify permission errors during deferred demo preset creation show inline error and keep modal open."""
     from textual.widgets import Static
 
+    from app.demo import get_demo_workspace_dir
     from app.ui.tui import AutoSorterTUI, DirectorySelectModal
+
+    app_dir = tmp_path / "app_state"
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
+    demo_dir = get_demo_workspace_dir()
 
     def mock_makedirs(path, exist_ok=True):
         raise PermissionError("Permission denied creating directory")
@@ -2156,31 +2152,31 @@ def test_directory_select_modal_preset_creation_error_graceful_handling(
     orig_exists = os.path.exists
 
     def mock_exists(p):
-        if "sandbox/demo_workspace" in str(p).replace("\\", "/"):
+        if os.path.abspath(str(p)) == os.path.abspath(str(demo_dir)):
             return False
         return orig_exists(p)
 
     monkeypatch.setattr(os.path, "exists", mock_exists)
 
     async def _test():
-        settings = AppSettings()
+        settings = AppSettings(filepath=str(tmp_path / "settings.json"))
         settings._settings_model.AI_CONSENT_GRANTED = True
         app = AutoSorterTUI(settings=settings, base_dir=str(temp_workspace))
 
         async with app.run_test() as pilot:
             await pilot.press("ctrl+b")
-            await pilot.pause(0.05)
+            await settle_tui(app, pilot)
             assert isinstance(app.screen, DirectorySelectModal)
 
             modal = app.screen
             modal.query_one("#btn-clear-sources", Button).press()
-            await pilot.pause(0.05)
+            await settle_tui(app, pilot)
             announcements_before = len(modal.announcements)
 
             modal.query_one("#preset-demo", Button).press()
-            await pilot.pause(0.05)
+            await settle_tui(app, pilot)
             modal.query_one("#btn-confirm", Button).press()
-            await pilot.pause(0.05)
+            await settle_tui(app, pilot)
 
             assert isinstance(app.screen, DirectorySelectModal)
             assert modal.selected_sources == []
@@ -2203,37 +2199,30 @@ def test_directory_select_modal_demo_corpus_write_error_keeps_modal_open(
 
     from app.ui.tui import AutoSorterTUI, DirectorySelectModal
 
-    demo_dir = tmp_path / "sandbox" / "demo_workspace"
-    orig_abspath = os.path.abspath
-
-    def mock_abspath(p):
-        if p == "sandbox/demo_workspace":
-            return str(demo_dir)
-        return orig_abspath(p)
-
-    monkeypatch.setattr(os.path, "abspath", mock_abspath)
+    app_dir = tmp_path / "app_state"
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
     monkeypatch.setattr(
         "app.core.sample_corpus.generate_sample_corpus",
         lambda *a, **kw: (_ for _ in ()).throw(PermissionError("Read-only disk")),
     )
 
     async def _test():
-        settings = AppSettings()
+        settings = AppSettings(filepath=str(tmp_path / "settings.json"))
         settings._settings_model.AI_CONSENT_GRANTED = True
         app = AutoSorterTUI(settings=settings, base_dir=str(temp_workspace))
 
         async with app.run_test() as pilot:
             await pilot.press("ctrl+b")
-            await pilot.pause(0.05)
+            await settle_tui(app, pilot)
             assert isinstance(app.screen, DirectorySelectModal)
 
             modal = app.screen
             modal.query_one("#btn-clear-sources", Button).press()
-            await pilot.pause(0.05)
+            await settle_tui(app, pilot)
             modal.query_one("#preset-demo", Button).press()
-            await pilot.pause(0.05)
+            await settle_tui(app, pilot)
             modal.query_one("#btn-confirm", Button).press()
-            await pilot.pause(0.05)
+            await settle_tui(app, pilot)
 
             assert isinstance(app.screen, DirectorySelectModal)
             assert modal.selected_sources == []

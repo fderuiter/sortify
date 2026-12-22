@@ -15,10 +15,11 @@ from app.cli.batch_outcome import (
 )
 from app.cli.error_emitter import emit_cli_error
 from app.config import AppSettings
+from app.core import sample_corpus
 from app.core.domain_contracts import _make_json_serializable
+from app.core.path_utils import _resolve_app_dir
 from app.core.pipeline import SortPipeline
 from app.core.plan_format import format_plan_tree
-from app.core.sample_corpus import generate_sample_corpus
 from app.core.session import AppSession
 
 DEMO_WORKSPACE_REL = "sandbox/demo_workspace"
@@ -32,10 +33,44 @@ _DEMO_PLACEHOLDER_NAMES = frozenset(
 )
 
 
+def get_demo_workspace_dir() -> Path:
+    """Return the canonical demo workspace directory inside the app data directory.
+
+    Respects ``AUTOSORTER_APP_DIR`` without creating any directories on disk.
+    """
+    return _resolve_app_dir() / "demo_workspace"
+
+
+def warn_if_legacy_demo_workspace(
+    target_path: Path | str,
+    *,
+    quiet: bool = False,
+    json_output: bool = False,
+) -> None:
+    """Emit a non-destructive notice if a legacy ``./sandbox/demo_workspace`` exists in CWD."""
+    if quiet or json_output:
+        return
+    try:
+        legacy_path = Path(DEMO_WORKSPACE_REL)
+        if not legacy_path.is_dir():
+            return
+        resolved_legacy = legacy_path.resolve()
+        resolved_target = Path(target_path).resolve()
+    except OSError:
+        return
+    if resolved_legacy == resolved_target:
+        return
+    print(
+        f"Note: Demo workspace now lives in '{resolved_target}'. "
+        f"Legacy '{resolved_legacy}' was left untouched.",
+        file=sys.stderr,
+    )
+
+
 def ensure_demo_workspace(
-    base_dir: Path | str = DEMO_WORKSPACE_REL,
+    base_dir: Path | str | None = None,
 ) -> tuple[Path, list[str]]:
-    """Create ``sandbox/demo_workspace`` if needed and seed sample files when empty.
+    """Create the demo workspace if needed and seed sample files when empty.
 
     Existing user files and subfolders are never overwritten; sample documents
     are generated only when the folder is newly created or contains solely
@@ -43,8 +78,8 @@ def ensure_demo_workspace(
 
     Parameters
     ----------
-    base_dir : Path | str, optional
-        Target demo workspace path (defaults to ``sandbox/demo_workspace``).
+    base_dir : Path | str | None, optional
+        Target demo workspace path (defaults to :func:`get_demo_workspace_dir`).
 
     Returns
     -------
@@ -52,13 +87,15 @@ def ensure_demo_workspace(
         Resolved demo workspace directory path and list of newly seeded relative
         filenames (empty when existing non-placeholder entries are already present).
     """
-    target = Path(base_dir).resolve()
+    target = (
+        get_demo_workspace_dir() if base_dir is None else Path(base_dir)
+    ).resolve()
     target.mkdir(parents=True, exist_ok=True)
     meaningful_entries = [
         entry for entry in target.iterdir() if entry.name not in _DEMO_PLACEHOLDER_NAMES
     ]
     if not meaningful_entries:
-        seeded = generate_sample_corpus(str(target), overwrite=False)
+        seeded = sample_corpus.generate_sample_corpus(str(target), overwrite=False)
         return target, seeded
     return target, []
 
@@ -66,6 +103,8 @@ def ensure_demo_workspace(
 def activate_demo_starter_packs(
     settings: Any,
     target_dir: Path | str,
+    *,
+    persist: bool = True,
 ) -> bool:
     """Activate all built-in starter template packs scoped strictly to ``target_dir``.
 
@@ -79,6 +118,9 @@ def activate_demo_starter_packs(
         Active application configuration object supporting folder rule scoping.
     target_dir : Path | str
         Demo workspace directory path to scope the starter packs to.
+    persist : bool, optional
+        When True (default), save scoped rules to ``settings.json``. When False,
+        apply scoped demo starter packs in memory only without modifying disk.
 
     Returns
     -------
@@ -113,15 +155,62 @@ def activate_demo_starter_packs(
         folder=target_dir,
         stage_disabled=False,
         default_strategy="keep_existing",
+        persist=persist,
     )
     return True
+
+
+def bootstrap_demo_workspace(
+    settings: Any,
+    base_dir: Path | str | None = None,
+    *,
+    activate_packs: bool = True,
+    save_settings: bool = False,
+    persist: bool | None = None,
+) -> tuple[Path, list[str]]:
+    """Create or reuse the demo workspace and optionally activate scoped starter packs.
+
+    Parameters
+    ----------
+    settings : Any
+        Active application configuration object (may be ``None``).
+    base_dir : Path | str | None, optional
+        Explicit demo workspace override; defaults to :func:`get_demo_workspace_dir`.
+    activate_packs : bool, optional
+        When True (default), activate all built-in starter packs scoped to the
+        demo workspace with ``keep_existing``.
+    save_settings : bool, optional
+        When True and persisting, explicitly invoke ``settings._save()`` after
+        bootstrapping.
+    persist : bool | None, optional
+        Controls whether scoped demo rules are persisted to ``settings.json``.
+        Defaults to ``True`` when omitted.
+
+    Returns
+    -------
+    tuple[Path, list[str]]
+        Resolved demo workspace directory path and list of newly seeded filenames.
+    """
+    effective_persist = True if persist is None else bool(persist)
+    target_path, seeded_files = ensure_demo_workspace(base_dir)
+    if activate_packs and settings is not None:
+        activate_demo_starter_packs(
+            settings,
+            target_path,
+            persist=effective_persist,
+        )
+    if save_settings and effective_persist and settings is not None:
+        save_fn = getattr(settings, "_save", None)
+        if callable(save_fn):
+            save_fn()
+    return target_path, seeded_files
 
 
 def run_demo(
     settings: AppSettings,
     args: argparse.Namespace | None = None,
 ) -> NoReturn:
-    """Seed ``sandbox/demo_workspace``, execute an undoable sort, and print results.
+    """Seed the app-dir demo workspace, execute an undoable sort, and print results.
 
     Parameters
     ----------
@@ -135,14 +224,22 @@ def run_demo(
     dry_run = bool(getattr(args, "dry_run", False))
 
     try:
-        target_path, seeded_files = ensure_demo_workspace(DEMO_WORKSPACE_REL)
-        activate_demo_starter_packs(settings, target_path)
+        target_path, seeded_files = bootstrap_demo_workspace(
+            settings,
+            persist=not dry_run,
+        )
     except (OSError, ValueError) as exc:
         emit_cli_error(
             f"Error preparing demo workspace: {exc}",
             json_mode=json_output,
             exit_code=1,
         )
+
+    warn_if_legacy_demo_workspace(
+        target_path,
+        quiet=quiet,
+        json_output=json_output,
+    )
 
     if not json_output and not quiet and seeded_files:
         print(

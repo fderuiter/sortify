@@ -663,22 +663,25 @@ def test_demo_and_preset_demo_seed_execute_undo_and_preserve_user_files(
     assert scan_data["files_scanned"] > 0
 
     demo_cwd = tmp_path / "demo_cwd"
-    gitkeep = demo_cwd / "sandbox" / "demo_workspace" / ".gitkeep"
+    demo_cwd.mkdir()
+    demo_app_dir = tmp_path / "demo_app_dir"
+    gitkeep = demo_app_dir / "demo_workspace" / ".gitkeep"
     gitkeep.parent.mkdir(parents=True)
     gitkeep.write_text("", encoding="utf-8")
 
     code_demo, out_demo, err_demo = _invoke_cli(
         ["--demo", "--decline-ai-consent"],
         cwd=demo_cwd,
-        app_dir=app_dir,
+        app_dir=demo_app_dir,
         keys_dir=keys_dir,
         monkeypatch=monkeypatch,
     )
     assert code_demo == 0, err_demo
     assert out_demo.strip() != ""
     assert "undo --latest" in err_demo
+    assert not (demo_cwd / "sandbox" / "demo_workspace").exists()
 
-    demo_ws = demo_cwd / "sandbox" / "demo_workspace"
+    demo_ws = demo_app_dir / "demo_workspace"
     assert not (demo_ws / "demo_finance.txt").exists()
     moved_finance = list(demo_ws.rglob("demo_finance.txt"))
     assert len(moved_finance) == 1
@@ -687,7 +690,7 @@ def test_demo_and_preset_demo_seed_execute_undo_and_preserve_user_files(
     code_undo, out_undo, err_undo = _invoke_cli(
         ["undo", "--latest", "--yes", "--json"],
         cwd=demo_cwd,
-        app_dir=app_dir,
+        app_dir=demo_app_dir,
         keys_dir=keys_dir,
         monkeypatch=monkeypatch,
     )
@@ -700,10 +703,11 @@ def test_demo_and_preset_demo_seed_execute_undo_and_preserve_user_files(
 
     json_demo_cwd = tmp_path / "json_demo_cwd"
     json_demo_cwd.mkdir()
+    json_demo_app_dir = tmp_path / "json_demo_app_dir"
     code_demo_json, out_demo_json, err_demo_json = _invoke_cli(
         ["--json", "--demo", "--decline-ai-consent"],
         cwd=json_demo_cwd,
-        app_dir=app_dir,
+        app_dir=json_demo_app_dir,
         keys_dir=keys_dir,
         monkeypatch=monkeypatch,
     )
@@ -731,13 +735,16 @@ def test_demo_and_preset_demo_seed_execute_undo_and_preserve_user_files(
 
     prompt_cwd = tmp_path / "prompt_cwd"
     prompt_cwd.mkdir()
+    prompt_app_dir = tmp_path / "prompt_app_dir"
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(prompt_app_dir))
     monkeypatch.chdir(prompt_cwd)
     monkeypatch.setattr("builtins.input", lambda _prompt="": "1")
     selected_target = _prompt_workspace_selection(
         argparse.Namespace(quiet=True, no_color=True)
     )
-    assert selected_target == (prompt_cwd / "sandbox" / "demo_workspace").resolve()
+    assert selected_target == (prompt_app_dir / "demo_workspace").resolve()
     assert (selected_target / "demo_finance.txt").is_file()
+    assert not (prompt_cwd / "sandbox" / "demo_workspace").exists()
 
 
 def _flatten_plan_paths(
@@ -781,7 +788,8 @@ def test_demo_starter_packs_scope_routing_consistency_and_keep_existing(
     assert "Dev/" in out_demo
     assert "Media/" in out_demo
 
-    demo_ws = (demo_cwd / "sandbox" / "demo_workspace").resolve()
+    demo_ws = (app_dir / "demo_workspace").resolve()
+    assert not (demo_cwd / "sandbox" / "demo_workspace").exists()
     moved_files = {
         p.name: p.relative_to(demo_ws).parent.as_posix()
         for p in demo_ws.rglob("*")
@@ -851,17 +859,16 @@ def test_demo_starter_packs_scope_routing_consistency_and_keep_existing(
     demo_json_plan = _flatten_plan_paths(json.loads(out_demo_json)["plan"])
     assert scan_plan == demo_json_plan
 
-    preset_raw = json.loads(
-        (preset_app_dir / "settings.json").read_text(encoding="utf-8")
-    )
-    assert preset_raw.get("KEYWORD_RULES", {}) == {}
-    assert preset_raw.get("POLICIES", []) == []
+    # Read-only scan --preset demo does not create settings.json
+    assert not (preset_app_dir / "settings.json").exists()
+    assert list(preset_cwd.iterdir()) == []
 
     # 5. Interactive demo selection activates the same workspace-scoped starter packs
     interactive_cwd = tmp_path / "interactive_run"
     interactive_cwd.mkdir()
     interactive_app_dir = tmp_path / "interactive_app_state"
     interactive_app_dir.mkdir()
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(interactive_app_dir))
     monkeypatch.chdir(interactive_cwd)
     monkeypatch.setattr("builtins.input", lambda _prompt="": "1")
     interactive_settings = AppSettings(
@@ -871,6 +878,7 @@ def test_demo_starter_packs_scope_routing_consistency_and_keep_existing(
         argparse.Namespace(quiet=True, no_color=True),
         settings=interactive_settings,
     )
+    assert selected_ws == (interactive_app_dir / "demo_workspace").resolve()
     assert interactive_settings.KEYWORD_RULES == {}
     assert interactive_settings.POLICIES == []
     scoped_interactive = resolve_scoped_settings(
@@ -879,12 +887,12 @@ def test_demo_starter_packs_scope_routing_consistency_and_keep_existing(
     assert scoped_interactive.KEYWORD_RULES
     assert scoped_interactive.POLICIES
 
-    # 6. Custom user rules in sandbox/demo_workspace are preserved (keep_existing)
+    # 6. Custom user rules in app-dir demo_workspace are preserved (keep_existing)
     custom_cwd = tmp_path / "custom_rule_run"
     custom_cwd.mkdir()
     custom_app_dir = tmp_path / "custom_app_state"
     custom_app_dir.mkdir()
-    custom_ws = (custom_cwd / "sandbox" / "demo_workspace").resolve()
+    custom_ws = (custom_app_dir / "demo_workspace").resolve()
     custom_ws.mkdir(parents=True)
     custom_settings_path = custom_app_dir / "settings.json"
     custom_settings = AppSettings(filepath=str(custom_settings_path))
@@ -893,6 +901,7 @@ def test_demo_starter_packs_scope_routing_consistency_and_keep_existing(
     )
     custom_scoped.KEYWORD_RULES = {"audiobook": "Custom/MyAudiobooks"}
     custom_settings._save()
+    before_bytes = custom_settings_path.read_bytes()
 
     code_custom, out_custom, err_custom = _invoke_cli(
         ["scan", "--preset", "demo", "--decline-ai-consent", "--json"],
@@ -904,6 +913,8 @@ def test_demo_starter_packs_scope_routing_consistency_and_keep_existing(
     assert code_custom == 0, err_custom
     custom_plan = _flatten_plan_paths(json.loads(out_custom)["plan"])
     assert custom_plan["demo_downloads_audio.txt"] == "Custom/MyAudiobooks"
+    # Read-only scan leaves existing settings.json unmodified on disk
+    assert custom_settings_path.read_bytes() == before_bytes
     reloaded_custom = json.loads(custom_settings_path.read_text(encoding="utf-8"))
     custom_scope_key = normalize_folder_scope_key(custom_ws)
     assert (
@@ -914,3 +925,116 @@ def test_demo_starter_packs_scope_routing_consistency_and_keep_existing(
     )
     assert reloaded_custom.get("KEYWORD_RULES", {}) == {}
     assert reloaded_custom.get("POLICIES", []) == []
+
+
+def test_demo_scan_readonly_cwd_no_settings_write_and_single_scope(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """scan --preset demo works in 0555 CWD, skips settings.json writes, reuses one scope, and warns on legacy CWD demo."""
+    import os
+
+    from app.core.rule_scopes import normalize_folder_scope_key
+
+    app_dir = tmp_path / "app_state"
+    keys_dir = tmp_path / "app_keys"
+
+    # 1. Read-only 0555 CWD: scan --preset demo succeeds, creates no CWD files, and does not write settings.json
+    ro_cwd = tmp_path / "readonly_cwd"
+    ro_cwd.mkdir()
+    os.chmod(ro_cwd, 0o555)
+    try:
+        code_ro, out_ro, err_ro = _invoke_cli(
+            ["scan", "--preset", "demo", "--decline-ai-consent", "--no-color"],
+            cwd=ro_cwd,
+            app_dir=app_dir,
+            keys_dir=keys_dir,
+            monkeypatch=monkeypatch,
+        )
+    finally:
+        os.chmod(ro_cwd, 0o755)
+
+    assert code_ro == 0, err_ro
+    assert list(ro_cwd.iterdir()) == []
+    assert not (app_dir / "settings.json").exists()
+    assert (app_dir / "demo_workspace").is_dir()
+    assert "Scanned 11 file(s)" in err_ro or "Scanned 11 file(s)" in out_ro
+
+    # 2. Running sort --preset demo from two different CWDs reuses the same app-dir workspace and writes 1 scope entry
+    cwd_a = tmp_path / "cwd_a"
+    cwd_b = tmp_path / "cwd_b"
+    cwd_a.mkdir()
+    cwd_b.mkdir()
+    code_a, _out_a, err_a = _invoke_cli(
+        ["sort", "--preset", "demo", "--yes", "--decline-ai-consent", "--json"],
+        cwd=cwd_a,
+        app_dir=app_dir,
+        keys_dir=keys_dir,
+        monkeypatch=monkeypatch,
+    )
+    assert code_a == 0, err_a
+    code_b, _out_b, err_b = _invoke_cli(
+        ["sort", "--preset", "demo", "--yes", "--decline-ai-consent", "--json"],
+        cwd=cwd_b,
+        app_dir=app_dir,
+        keys_dir=keys_dir,
+        monkeypatch=monkeypatch,
+    )
+    assert code_b == 0, err_b
+    raw_settings = json.loads((app_dir / "settings.json").read_text(encoding="utf-8"))
+    scopes = raw_settings.get("FOLDER_RULE_SCOPES", {})
+    assert list(scopes.keys()) == [
+        normalize_folder_scope_key(app_dir / "demo_workspace")
+    ]
+    assert list(cwd_a.iterdir()) == []
+    assert list(cwd_b.iterdir()) == []
+
+    # 3. Legacy ./sandbox/demo_workspace in CWD emits non-destructive notice and leaves legacy file untouched
+    legacy_cwd = tmp_path / "legacy_cwd"
+    legacy_demo = legacy_cwd / "sandbox" / "demo_workspace"
+    legacy_demo.mkdir(parents=True)
+    legacy_note = legacy_demo / "keep_me.txt"
+    legacy_note.write_text("legacy content", encoding="utf-8")
+    code_leg, _out_leg, err_leg = _invoke_cli(
+        ["scan", "--preset", "demo", "--decline-ai-consent", "--no-color"],
+        cwd=legacy_cwd,
+        app_dir=app_dir,
+        keys_dir=keys_dir,
+        monkeypatch=monkeypatch,
+    )
+    assert code_leg == 0, err_leg
+    assert "was left untouched" in err_leg
+    assert legacy_note.read_text(encoding="utf-8") == "legacy content"
+
+
+def test_demo_scan_unwritable_app_dir_emits_clean_cli_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When AUTOSORTER_APP_DIR is unwritable, scan --preset demo exits 1 cleanly without traceback or ledger hint."""
+    import os
+
+    if os.name == "nt":
+        pytest.skip("POSIX chmod 0555 permission test")
+
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    ro_app_dir = tmp_path / "ro_app_dir"
+    ro_app_dir.mkdir()
+    keys_dir = tmp_path / "keys_dir"
+    os.chmod(ro_app_dir, 0o555)
+    try:
+        code, _out, err = _invoke_cli(
+            ["scan", "--preset", "demo", "--decline-ai-consent", "--no-color"],
+            cwd=cwd,
+            app_dir=ro_app_dir,
+            keys_dir=keys_dir,
+            monkeypatch=monkeypatch,
+        )
+    finally:
+        os.chmod(ro_app_dir, 0o755)
+
+    assert code == 1
+    assert "Permission denied" in err or "Error:" in err
+    assert "Traceback" not in err
+    assert "ledger status --failed" not in err

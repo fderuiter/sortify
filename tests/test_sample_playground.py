@@ -507,8 +507,10 @@ def test_sample_playground_commit_errors_keep_modal_open_and_skip_scan(
     asyncio.run(_test())
 
 
-def test_resolve_sample_dataset_dir_cases(tmp_path):
+def test_resolve_sample_dataset_dir_cases(tmp_path, monkeypatch):
     """Verify resolve_sample_dataset_dir isolates non-empty folders and preserves special paths."""
+    from app.demo import get_demo_workspace_dir
+
     empty_dir = tmp_path / "empty_dir"
     empty_dir.mkdir()
     assert resolve_sample_dataset_dir(str(empty_dir)) == str(empty_dir)
@@ -528,10 +530,17 @@ def test_resolve_sample_dataset_dir_cases(tmp_path):
     (sample_dir / "demo_finance.txt").write_text("sample", encoding="utf-8")
     assert resolve_sample_dataset_dir(str(sample_dir)) == str(sample_dir)
 
-    demo_dir = tmp_path / "sandbox" / "demo_workspace"
-    demo_dir.mkdir(parents=True)
-    (demo_dir / "existing.txt").write_text("demo", encoding="utf-8")
-    assert resolve_sample_dataset_dir(str(demo_dir)) == str(demo_dir)
+    legacy_demo_dir = tmp_path / "sandbox" / "demo_workspace"
+    legacy_demo_dir.mkdir(parents=True)
+    (legacy_demo_dir / "existing.txt").write_text("demo", encoding="utf-8")
+    assert resolve_sample_dataset_dir(str(legacy_demo_dir)) == str(legacy_demo_dir)
+
+    app_dir = tmp_path / "app_state"
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
+    app_demo_dir = get_demo_workspace_dir()
+    app_demo_dir.mkdir(parents=True)
+    (app_demo_dir / "existing.txt").write_text("app demo", encoding="utf-8")
+    assert resolve_sample_dataset_dir(str(app_demo_dir)) == str(app_demo_dir)
 
 
 def test_sample_playground_commit_isolates_non_empty_folder_and_reuses_existing(

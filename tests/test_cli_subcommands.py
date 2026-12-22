@@ -458,8 +458,12 @@ def test_headless_no_color_guidance_strips_ansi():
 
 @pytest.mark.xdist_group(name="cli_subcommands")
 def test_preset_demo_sorting(tmp_path, monkeypatch):
-    """Test sort --preset demo runs batch sorting against sandbox/demo_workspace."""
-    demo_dir = tmp_path / "sandbox" / "demo_workspace"
+    """Test sort --preset demo runs batch sorting against the app-dir demo_workspace."""
+    from app.demo import get_demo_workspace_dir
+
+    app_dir = tmp_path / "app_state"
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
+    demo_dir = get_demo_workspace_dir()
     create_sample_corpus(demo_dir)
     monkeypatch.chdir(tmp_path)
 
@@ -468,6 +472,7 @@ def test_preset_demo_sorting(tmp_path, monkeypatch):
     data = json.loads(stdout)
     assert data["status"] == "success"
     assert Path(data["target_directory"]).resolve() == demo_dir.resolve()
+    assert not (tmp_path / "sandbox" / "demo_workspace").exists()
 
 
 @pytest.mark.xdist_group(name="cli_subcommands")
@@ -499,8 +504,12 @@ def test_preset_nonexistent_directory_error(tmp_path, monkeypatch):
 
 @pytest.mark.xdist_group(name="cli_subcommands")
 def test_preset_demo_sort_tui_passes_resolved_directory(tmp_path, monkeypatch):
-    """Test sort --preset demo --tui resolves the demo workspace before launching TUI."""
-    demo_dir = tmp_path / "sandbox" / "demo_workspace"
+    """Test sort --preset demo --tui resolves the app-dir demo workspace before launching TUI."""
+    from app.demo import get_demo_workspace_dir
+
+    app_dir = tmp_path / "app_state"
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
+    demo_dir = get_demo_workspace_dir()
     create_sample_corpus(demo_dir)
     monkeypatch.chdir(tmp_path)
 

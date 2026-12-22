@@ -620,7 +620,9 @@ class ScopedSettingsView:
         merged_pols.extend(s_pols)
         return merged_pols
 
-    def _write_scoped_rule_table(self, name: str, value: Any) -> None:
+    def _write_scoped_rule_table(
+        self, name: str, value: Any, *, persist: bool = True
+    ) -> None:
         raw_scopes = getattr(self._root_settings, "FOLDER_RULE_SCOPES", None)
         all_scopes: dict[str, dict[str, Any]] = {}
         if isinstance(raw_scopes, dict):
@@ -756,7 +758,24 @@ class ScopedSettingsView:
         else:
             all_scopes.pop(self._scope_key, None)
 
+        if not persist:
+            override_fn = getattr(self._root_settings, "override", None)
+            if callable(override_fn):
+                override_fn("FOLDER_RULE_SCOPES", all_scopes)
+                return
+
         setattr(self._root_settings, "FOLDER_RULE_SCOPES", all_scopes)
+
+    def override(self, name: str, value: Any) -> None:
+        """Apply a scoped or root setting value in memory without persisting it."""
+        if name in FOLDER_SCOPE_RULE_KEYS:
+            self._write_scoped_rule_table(name, value, persist=False)
+            return
+        override_fn = getattr(self._root_settings, "override", None)
+        if callable(override_fn):
+            override_fn(name, value)
+            return
+        setattr(self._root_settings, name, value)
 
     def __getattr__(self, name: str) -> Any:
         """Delegate rule table reads to the folder scope and other attributes to root settings."""

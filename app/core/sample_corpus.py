@@ -62,8 +62,9 @@ def resolve_sample_dataset_dir(folder: str) -> str:
     """Resolve where sample corpus files should be written without mixing into user files.
 
     Returns ``folder`` unchanged when ``folder`` is empty, missing, named
-    ``sortify-sample-dataset``, or ends with ``sandbox/demo_workspace``.
-    Otherwise returns ``os.path.join(folder, SAMPLE_DATASET_DIRNAME)``.
+    ``sortify-sample-dataset``, matches the app-dir ``demo_workspace``, or ends
+    with legacy ``sandbox/demo_workspace``. Otherwise returns
+    ``os.path.join(folder, SAMPLE_DATASET_DIRNAME)``.
 
     Args:
         folder: Candidate target directory path.
@@ -82,6 +83,13 @@ def resolve_sample_dataset_dir(folder: str) -> str:
     ):
         return folder
     expanded = os.path.expanduser(folder)
+    from app.core.path_utils import _resolve_app_dir
+
+    app_demo_dir = _resolve_app_dir() / "demo_workspace"
+    if os.path.normcase(
+        os.path.realpath(os.path.abspath(expanded))
+    ) == os.path.normcase(os.path.realpath(os.path.abspath(str(app_demo_dir)))):
+        return folder
     try:
         with os.scandir(expanded) as entries:
             is_empty = not any(entries)

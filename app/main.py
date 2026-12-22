@@ -519,10 +519,13 @@ def _prompt_workspace_selection(
     title = _style("Sortify - Workspace Onboarding", "1;36")
     prompt_str = _style("Select an option [1-5, q]: ", "1;32")
 
+    from app.demo import get_demo_workspace_dir
+
+    demo_dir = get_demo_workspace_dir()
     if not quiet:
         print(f"\n{title}")
         print("No target directory specified. Please choose a workspace to proceed:\n")
-    print("  [1] Demo Workspace         (sandbox/demo_workspace)")
+    print(f"  [1] Demo Workspace         ({demo_dir})")
     print(f"  [2] Downloads              ({Path.home() / 'Downloads'})")
     print(f"  [3] Documents              ({Path.home() / 'Documents'})")
     print("  [4] Native Folder Picker   (browse with file dialog)")
@@ -540,11 +543,24 @@ def _prompt_workspace_selection(
             raise ValueError("Directory selection cancelled.")
 
         if choice in ("1", "demo"):
-            from app.demo import activate_demo_starter_packs, ensure_demo_workspace
+            from app.cli.settings_args import _is_readonly_cli_invocation
+            from app.demo import (
+                bootstrap_demo_workspace,
+                warn_if_legacy_demo_workspace,
+            )
 
-            target, _seeded = ensure_demo_workspace("sandbox/demo_workspace")
-            if settings is not None:
-                activate_demo_starter_packs(settings, target)
+            is_readonly = _is_readonly_cli_invocation(args) or bool(
+                getattr(args, "dry_run", False)
+            )
+            target, _seeded = bootstrap_demo_workspace(
+                settings,
+                persist=not is_readonly,
+            )
+            warn_if_legacy_demo_workspace(
+                target,
+                quiet=quiet,
+                json_output=bool(getattr(args, "json", False)),
+            )
             return target
 
         if choice in ("2", "downloads"):
@@ -640,11 +656,24 @@ def resolve_preset_and_directory(
     if preset:
         preset_str = str(preset).lower()
         if preset_str == "demo":
-            from app.demo import activate_demo_starter_packs, ensure_demo_workspace
+            from app.cli.settings_args import _is_readonly_cli_invocation
+            from app.demo import (
+                bootstrap_demo_workspace,
+                warn_if_legacy_demo_workspace,
+            )
 
-            target, _seeded = ensure_demo_workspace("sandbox/demo_workspace")
-            if settings is not None:
-                activate_demo_starter_packs(settings, target)
+            is_readonly = _is_readonly_cli_invocation(args) or bool(
+                getattr(args, "dry_run", False)
+            )
+            target, _seeded = bootstrap_demo_workspace(
+                settings,
+                persist=not is_readonly,
+            )
+            warn_if_legacy_demo_workspace(
+                target,
+                quiet=bool(getattr(args, "quiet", False)),
+                json_output=bool(getattr(args, "json", False)),
+            )
             return target
         elif preset_str == "downloads":
             return (Path.home() / "Downloads").resolve()
@@ -939,7 +968,7 @@ def _prepare_cli_target_directory(
     def _resolve_and_validate_target() -> Path:
         try:
             resolved = resolve_preset_and_directory(args, settings)
-        except ValueError as err:
+        except (ValueError, OSError) as err:
             emit_cli_error(
                 f"Error: {err}",
                 json_mode=is_json,
@@ -2787,7 +2816,7 @@ def _run_configured_main(args: Any, parser: Any, settings: AppSettings) -> None:
         try:
             target_path = resolve_preset_and_directory(args, settings)
             args.directory = str(target_path)
-        except ValueError as err:
+        except (ValueError, OSError) as err:
             emit_cli_error(
                 f"Error: {err}",
                 json_mode=bool(getattr(args, "json", False)),
@@ -2908,9 +2937,16 @@ def _configure_settings_and_logging(
     ):
         root_logger.setLevel(logging.INFO)
     try:
+        from app.cli.settings_args import _is_readonly_cli_invocation
+        from app.core.path_utils import _resolve_app_dir
+
         app_settings_cls = _get_app_settings_cls()
-        existed_before_load = (
-            os.path.exists(settings_filepath) if settings_filepath else True
+        effective_settings_path = settings_filepath or str(
+            _resolve_app_dir() / "settings.json"
+        )
+        existed_before_load = os.path.exists(effective_settings_path)
+        is_readonly_cli = _is_readonly_cli_invocation(args) or bool(
+            getattr(args, "dry_run", False)
         )
         settings = (
             app_settings_cls(filepath=settings_filepath)
@@ -2919,6 +2955,14 @@ def _configure_settings_and_logging(
         )
         if settings_filepath and not existed_before_load and hasattr(settings, "flush"):
             settings.flush()
+        elif is_readonly_cli and not existed_before_load:
+            timer = getattr(settings, "_save_timer", None)
+            if timer is not None:
+                timer.cancel()
+                settings._save_timer = None
+            cancel_fn = getattr(settings, "_cancel_file_timer", None)
+            if callable(cancel_fn):
+                cancel_fn(getattr(settings, "_filepath", effective_settings_path))
         if should_apply_sort_overrides(args):
             apply_config_overrides(settings, args)
         else:

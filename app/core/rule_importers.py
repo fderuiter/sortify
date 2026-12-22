@@ -1346,6 +1346,7 @@ class ImportResult:
         import_disabled: bool | None = False,
         *,
         force_enable: bool = False,
+        persist: bool = True,
     ) -> tuple[dict[str, str], list[dict[str, Any]]]:
         """Safely merge extracted rules into settings according to resolution choices.
 
@@ -1366,6 +1367,10 @@ class ImportResult:
         force_enable : bool, optional
             When True, force even disabled rules in a Sortify JSON backup to be
             activated immediately.
+        persist : bool, optional
+            When True (default), assign merged rules persistently and flush/save
+            settings to disk. When False, apply rules in memory via ``override()``
+            when available and skip saving ``settings.json``.
 
         Returns
         -------
@@ -1373,6 +1378,14 @@ class ImportResult:
             Tuple of updated ``(KEYWORD_RULES, POLICIES)``.
         """
         from app.core.rule_scopes import normalize_folder_scope_key
+
+        def _assign_setting(target: Any, attr_name: str, value: Any) -> None:
+            if not persist:
+                override_fn = getattr(target, "override", None)
+                if callable(override_fn):
+                    override_fn(attr_name, value)
+                    return
+            setattr(target, attr_name, value)
 
         stage_disabled = bool(import_disabled)
         resolutions = resolutions or {}
@@ -1634,14 +1647,14 @@ class ImportResult:
                     pol_entry["enabled"] = True
                 new_policies.append(pol_entry)
 
-        setattr(settings, "KEYWORD_RULES", new_keywords)
+        _assign_setting(settings, "KEYWORD_RULES", new_keywords)
         if (
             stage_disabled
             or bool(self.disabled_keyword_rules)
             or hasattr(settings, "DISABLED_KEYWORD_RULES")
         ):
-            setattr(settings, "DISABLED_KEYWORD_RULES", new_disabled)
-        setattr(settings, "POLICIES", new_policies)
+            _assign_setting(settings, "DISABLED_KEYWORD_RULES", new_disabled)
+        _assign_setting(settings, "POLICIES", new_policies)
 
         if self.learned_rules or self.disabled_learned_rules:
             new_learned = dict(getattr(settings, "LEARNED_RULES", {}) or {})
@@ -1751,8 +1764,8 @@ class ImportResult:
                     from_disabled_source=True,
                 )
 
-            setattr(settings, "LEARNED_RULES", new_learned)
-            setattr(settings, "DISABLED_LEARNED_RULES", new_dis_learned)
+            _assign_setting(settings, "LEARNED_RULES", new_learned)
+            _assign_setting(settings, "DISABLED_LEARNED_RULES", new_dis_learned)
 
         if self.extension_categories or self.disabled_extension_categories:
             existing_ext = copy.deepcopy(
@@ -1946,13 +1959,15 @@ class ImportResult:
                     from_disabled_source=True,
                 )
 
-            setattr(settings, "EXTENSION_CATEGORIES", existing_ext)
+            _assign_setting(settings, "EXTENSION_CATEGORIES", existing_ext)
             if (
                 stage_disabled
                 or bool(self.disabled_extension_categories)
                 or hasattr(settings, "DISABLED_EXTENSION_CATEGORIES")
             ):
-                setattr(settings, "DISABLED_EXTENSION_CATEGORIES", existing_dis_ext)
+                _assign_setting(
+                    settings, "DISABLED_EXTENSION_CATEGORIES", existing_dis_ext
+                )
 
         if self.folder_rule_scopes:
             from app.core.rule_scopes import (
@@ -2137,7 +2152,7 @@ class ImportResult:
                 if rebuilt_scope:
                     merged_scopes[norm_scope_dir] = rebuilt_scope
 
-            setattr(root_target, "FOLDER_RULE_SCOPES", merged_scopes)
+            _assign_setting(root_target, "FOLDER_RULE_SCOPES", merged_scopes)
 
         if not stage_disabled and hasattr(settings, "DUPLICATE_ACTION"):
             for pol_item in new_policies:
@@ -2151,23 +2166,26 @@ class ImportResult:
                         getattr(settings, "DUPLICATE_ACTION", "off") == "off"
                         or default_strategy == "overwrite"
                     ):
-                        setattr(settings, "DUPLICATE_ACTION", dup_act)
+                        _assign_setting(settings, "DUPLICATE_ACTION", dup_act)
                     det_mode = pol_item.get("detect_original_by")
                     if (
                         isinstance(det_mode, str)
                         and det_mode.strip()
                         and hasattr(settings, "DETECT_ORIGINAL_BY")
                     ):
-                        setattr(settings, "DETECT_ORIGINAL_BY", det_mode.strip())
+                        _assign_setting(
+                            settings, "DETECT_ORIGINAL_BY", det_mode.strip()
+                        )
                     break
 
-        if (
-            hasattr(settings, "flush")
-            and getattr(settings, "_save_timer", None) is not None
-        ):
-            settings.flush()
-        elif hasattr(settings, "_save"):
-            settings._save()
+        if persist:
+            if (
+                hasattr(settings, "flush")
+                and getattr(settings, "_save_timer", None) is not None
+            ):
+                settings.flush()
+            elif hasattr(settings, "_save"):
+                settings._save()
 
         return new_keywords, new_policies
 

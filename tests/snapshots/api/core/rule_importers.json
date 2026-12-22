@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "9ecc3adc0965ed62d7a71b1139dde44711d0ca62a395dd7561b5ea6cc96e09a1"
+    "checksum": "3c6026d340f56084f3399b47e7e12701ebd55ec7f506f58faa47d3ca2183838f"
   },
   "classes": [
     {
@@ -173,6 +173,11 @@
               "annotation": "bool",
               "default": "False",
               "name": "force_enable"
+            },
+            {
+              "annotation": "bool",
+              "default": "True",
+              "name": "persist"
             }
           ],
           "returns": "tuple[dict[str, str], list[dict[str, Any]]]"
