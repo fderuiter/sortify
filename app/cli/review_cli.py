@@ -168,9 +168,22 @@ def handle_review_command(args: argparse.Namespace, settings: AppSettings) -> bo
                             if it.get("confidence") is not None
                             else "-"
                         )
+                        meta_parts = [
+                            f"reason={it['ambiguity_reason']}",
+                            f"suggested={suggested}",
+                            f"confidence={conf}",
+                        ]
+                        if it.get("routed_by"):
+                            meta_parts.append(f"routed_by={it['routed_by']}")
+                        if it.get("clustering_backend"):
+                            meta_parts.append(f"backend={it['clustering_backend']}")
+                        if it.get("fallback_reason"):
+                            meta_parts.append(f"fallback={it['fallback_reason']}")
+                        if it.get("routing_match"):
+                            meta_parts.append(f"match={it['routing_match']}")
                         print(
                             f"  #{it['id']} [{it['status']}] {it['source_path']} "
-                            f"(reason={it['ambiguity_reason']}, suggested={suggested}, confidence={conf})"
+                            f"({', '.join(meta_parts)})"
                         )
             sys.exit(0)
 
@@ -263,22 +276,37 @@ def handle_review_command(args: argparse.Namespace, settings: AppSettings) -> bo
                     json_mode=False,
                     exit_code=1,
                 )
+            is_quarantined = bool(res.get("quarantined"))
             if json_mode:
-                payload = {
-                    "status": "approved",
+                payload: dict[str, Any] = {
+                    "status": "quarantined" if is_quarantined else "approved",
+                    "quarantined": is_quarantined,
                     "item": res.get("item"),
                     "destination_folder": res.get("destination_folder"),
                     "destination_path": res.get("destination_path"),
                     "session_id": res.get("session_id"),
                 }
+                if is_quarantined:
+                    payload["requested_folder"] = res.get("requested_folder")
+                    payload["sensitivity_rating"] = res.get("sensitivity_rating")
+                    payload["message"] = res.get("message")
                 sys.stdout.write(json.dumps(payload, indent=2) + "\n")
                 sys.stdout.flush()
             else:
                 item = res.get("item") or {}
-                print(
-                    f"Approved review item #{item_id}: moved '{item.get('source_path')}' "
-                    f"to '{res.get('destination_folder')}'."
-                )
+                if is_quarantined:
+                    print(
+                        f"Compliance quarantine hold for review item #{item_id}: "
+                        f"redirected '{item.get('source_path')}' to "
+                        f"'{res.get('destination_folder')}' instead of "
+                        f"'{res.get('requested_folder')}' "
+                        f"(sensitivity={res.get('sensitivity_rating')})."
+                    )
+                else:
+                    print(
+                        f"Approved review item #{item_id}: moved '{item.get('source_path')}' "
+                        f"to '{res.get('destination_folder')}'."
+                    )
             sys.exit(0)
 
         if action == "dismiss":

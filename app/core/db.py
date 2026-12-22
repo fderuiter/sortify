@@ -915,6 +915,22 @@ def _migrate_documents_verified_target_index(conn) -> None:
         )
 
 
+def _migrate_review_queue_provenance_columns(conn) -> None:
+    """Add nullable AI routing provenance columns to review_queue."""
+    if not table_columns(conn, "review_queue"):
+        return
+    add_missing_columns(
+        conn,
+        "review_queue",
+        {
+            "clustering_backend": "TEXT",
+            "fallback_reason": "TEXT",
+            "routed_by": "TEXT",
+            "routing_match": "TEXT",
+        },
+    )
+
+
 # Ordered schema migrations for the main database. Never edit one after release;
 # add a new entry instead. Numbering starts at 7 because the old upgrade code
 # already used user_version 1 to 6.
@@ -940,6 +956,11 @@ MAIN_DB_MIGRATIONS = (
         12,
         "documents_verified_target_index",
         _migrate_documents_verified_target_index,
+    ),
+    Migration(
+        13,
+        "review_queue_provenance_columns",
+        _migrate_review_queue_provenance_columns,
     ),
 )
 
@@ -4844,6 +4865,13 @@ class Database:
                 )
             return results
 
+    _REVIEW_QUEUE_SELECT_COLS = (
+        "id, base_dir, source_path, file_hash, suggested_folder, "
+        "ambiguity_reason, confidence, status, resolved_folder, "
+        "created_at, updated_at, clustering_backend, fallback_reason, "
+        "routed_by, routing_match"
+    )
+
     @staticmethod
     def _row_to_review_queue_item(row: tuple[Any, ...]) -> dict[str, Any]:
         """Convert a ``review_queue`` SQL row into a structured dictionary."""
@@ -4859,6 +4887,10 @@ class Database:
             "resolved_folder": row[8],
             "created_at": float(row[9]) if row[9] is not None else None,
             "updated_at": float(row[10]) if row[10] is not None else None,
+            "clustering_backend": row[11] if len(row) > 11 else None,
+            "fallback_reason": row[12] if len(row) > 12 else None,
+            "routed_by": row[13] if len(row) > 13 else None,
+            "routing_match": row[14] if len(row) > 14 else None,
         }
 
     def upsert_review_queue_item(
@@ -4870,6 +4902,10 @@ class Database:
         suggested_folder: str | None = None,
         ambiguity_reason: str = "ambiguous",
         confidence: float | None = None,
+        clustering_backend: str | None = None,
+        fallback_reason: str | None = None,
+        routed_by: str | None = None,
+        routing_match: str | None = None,
     ) -> tuple[dict[str, Any], bool]:
         """Insert a pending review item unless an unchanged pending/dismissed entry already exists.
 
@@ -4887,16 +4923,34 @@ class Database:
         )
         reason_str = str(ambiguity_reason or "ambiguous").strip() or "ambiguous"
         conf_val = float(confidence) if confidence is not None else None
+        norm_backend = (
+            str(clustering_backend).strip()
+            if clustering_backend is not None and str(clustering_backend).strip()
+            else None
+        )
+        norm_fallback = (
+            str(fallback_reason).strip()
+            if fallback_reason is not None and str(fallback_reason).strip()
+            else None
+        )
+        norm_routed_by = (
+            str(routed_by).strip()
+            if routed_by is not None and str(routed_by).strip()
+            else None
+        )
+        norm_routing_match = (
+            str(routing_match).strip()
+            if routing_match is not None and str(routing_match).strip()
+            else None
+        )
         now = time.time()
 
         def _write() -> tuple[dict[str, Any], bool]:
             conn = get_db_connection(self.db_path)
             with conn:
                 existing = conn.execute(
-                    """
-                    SELECT id, base_dir, source_path, file_hash, suggested_folder,
-                           ambiguity_reason, confidence, status, resolved_folder,
-                           created_at, updated_at
+                    f"""
+                    SELECT {self._REVIEW_QUEUE_SELECT_COLS}
                     FROM review_queue
                     WHERE base_dir_norm = ?
                       AND source_path = ?
@@ -4931,6 +4985,10 @@ class Database:
                             suggested_folder = ?,
                             ambiguity_reason = ?,
                             confidence = ?,
+                            clustering_backend = ?,
+                            fallback_reason = ?,
+                            routed_by = ?,
+                            routing_match = ?,
                             updated_at = ?
                         WHERE id = ?
                         """,
@@ -4939,6 +4997,10 @@ class Database:
                             norm_suggested,
                             reason_str,
                             conf_val,
+                            norm_backend,
+                            norm_fallback,
+                            norm_routed_by,
+                            norm_routing_match,
                             now,
                             row_id,
                         ),
@@ -4949,9 +5011,11 @@ class Database:
                         INSERT INTO review_queue (
                             base_dir, base_dir_norm, source_path, file_hash,
                             suggested_folder, ambiguity_reason, confidence,
-                            status, resolved_folder, created_at, updated_at
+                            status, resolved_folder, created_at, updated_at,
+                            clustering_backend, fallback_reason, routed_by,
+                            routing_match
                         )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             base_dir,
@@ -4963,15 +5027,17 @@ class Database:
                             conf_val,
                             now,
                             now,
+                            norm_backend,
+                            norm_fallback,
+                            norm_routed_by,
+                            norm_routing_match,
                         ),
                     )
                     row_id = int(cursor.lastrowid or 0)
 
                 saved = conn.execute(
-                    """
-                    SELECT id, base_dir, source_path, file_hash, suggested_folder,
-                           ambiguity_reason, confidence, status, resolved_folder,
-                           created_at, updated_at
+                    f"""
+                    SELECT {self._REVIEW_QUEUE_SELECT_COLS}
                     FROM review_queue
                     WHERE id = ?
                     """,
@@ -4986,10 +5052,8 @@ class Database:
         conn = get_db_connection(self.db_path)
         with conn:
             row = conn.execute(
-                """
-                SELECT id, base_dir, source_path, file_hash, suggested_folder,
-                       ambiguity_reason, confidence, status, resolved_folder,
-                       created_at, updated_at
+                f"""
+                SELECT {self._REVIEW_QUEUE_SELECT_COLS}
                 FROM review_queue
                 WHERE id = ?
                 """,
@@ -5021,9 +5085,7 @@ class Database:
         with conn:
             rows = conn.execute(
                 f"""
-                SELECT id, base_dir, source_path, file_hash, suggested_folder,
-                       ambiguity_reason, confidence, status, resolved_folder,
-                       created_at, updated_at
+                SELECT {self._REVIEW_QUEUE_SELECT_COLS}
                 FROM review_queue
                 {where_sql}
                 ORDER BY created_at ASC, id ASC
@@ -5086,10 +5148,8 @@ class Database:
                     (norm_status, norm_folder, now, int(item_id)),
                 )
                 row = conn.execute(
-                    """
-                    SELECT id, base_dir, source_path, file_hash, suggested_folder,
-                           ambiguity_reason, confidence, status, resolved_folder,
-                           created_at, updated_at
+                    f"""
+                    SELECT {self._REVIEW_QUEUE_SELECT_COLS}
                     FROM review_queue
                     WHERE id = ?
                     """,

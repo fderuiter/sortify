@@ -194,3 +194,147 @@ def test_cli_review_list_approve_move_dismiss_and_stale_recovery(
     assert stale_payload["ok"] is False
     assert stale_payload["stale"] is True
     assert "no longer present" in stale_payload["error"].lower()
+
+
+def test_cli_review_list_displays_provenance_in_json_and_text(
+    tmp_path: Path, monkeypatch
+):
+    """review list includes provenance fields in --json and displays backend/fallback in human output."""
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_dir"))
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    f1 = ws / "clustered_doc.txt"
+    f1.write_text("Budget forecast", encoding="utf-8")
+    f2 = ws / "legacy_doc.txt"
+    f2.write_text("Legacy notes", encoding="utf-8")
+
+    db_path = tmp_path / "review_prov.db"
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    lease = acquire_services(db_path=str(db_path))
+    try:
+        lease.db.upsert_review_queue_item(
+            str(ws),
+            "clustered_doc.txt",
+            compute_review_file_hash(str(f1)),
+            suggested_folder="Finance",
+            ambiguity_reason="low_similarity_outlier",
+            confidence=0.31,
+            clustering_backend="tfidf_fallback",
+            fallback_reason="ONNX runtime missing",
+            routed_by="clustering",
+            routing_match="budget, forecast",
+        )
+        lease.db.upsert_review_queue_item(
+            str(ws),
+            "legacy_doc.txt",
+            compute_review_file_hash(str(f2)),
+            suggested_folder="Archive",
+            ambiguity_reason="ambiguous",
+            confidence=0.2,
+        )
+    finally:
+        lease.close()
+
+    code, out, err = _run_review_cli(
+        ["review", "list", "--db-path", str(db_path), "--json"], settings
+    )
+    assert code == 0, err
+    payload = json.loads(out)
+    by_src = {it["source_path"]: it for it in payload["items"]}
+    assert by_src["clustered_doc.txt"]["clustering_backend"] == "tfidf_fallback"
+    assert by_src["clustered_doc.txt"]["fallback_reason"] == "ONNX runtime missing"
+    assert by_src["clustered_doc.txt"]["routed_by"] == "clustering"
+    assert by_src["clustered_doc.txt"]["routing_match"] == "budget, forecast"
+    assert by_src["legacy_doc.txt"]["clustering_backend"] is None
+
+    code, out, err = _run_review_cli(
+        ["review", "list", "--db-path", str(db_path)], settings
+    )
+    assert code == 0, err
+    assert "backend=tfidf_fallback" in out
+    assert "fallback=ONNX runtime missing" in out
+    assert "routed_by=clustering" in out
+    assert "match=budget, forecast" in out
+    assert "legacy_doc.txt" in out
+
+
+def test_cli_review_approve_conflict_skip_and_quarantine_outcomes(
+    tmp_path: Path, monkeypatch
+):
+    """CLI review approve surfaces conflict-skip errors and compliance quarantine holds clearly."""
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_dir"))
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+
+    skip_src = ws / "conflict.txt"
+    skip_src.write_text("Incoming", encoding="utf-8")
+    (ws / "Finance").mkdir()
+    (ws / "Finance" / "conflict.txt").write_text("Existing", encoding="utf-8")
+
+    sens_src = ws / "payroll_ssn.txt"
+    sens_src.write_text("Confidential payroll SSN 123-45-6789", encoding="utf-8")
+
+    db_path = tmp_path / "review_outcomes.db"
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    settings.CONFLICT_POLICY = "skip"
+    settings.AUTO_QUARANTINE_RATINGS = ["HIGH", "CRITICAL"]
+
+    lease = acquire_services(db_path=str(db_path))
+    try:
+        it_skip, _ = lease.db.upsert_review_queue_item(
+            str(ws),
+            "conflict.txt",
+            compute_review_file_hash(str(skip_src)),
+            suggested_folder="Finance",
+            ambiguity_reason="low_similarity_outlier",
+            confidence=0.4,
+        )
+        it_sens, _ = lease.db.upsert_review_queue_item(
+            str(ws),
+            "payroll_ssn.txt",
+            compute_review_file_hash(str(sens_src)),
+            suggested_folder="Shared",
+            ambiguity_reason="low_similarity_outlier",
+            confidence=0.35,
+        )
+    finally:
+        lease.close()
+
+    code, out, err = _run_review_cli(
+        [
+            "review",
+            "approve",
+            str(it_skip["id"]),
+            "--db-path",
+            str(db_path),
+            "--yes",
+            "--json",
+        ],
+        settings,
+    )
+    assert code == 1
+    skip_payload = json.loads(out)
+    assert skip_payload["ok"] is False
+    assert skip_payload.get("skipped") is True
+    assert skip_src.is_file()
+
+    code, out, err = _run_review_cli(
+        [
+            "review",
+            "approve",
+            str(it_sens["id"]),
+            "--db-path",
+            str(db_path),
+            "--yes",
+            "--json",
+        ],
+        settings,
+    )
+    assert code == 0, err
+    q_payload = json.loads(out)
+    assert q_payload["status"] == "quarantined"
+    assert q_payload["quarantined"] is True
+    assert q_payload["destination_folder"] == "_Compliance_Quarantine"
+    assert q_payload["requested_folder"] == "Shared"
+    assert (ws / "_Compliance_Quarantine" / "payroll_ssn.txt").is_file()
+    assert not (ws / "Shared" / "payroll_ssn.txt").exists()

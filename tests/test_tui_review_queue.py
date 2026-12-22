@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from textual.app import App, ComposeResult
@@ -12,6 +14,7 @@ from app.config import AppSettings
 from app.core.pipeline import compute_review_file_hash
 from app.core.services import acquire_services
 from app.ui.modals.review_queue import ReviewQueueModal
+from tests.conftest import settle_tui
 
 
 class _ReviewModalTestApp(App[None]):
@@ -61,6 +64,10 @@ async def test_tui_review_queue_modal_filter_approve_and_bulk_dismiss(
             suggested_folder="Finance",
             ambiguity_reason="low_similarity_outlier",
             confidence=0.29,
+            clustering_backend="tfidf_fallback",
+            fallback_reason="ONNX runtime unavailable",
+            routed_by="clustering",
+            routing_match="invoice, alpha",
         )
         it2, _ = db.upsert_review_queue_item(
             str(ws),
@@ -81,29 +88,33 @@ async def test_tui_review_queue_modal_filter_approve_and_bulk_dismiss(
 
         app = _ReviewModalTestApp(db=db, base_dir=str(ws), settings=settings)
         async with app.run_test(size=(120, 40)) as pilot:
-            await pilot.pause()
+            await settle_tui(app, pilot)
             modal = app.screen
             assert isinstance(modal, ReviewQueueModal)
 
             table = modal.query_one("#review-queue-table", DataTable)
             assert table.row_count == 3
 
-            # Filter to alpha_outlier.txt
+            # Filter by provenance (clustering_backend / fallback_reason)
             search_inp = modal.query_one("#review-search-input", Input)
-            search_inp.value = "alpha"
+            search_inp.value = "tfidf_fallback"
             await pilot.pause()
             assert table.row_count == 1
 
-            # Inspect detail panel
+            # Inspect detail panel includes routing provenance
             detail = modal.query_one("#review-detail-panel", Static)
-            assert "alpha_outlier.txt" in str(detail.render())
-            assert "low_similarity_outlier" in str(detail.render())
+            rendered = str(detail.render())
+            assert "alpha_outlier.txt" in rendered
+            assert "low_similarity_outlier" in rendered
+            assert "tfidf_fallback" in rendered
+            assert "ONNX runtime unavailable" in rendered
+            assert "invoice, alpha" in rendered
 
             # Pick destination folder and approve
             folder_inp = modal.query_one("#review-folder-input", Input)
             folder_inp.value = "Accounting/2026"
             modal.query_one("#btn-review-approve", Button).press()
-            await pilot.pause()
+            await settle_tui(app, pilot)
 
             assert (ws / "Accounting" / "2026" / "alpha_outlier.txt").is_file()
             assert not f1.exists()
@@ -119,7 +130,7 @@ async def test_tui_review_queue_modal_filter_approve_and_bulk_dismiss(
             modal._render_table()
             await pilot.pause()
             modal.query_one("#btn-review-dismiss", Button).press()
-            await pilot.pause()
+            await settle_tui(app, pilot)
 
             assert table.row_count == 0
             assert f2.is_file()
@@ -129,5 +140,83 @@ async def test_tui_review_queue_modal_filter_approve_and_bulk_dismiss(
                 base_dir=str(ws), status="dismissed"
             )
             assert len(dismissed_items) == 2
+    finally:
+        lease.close()
+
+
+@pytest.mark.anyio
+async def test_tui_review_queue_workers_run_off_ui_thread_and_disable_controls(
+    tmp_path: Path, monkeypatch
+):
+    """ReviewQueueModal bulk approve runs on a background thread and disables action controls while in-flight."""
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_dir"))
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    doc = ws / "slow_item.txt"
+    doc.write_text("Worker test content", encoding="utf-8")
+
+    db_path = tmp_path / "tui_worker.db"
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    lease = acquire_services(db_path=str(db_path))
+    try:
+        db = lease.db
+        db.upsert_review_queue_item(
+            str(ws),
+            "slow_item.txt",
+            compute_review_file_hash(str(doc)),
+            suggested_folder="Finance",
+            ambiguity_reason="low_similarity_outlier",
+            confidence=0.3,
+        )
+
+        ui_thread_id = threading.get_ident()
+        started = threading.Event()
+        release = threading.Event()
+        worker_thread_ids: list[int] = []
+
+        def _slow_approve(*_args, **_kwargs):
+            worker_thread_ids.append(threading.get_ident())
+            started.set()
+            release.wait(timeout=5.0)
+            return {
+                "ok": True,
+                "quarantined": True,
+                "destination_folder": "_Compliance_Quarantine",
+                "message": "Compliance hold redirected item to _Compliance_Quarantine.",
+            }
+
+        app = _ReviewModalTestApp(db=db, base_dir=str(ws), settings=settings)
+        with patch(
+            "app.ui.modals.review_queue.approve_review_queue_item",
+            side_effect=_slow_approve,
+        ):
+            async with app.run_test(size=(120, 40)) as pilot:
+                await settle_tui(app, pilot)
+                modal = app.screen
+                assert isinstance(modal, ReviewQueueModal)
+
+                approve_btn = modal.query_one("#btn-review-approve", Button)
+                dismiss_btn = modal.query_one("#btn-review-dismiss", Button)
+                assert approve_btn.disabled is False
+                assert dismiss_btn.disabled is False
+
+                approve_btn.press()
+                await pilot.pause()
+
+                assert started.wait(timeout=3.0), (
+                    "Background approve worker did not start"
+                )
+                assert worker_thread_ids
+                assert worker_thread_ids[0] != ui_thread_id
+                assert modal._in_flight is True
+                assert approve_btn.disabled is True
+                assert dismiss_btn.disabled is True
+
+                release.set()
+                await settle_tui(app, pilot)
+
+                assert modal._in_flight is False
+                assert approve_btn.disabled is False
+                assert dismiss_btn.disabled is False
     finally:
         lease.close()

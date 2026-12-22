@@ -395,3 +395,327 @@ def test_extract_ambiguous_items_preserves_confirmed_nodes(tmp_path: Path):
     assert "Miscellaneous" in exec_plan
     assert "user_confirmed.bin" in exec_plan["Miscellaneous"]
     assert "auto_fallback.bin" not in exec_plan["Miscellaneous"]
+
+
+def test_review_queue_migration_13_backward_compat_and_provenance(tmp_path: Path):
+    """Migration 13 adds nullable provenance columns without breaking pre-v13 rows."""
+    import sqlite3
+    import time
+
+    from app.core.db import MAIN_DB_MIGRATIONS
+    from app.core.migrations import migrate
+
+    db_path = tmp_path / "legacy_v12.db"
+    conn = sqlite3.connect(str(db_path))
+    try:
+        pre_v13 = tuple(m for m in MAIN_DB_MIGRATIONS if m.version <= 12)
+        migrate(conn, pre_v13, label="legacy_v12")
+        now = time.time()
+        conn.execute(
+            """
+            INSERT INTO review_queue (
+                base_dir, base_dir_norm, source_path, file_hash,
+                suggested_folder, ambiguity_reason, confidence,
+                status, resolved_folder, created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?)
+            """,
+            (
+                str(tmp_path / "ws"),
+                str(tmp_path / "ws").lower(),
+                "legacy_item.txt",
+                "legacy_hash",
+                "Archive",
+                "low_cohesion_cluster",
+                0.21,
+                now,
+                now,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    worker = DBWorker()
+    db = Database(db_path, worker)
+    try:
+        assert db.CURRENT_VERSION >= 13
+        items = db.list_review_queue_items(status="all")
+        assert len(items) == 1
+        legacy = items[0]
+        assert legacy["source_path"] == "legacy_item.txt"
+        assert legacy["clustering_backend"] is None
+        assert legacy["fallback_reason"] is None
+        assert legacy["routed_by"] is None
+        assert legacy["routing_match"] is None
+
+        created_item, created = db.upsert_review_queue_item(
+            str(tmp_path / "ws"),
+            "new_item.txt",
+            "new_hash",
+            suggested_folder="Finance",
+            ambiguity_reason="low_similarity_outlier",
+            confidence=0.33,
+            clustering_backend="tfidf_fallback",
+            fallback_reason="ONNX runtime unavailable",
+            routed_by="clustering",
+            routing_match="invoice, ledger",
+        )
+        assert created is True
+        assert created_item["clustering_backend"] == "tfidf_fallback"
+        assert created_item["fallback_reason"] == "ONNX runtime unavailable"
+        assert created_item["routed_by"] == "clustering"
+        assert created_item["routing_match"] == "invoice, ledger"
+
+        fetched = db.get_review_queue_item(created_item["id"])
+        assert fetched is not None
+        assert fetched["clustering_backend"] == "tfidf_fallback"
+        assert fetched["fallback_reason"] == "ONNX runtime unavailable"
+        assert fetched["routed_by"] == "clustering"
+        assert fetched["routing_match"] == "invoice, ledger"
+    finally:
+        worker.stop()
+
+
+def test_extract_and_record_held_items_preserves_routing_provenance(tmp_path: Path):
+    """extract_ambiguous_items and record_held_items persist clustering provenance in SQLite."""
+    from app.core.pipeline import record_held_items
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    doc = ws / "ambig_report.txt"
+    doc.write_text("Quarterly budget notes", encoding="utf-8")
+
+    plan = {
+        "Review Required": {
+            "ambig_report.txt": {
+                "__type__": "file",
+                "relative_source": "ambig_report.txt",
+                "requires_review": True,
+                "ambiguity_reason": "low_similarity_outlier",
+                "suggested_folder": "Finance",
+                "confidence": 0.27,
+                "clustering_backend": "tfidf_fallback",
+                "fallback_reason": "Embeddings disabled by consent",
+                "routed_by": "clustering",
+                "match": "budget, quarterly",
+            }
+        }
+    }
+    exec_plan, held = extract_ambiguous_items(str(ws), plan)
+    assert exec_plan == {}
+    assert len(held) == 1
+    assert held[0]["clustering_backend"] == "tfidf_fallback"
+    assert held[0]["fallback_reason"] == "Embeddings disabled by consent"
+    assert held[0]["routed_by"] == "clustering"
+    assert held[0]["match"] == "budget, quarterly"
+
+    db, worker = _make_db(tmp_path)
+    try:
+        recorded = record_held_items(db, str(ws), held)
+        assert len(recorded) == 1
+        assert recorded[0]["clustering_backend"] == "tfidf_fallback"
+        assert recorded[0]["fallback_reason"] == "Embeddings disabled by consent"
+        assert recorded[0]["routed_by"] == "clustering"
+        assert recorded[0]["routing_match"] == "budget, quarterly"
+    finally:
+        worker.stop()
+
+
+def test_approve_review_item_conflict_skip_leaves_pending_and_no_verified_feedback(
+    tmp_path: Path,
+):
+    """Under CONFLICT_POLICY='skip' with an existing destination, approval returns ok=False and writes no feedback."""
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    src = ws / "duplicate.txt"
+    src.write_text("New incoming file", encoding="utf-8")
+    dest_dir = ws / "Finance"
+    dest_dir.mkdir()
+    existing_dest = dest_dir / "duplicate.txt"
+    existing_dest.write_text("Pre-existing destination file", encoding="utf-8")
+
+    db_path = tmp_path / "sortify.db"
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    settings.CONFLICT_POLICY = "skip"
+
+    lease = acquire_services(db_path=str(db_path))
+    try:
+        db = lease.db
+        item, _ = db.upsert_review_queue_item(
+            str(ws),
+            "duplicate.txt",
+            compute_review_file_hash(str(src)),
+            suggested_folder="Finance",
+            ambiguity_reason="low_similarity_outlier",
+            confidence=0.4,
+        )
+        with (
+            patch.object(
+                db, "set_user_verified_target", wraps=db.set_user_verified_target
+            ) as mock_set_target,
+            patch.object(
+                db,
+                "set_user_verified_target_path",
+                wraps=db.set_user_verified_target_path,
+            ) as mock_set_path,
+        ):
+            res = approve_review_queue_item(db, item["id"], settings=settings)
+
+        assert res["ok"] is False
+        assert res.get("skipped") is True
+        assert "skip" in res["error"].lower()
+        assert src.is_file()
+        assert src.read_text(encoding="utf-8") == "New incoming file"
+        assert (
+            existing_dest.read_text(encoding="utf-8") == "Pre-existing destination file"
+        )
+        mock_set_target.assert_not_called()
+        mock_set_path.assert_not_called()
+
+        refreshed = db.get_review_queue_item(item["id"])
+        assert refreshed is not None
+        assert refreshed["status"] == "pending"
+    finally:
+        lease.close()
+
+
+def test_approve_review_item_empty_audit_records_leaves_pending(tmp_path: Path):
+    """If execute_moves returns empty audit_records, approve_review_queue_item returns ok=False and keeps item pending."""
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    src = ws / "unmoved.txt"
+    src.write_text("Unmoved content", encoding="utf-8")
+
+    db_path = tmp_path / "sortify.db"
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    lease = acquire_services(db_path=str(db_path))
+    try:
+        db = lease.db
+        item, _ = db.upsert_review_queue_item(
+            str(ws),
+            "unmoved.txt",
+            compute_review_file_hash(str(src)),
+            suggested_folder="Archive",
+            ambiguity_reason="ambiguous",
+            confidence=0.2,
+        )
+        with (
+            patch.object(
+                AppSession,
+                "execute_moves",
+                return_value={
+                    "audit_report": {"records": []},
+                    "session_id": "sess-empty",
+                },
+            ),
+            patch.object(db, "set_user_verified_target") as mock_set_target,
+            patch.object(db, "set_user_verified_target_path") as mock_set_path,
+        ):
+            res = approve_review_queue_item(db, item["id"], settings=settings)
+
+        assert res["ok"] is False
+        assert res.get("skipped") is True
+        assert src.is_file()
+        mock_set_target.assert_not_called()
+        mock_set_path.assert_not_called()
+        refreshed = db.get_review_queue_item(item["id"])
+        assert refreshed is not None
+        assert refreshed["status"] == "pending"
+    finally:
+        lease.close()
+
+
+def test_approve_review_item_high_sensitivity_intercepted_to_quarantine(
+    tmp_path: Path,
+):
+    """HIGH/CRITICAL sensitive files are evaluated and redirected to _Compliance_Quarantine without recording verified feedback."""
+    from tests.synthetic_secrets import make_stripe_key
+
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    sensitive_doc = ws / "employee_payroll_pii.txt"
+    sensitive_doc.write_text(
+        f"Confidential payroll record SSN 123-45-6789 API token {make_stripe_key()}\n",
+        encoding="utf-8",
+    )
+
+    db_path = tmp_path / "sortify.db"
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    settings.AUTO_QUARANTINE_RATINGS = ["HIGH", "CRITICAL"]
+
+    lease = acquire_services(db_path=str(db_path))
+    try:
+        db = lease.db
+        item, _ = db.upsert_review_queue_item(
+            str(ws),
+            "employee_payroll_pii.txt",
+            compute_review_file_hash(str(sensitive_doc)),
+            suggested_folder="Shared/Public",
+            ambiguity_reason="low_similarity_outlier",
+            confidence=0.3,
+        )
+        with (
+            patch.object(
+                db, "set_user_verified_target", wraps=db.set_user_verified_target
+            ) as mock_set_target,
+            patch.object(
+                db,
+                "set_user_verified_target_path",
+                wraps=db.set_user_verified_target_path,
+            ) as mock_set_path,
+        ):
+            res = approve_review_queue_item(db, item["id"], settings=settings)
+
+        assert res["ok"] is True
+        assert res["quarantined"] is True
+        assert res["destination_folder"] == "_Compliance_Quarantine"
+        assert res["requested_folder"] == "Shared/Public"
+        assert res["sensitivity_rating"] in ("HIGH", "CRITICAL")
+        assert not sensitive_doc.exists()
+        assert not (ws / "Shared" / "Public" / "employee_payroll_pii.txt").exists()
+        assert (ws / "_Compliance_Quarantine" / "employee_payroll_pii.txt").is_file()
+        mock_set_target.assert_not_called()
+        mock_set_path.assert_not_called()
+    finally:
+        lease.close()
+
+
+def test_approve_review_item_respects_approved_quarantine_release(tmp_path: Path):
+    """Sensitive files already approved for release via _is_content_approved_for_release can move to the requested folder."""
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    sensitive_doc = ws / "released_payroll.txt"
+    sensitive_doc.write_text(
+        "Confidential payroll record SSN 123-45-6789\n",
+        encoding="utf-8",
+    )
+
+    db_path = tmp_path / "sortify.db"
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    settings.AUTO_QUARANTINE_RATINGS = ["HIGH", "CRITICAL"]
+
+    lease = acquire_services(db_path=str(db_path))
+    try:
+        db = lease.db
+        item, _ = db.upsert_review_queue_item(
+            str(ws),
+            "released_payroll.txt",
+            compute_review_file_hash(str(sensitive_doc)),
+            suggested_folder="HR/Payroll",
+            ambiguity_reason="low_similarity_outlier",
+            confidence=0.35,
+        )
+        with patch(
+            "app.core.quarantine_interceptor._is_content_approved_for_release",
+            return_value=True,
+        ):
+            res = approve_review_queue_item(db, item["id"], settings=settings)
+
+        assert res["ok"] is True
+        assert res["quarantined"] is False
+        assert res["destination_folder"] == "HR/Payroll"
+        assert (ws / "HR" / "Payroll" / "released_payroll.txt").is_file()
+        assert not (ws / "_Compliance_Quarantine" / "released_payroll.txt").exists()
+    finally:
+        lease.close()
