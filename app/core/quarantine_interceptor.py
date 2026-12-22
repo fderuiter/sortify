@@ -19,7 +19,7 @@ from app.core.db import Database
 from app.core.db_conn import DB_ERRORS
 from app.core.domain_contracts import QuarantineRecordModel, validate_quarantine_record
 from app.core.exceptions import ArchiveSafetyError
-from app.core.extractor import extract_file_text
+from app.core.extractor import ExtractionResult, ExtractionStatus, extract_file_text
 from app.core.forensic_scanner import ForensicScanner
 from app.core.mover import get_safe_path, is_subpath_or_equal, overwrite_backup_dir
 from app.core.path_utils import safe_relpath, validate_target_path
@@ -1430,6 +1430,7 @@ class QuarantineInterceptorService:
 
             # 2. Deep Forensic Scanning & Extraction
             extracted_text = ""
+            sensitivity_text_input: str | ExtractionResult | None = None
             did_extract_direct_file = False
             if os.path.exists(staged_path):
                 ext = os.path.splitext(staged_path)[1].lower()
@@ -1440,6 +1441,9 @@ class QuarantineInterceptorService:
                         )
                         forensic_extracted_files = list(extracted_files)
                         extracted_texts = []
+                        sensitivity_archive_texts = []
+                        archive_member_truncated = False
+                        archive_truncation_reasons: list[str] = []
                         for ef in extracted_files:
                             if os.path.isfile(ef):
                                 _set_posix_mode(ef, 0o600)
@@ -1451,10 +1455,48 @@ class QuarantineInterceptorService:
                                         if self._runtime_settings is not None
                                         else extract_file_text(ef)
                                     )
+                                    if isinstance(raw_ef_text, ExtractionResult):
+                                        if raw_ef_text.truncated:
+                                            archive_member_truncated = True
+                                            if raw_ef_text.truncation_reason:
+                                                archive_truncation_reasons.append(
+                                                    str(raw_ef_text.truncation_reason)
+                                                )
+                                        if (
+                                            raw_ef_text.status
+                                            == ExtractionStatus.SUCCESS
+                                            and raw_ef_text.text
+                                        ):
+                                            sensitivity_archive_texts.append(
+                                                raw_ef_text.text
+                                            )
+                                    elif raw_ef_text is not None:
+                                        raw_ef_str = str(raw_ef_text)
+                                        if raw_ef_str and not raw_ef_str.startswith(
+                                            "[STATUS:"
+                                        ):
+                                            sensitivity_archive_texts.append(raw_ef_str)
                                     t = str(raw_ef_text or "")
                                     if t:
                                         extracted_texts.append(t)
                         extracted_text = "\n".join(extracted_texts)
+                        if needs_text_extraction:
+                            joined_archive_text = "\n".join(sensitivity_archive_texts)
+                            if joined_archive_text or archive_member_truncated:
+                                sensitivity_text_input = ExtractionResult(
+                                    text=joined_archive_text,
+                                    status=ExtractionStatus.SUCCESS,
+                                    truncated=archive_member_truncated,
+                                    truncation_reason=(
+                                        archive_truncation_reasons[0]
+                                        if archive_truncation_reasons
+                                        else (
+                                            "ARCHIVE_MEMBER_TRUNCATED"
+                                            if archive_member_truncated
+                                            else None
+                                        )
+                                    ),
+                                )
                     except ArchiveSafetyError as ase:
                         logger.warning(
                             f"Archive safety limit error in job {job_id}: {ase}"
@@ -1472,6 +1514,14 @@ class QuarantineInterceptorService:
                         else extract_file_text(staged_path)
                     )
                     extracted_text = str(raw_staged_text or "")
+                    if isinstance(raw_staged_text, ExtractionResult):
+                        if (
+                            raw_staged_text.status == ExtractionStatus.SUCCESS
+                            or raw_staged_text.truncated
+                        ):
+                            sensitivity_text_input = raw_staged_text
+                    elif extracted_text and not extracted_text.startswith("[STATUS:"):
+                        sensitivity_text_input = extracted_text
                     did_extract_direct_file = True
 
             # Re-check timeout guardrail
@@ -1639,21 +1689,14 @@ class QuarantineInterceptorService:
                 and self.sensitivity_evaluator is not None
             ):
                 try:
-                    effective_text = (
-                        extracted_text
-                        if (
-                            extracted_text
-                            and not str(extracted_text).startswith("[STATUS:")
-                        )
-                        else None
-                    )
                     sens_res = self.sensitivity_evaluator.evaluate(
                         file_path=staged_path,
-                        text_content=effective_text,
+                        text_content=sensitivity_text_input,
                         filename=os.path.basename(orig_rel_path)
                         if orig_rel_path
                         else None,
                         cache_key_path=eval_abs_path,
+                        text_is_complete=False,
                     )
                     sens_rating = (
                         getattr(sens_res, "sensitivity_rating", "LOW")

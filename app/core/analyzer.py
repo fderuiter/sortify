@@ -2058,6 +2058,8 @@ class IncrementalAnalyzer:
                 file_key: str,
                 abs_path: str,
                 text_content: str | None = None,
+                *,
+                text_is_complete: bool = False,
             ) -> SensitivityEvaluationResult | None:
                 if file_key in sensitivity_results_map:
                     return sensitivity_results_map[file_key]
@@ -2068,6 +2070,7 @@ class IncrementalAnalyzer:
                         abs_path,
                         text_content=text_content,
                         filename=os.path.basename(file_key) if file_key else None,
+                        text_is_complete=text_is_complete,
                     )
                     sensitivity_results_map[file_key] = res
                     return res
@@ -2165,6 +2168,49 @@ class IncrementalAnalyzer:
                         "metadata": merged_meta,
                     }
                 )
+
+            def _try_auto_quarantine_file(
+                file_key: str,
+                abs_path: str,
+                doc_text: str | None,
+                stat_match: Any,
+                src_root: str,
+            ) -> bool:
+                if not auto_quarantine_ratings:
+                    return False
+                sens_res_auto = _evaluate_file_sensitivity(
+                    file_key,
+                    abs_path,
+                    text_content=None if stat_match else doc_text,
+                    text_is_complete=False,
+                )
+                if sens_res_auto is None:
+                    return False
+                sens_upper_auto = str(sens_res_auto.sensitivity_rating or "LOW").upper()
+                should_hold_auto, hold_reason_auto = _should_quarantine_for_sensitivity(
+                    sens_res_auto, sens_upper_auto
+                )
+                if should_hold_auto and not _is_content_approved_for_release(
+                    self.db,
+                    base_dir=src_root,
+                    file_path=abs_path,
+                ):
+                    auto_sens_model = _apply_sensitivity_to_jev_model(
+                        None,
+                        sens_res_auto,
+                        caller_provided=False,
+                        quarantine_reason=hold_reason_auto,
+                    )
+                    jev_plan_files.append(
+                        (
+                            file_key,
+                            quarantine_dir_name,
+                            auto_sens_model,
+                            stat_match,
+                        )
+                    )
+                    return True
+                return False
 
             for d in docs:
                 if cancel_check and cancel_check():
@@ -2425,6 +2471,10 @@ class IncrementalAnalyzer:
                     continue
 
                 if locked_target is not None and target is not None:
+                    if _try_auto_quarantine_file(
+                        f, abs_f, doc, status_match, abs_src_root
+                    ):
+                        continue
                     historical_overrides[f] = (target, status_match)
                     continue
 
@@ -2434,7 +2484,10 @@ class IncrementalAnalyzer:
                 if jev_res:
                     jev_model = validate_jev_classification_result(jev_res)
                     sens_res = _evaluate_file_sensitivity(
-                        f, abs_f, text_content=None if status_match else doc
+                        f,
+                        abs_f,
+                        text_content=None if status_match else doc,
+                        text_is_complete=False,
                     )
                     effective_jev_model = _apply_sensitivity_to_jev_model(
                         jev_model, sens_res, caller_provided=True
@@ -2464,34 +2517,10 @@ class IncrementalAnalyzer:
                     if target is not None:
                         historical_overrides[f] = (target, status_match)
                 elif auto_quarantine_ratings:
-                    sens_res = _evaluate_file_sensitivity(
-                        f, abs_f, text_content=None if status_match else doc
-                    )
-                    if sens_res is not None:
-                        sens_upper = str(sens_res.sensitivity_rating or "LOW").upper()
-                        should_hold, hold_reason = _should_quarantine_for_sensitivity(
-                            sens_res, sens_upper
-                        )
-                        if should_hold and not _is_content_approved_for_release(
-                            self.db,
-                            base_dir=abs_src_root,
-                            file_path=abs_f,
-                        ):
-                            auto_sens_model = _apply_sensitivity_to_jev_model(
-                                None,
-                                sens_res,
-                                caller_provided=False,
-                                quarantine_reason=hold_reason,
-                            )
-                            jev_plan_files.append(
-                                (
-                                    f,
-                                    quarantine_dir_name,
-                                    auto_sens_model,
-                                    status_match,
-                                )
-                            )
-                            continue
+                    if _try_auto_quarantine_file(
+                        f, abs_f, doc, status_match, abs_src_root
+                    ):
+                        continue
                     if target is not None:
                         historical_overrides[f] = (target, status_match)
                 else:
@@ -2739,7 +2768,10 @@ class IncrementalAnalyzer:
                                     else unclassified_docs_map.get(f)
                                 )
                                 sens_res_caller = _evaluate_file_sensitivity(
-                                    f, abs_f_caller, text_content=doc_text_caller
+                                    f,
+                                    abs_f_caller,
+                                    text_content=doc_text_caller,
+                                    text_is_complete=False,
                                 )
                                 merged_caller_jev = _apply_sensitivity_to_jev_model(
                                     caller_jev_model,
@@ -2832,7 +2864,10 @@ class IncrementalAnalyzer:
                                         and cat != "Unclassified"
                                     ):
                                         sens_res_fb = _evaluate_file_sensitivity(
-                                            f, abs_f, text_content=doc_text
+                                            f,
+                                            abs_f,
+                                            text_content=doc_text,
+                                            text_is_complete=False,
                                         )
                                         merged_fb = _apply_sensitivity_to_jev_model(
                                             fallback_res,
