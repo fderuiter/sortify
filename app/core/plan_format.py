@@ -252,9 +252,28 @@ def _node_as_mapping(node: Any) -> Mapping[str, Any]:
     return {}
 
 
-def count_plan_actions(plan: dict[str, Any] | Any | None) -> dict[str, int]:
-    """Count planned regular moves, staged duplicates, trashed items, and skipped duplicates."""
-    totals = {"moved": 0, "staged": 0, "trashed": 0, "skipped": 0}
+def count_plan_actions(
+    plan: dict[str, Any] | Any | None,
+    *,
+    base_dir: str = "",
+    ambiguous_routing_policy: str | None = None,
+) -> dict[str, int]:
+    """Count planned regular moves, staged duplicates, trashed items, skipped duplicates, and held review items."""
+    from app.core.pipeline import project_plan_for_ambiguous_policy
+
+    raw_plan = _unwrap_plan_mapping(plan)
+    executable_plan, held_candidates = project_plan_for_ambiguous_policy(
+        base_dir,
+        raw_plan,
+        ambiguous_routing_policy=ambiguous_routing_policy,
+    )
+    totals = {
+        "moved": 0,
+        "staged": 0,
+        "trashed": 0,
+        "skipped": 0,
+        "held": len(held_candidates),
+    }
 
     def _walk(tree: Any) -> None:
         if not isinstance(tree, dict):
@@ -299,7 +318,7 @@ def count_plan_actions(plan: dict[str, Any] | Any | None) -> dict[str, int]:
             elif isinstance(node, dict):
                 _walk(node)
 
-    _walk(_unwrap_plan_mapping(plan))
+    _walk(executable_plan)
     return totals
 
 
@@ -445,23 +464,32 @@ def simulate_plan_preview(
     plan: Any,
     *,
     conflict_policy: str = "skip",
+    ambiguous_routing_policy: str = "hold_in_place",
 ) -> dict[str, Any]:
     """Run policy-aware VFS verification and render human-readable preview metadata."""
     from app.core.domain_contracts import _get_val, _make_json_serializable
+    from app.core.pipeline import project_plan_for_ambiguous_policy
     from app.core.verifier import _RECOVERABLE_COLLISION_TYPES, VerificationEngine
 
     pol = normalize_conflict_policy(conflict_policy)
+    ambig_pol = str(ambiguous_routing_policy or "hold_in_place").strip().lower()
     raw_plan = _unwrap_plan_mapping(plan)
     plan_copy = copy.deepcopy(_make_json_serializable(raw_plan))
     if not isinstance(plan_copy, dict):
         plan_copy = {}
 
-    verification = VerificationEngine.verify_plan_integrity(
-        base_dir, plan_copy, conflict_policy=pol
+    executable_plan, held_candidates = project_plan_for_ambiguous_policy(
+        base_dir,
+        plan_copy,
+        ambiguous_routing_policy=ambig_pol,
     )
-    move_entries = VerificationEngine.get_move_entries(base_dir, plan_copy)
+
+    verification = VerificationEngine.verify_plan_integrity(
+        base_dir, executable_plan, conflict_policy=pol
+    )
+    move_entries = VerificationEngine.get_move_entries(base_dir, executable_plan)
     collision_groups = VerificationEngine.get_collision_groups(
-        base_dir, plan_copy, include_resolved=True
+        base_dir, executable_plan, include_resolved=True
     )
 
     dict_paths: dict[int, tuple[str, ...]] = {}
@@ -479,7 +507,7 @@ def simulate_plan_preview(
             if not is_leaf and isinstance(v, dict):
                 _index_dicts(v, (*prefix, str(k)))
 
-    _index_dicts(plan_copy, ())
+    _index_dicts(executable_plan, ())
 
     moving_sources: set[str] = set()
     active_entries: list[dict[str, Any]] = []
@@ -714,20 +742,27 @@ def simulate_plan_preview(
 
     warnings_out = list(dict.fromkeys(verification.get("warnings") or []))
     lines, would_move_count, folder_count = format_plan_tree(
-        plan_copy, collision_annotations=collision_annotations
+        executable_plan, collision_annotations=collision_annotations
     )
-    plan_counts = count_plan_actions(plan_copy)
+    plan_counts = count_plan_actions(
+        executable_plan,
+        base_dir=base_dir,
+        ambiguous_routing_policy="move_to_folder",
+    )
     would_skip_count = plan_counts["skipped"] + collision_skip_count
     safety_status = compute_simulation_safety_status(verification, conflict_policy=pol)
 
     return {
         "conflict_policy": pol,
+        "ambiguous_routing_policy": ambig_pol,
         "safety_status": safety_status,
         "collisions": collisions_out,
         "warnings": warnings_out,
         "lines": lines,
         "would_move_count": would_move_count,
         "would_skip_count": would_skip_count,
+        "held_count": len(held_candidates),
+        "held_items": held_candidates,
         "folder_count": folder_count,
         "collision_annotations": collision_annotations,
         "verification": verification,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import sqlite3
 from contextlib import suppress
 from typing import Any
@@ -105,11 +106,42 @@ class ReviewQueueModal(ResponsiveModalScreen[bool]):
         color: $text-muted;
         margin-bottom: 1;
     }
+    .review-button-row {
+        dock: bottom;
+        width: 100%;
+        margin-top: 1;
+        layout: grid;
+        grid-size: 3;
+        grid-columns: 1fr 1fr 1fr;
+        grid-gutter: 0 1;
+        height: auto;
+    }
+    .review-button-row Button {
+        width: 100%;
+        min-width: 0;
+        margin: 0;
+    }
+    ReviewQueueModal {
+        &.compact .review-button-row {
+            margin-top: 0;
+        }
+        &.narrow .review-button-row {
+            grid-size: 2;
+            grid-columns: 1fr 1fr;
+        }
+        &.compact .review-button-row Button {
+            height: 1;
+            min-height: 1;
+            border: none;
+            padding: 0 1;
+        }
+    }
     """
 
     _ACTION_CONTROL_SELECTORS: tuple[str, ...] = (
         "#btn-review-approve",
         "#btn-review-dismiss",
+        "#btn-review-preview",
         "#btn-review-toggle-select",
         "#review-status-filter",
     )
@@ -132,6 +164,7 @@ class ReviewQueueModal(ResponsiveModalScreen[bool]):
         self._changed: bool = False
         self._in_flight: bool = False
         self._reload_epoch: int = 0
+        self._last_highlighted_id: int | None = None
 
     def compose(self) -> ComposeResult:
         """Compose the Review Queue modal layout."""
@@ -189,40 +222,50 @@ class ReviewQueueModal(ResponsiveModalScreen[bool]):
 
                 yield Static("", id="review-status-line", classes="review-status-line")
 
-            with ModalActionBar():
-                btn_close = Button("Close", id="btn-review-close")
-                btn_close.tooltip = "Close the Review Queue dialog"
-                yield btn_close
+            btn_close = Button("Close", id="btn-review-close")
+            btn_close.tooltip = "Close the Review Queue dialog"
 
-                btn_toggle = Button(
-                    "Toggle Select",
-                    id="btn-review-toggle-select",
-                )
-                btn_toggle.tooltip = "Toggle bulk selection on the highlighted row"
-                yield btn_toggle
+            btn_toggle = Button(
+                "Toggle Select",
+                id="btn-review-toggle-select",
+            )
+            btn_toggle.tooltip = "Toggle bulk selection on the highlighted row"
 
-                btn_dismiss = Button(
-                    "Dismiss",
-                    id="btn-review-dismiss",
-                    variant="warning",
-                )
-                btn_dismiss.tooltip = (
-                    "Dismiss selected or highlighted item(s) and keep files in place"
-                )
-                yield btn_dismiss
+            btn_preview = Button(
+                "Preview File",
+                id="btn-review-preview",
+            )
+            btn_preview.tooltip = "Preview the highlighted file in read-only mode"
 
-                btn_approve = Button(
-                    "Approve / Move",
-                    id="btn-review-approve",
-                    variant="primary",
-                )
-                btn_approve.tooltip = (
-                    "Move selected or highlighted item(s) to the chosen folder"
-                )
-                yield btn_approve
+            btn_dismiss = Button(
+                "Dismiss",
+                id="btn-review-dismiss",
+                variant="warning",
+            )
+            btn_dismiss.tooltip = (
+                "Dismiss selected or highlighted item(s) and keep files in place"
+            )
+
+            btn_approve = Button(
+                "Approve / Move",
+                id="btn-review-approve",
+                variant="primary",
+            )
+            btn_approve.tooltip = (
+                "Move selected or highlighted item(s) to the chosen folder"
+            )
+
+            yield ModalActionBar(
+                left=[btn_close],
+                center=[btn_toggle, btn_preview],
+                right=[btn_dismiss, btn_approve],
+                grid=True,
+                classes="review-button-row",
+            )
 
     def on_mount(self) -> None:
         """Initialize table columns and load review queue items."""
+        super().on_mount()
         table = self.query_one("#review-queue-table", DataTable)
         table.add_columns(
             "Sel",
@@ -336,7 +379,7 @@ class ReviewQueueModal(ResponsiveModalScreen[bool]):
             ]
         self._render_table()
 
-    def _render_table(self) -> None:
+    def _render_table(self, *, preserve_cursor_row: int | None = None) -> None:
         """Render ``_filtered_items`` into the DataTable."""
         table = self.query_one("#review-queue-table", DataTable)
         table.clear(columns=False)
@@ -361,6 +404,9 @@ class ReviewQueueModal(ResponsiveModalScreen[bool]):
                 status_label,
                 key=str(item_id),
             )
+        if preserve_cursor_row is not None and self._filtered_items:
+            target_row = min(max(preserve_cursor_row, 0), len(self._filtered_items) - 1)
+            table.move_cursor(row=target_row)
         self._update_status_line()
         self._update_detail_panel()
 
@@ -374,13 +420,25 @@ class ReviewQueueModal(ResponsiveModalScreen[bool]):
             return self._filtered_items[row_idx]
         return self._filtered_items[0]
 
+    def _clear_folder_input(self) -> None:
+        """Clear the destination folder override input safely."""
+        with suppress(NoMatches, QueryError):
+            self.query_one("#review-folder-input", Input).value = ""
+
     def _update_detail_panel(self) -> None:
-        """Update the detail panel and suggested folder input for the highlighted row."""
+        """Update the detail panel and reset folder override input when the highlighted row changes."""
         panel = self.query_one("#review-detail-panel", Static)
         item = self._get_highlighted_item()
         if item is None:
+            if self._last_highlighted_id is not None:
+                self._last_highlighted_id = None
+                self._clear_folder_input()
             panel.update("No held review items match the current filter.")
             return
+        item_id = int(item["id"])
+        if item_id != self._last_highlighted_id:
+            self._last_highlighted_id = item_id
+            self._clear_folder_input()
         src = escape_textual_markup(str(item.get("source_path") or ""))
         reason = escape_textual_markup(
             format_ambiguity_reason_label(item.get("ambiguity_reason"))
@@ -440,16 +498,77 @@ class ReviewQueueModal(ResponsiveModalScreen[bool]):
         self.dismiss(self._changed)
 
     def action_toggle_selected_row(self) -> None:
-        """Toggle bulk selection on the currently highlighted row."""
+        """Toggle bulk selection on the currently highlighted row while preserving cursor position."""
         item = self._get_highlighted_item()
         if item is None:
             return
+        table = self.query_one("#review-queue-table", DataTable)
+        prev_row = table.cursor_row
         item_id = int(item["id"])
         if item_id in self._selected_ids:
             self._selected_ids.remove(item_id)
         else:
             self._selected_ids.add(item_id)
-        self._render_table()
+        self._render_table(preserve_cursor_row=prev_row)
+
+    def _resolve_item_file_path(self, item: dict[str, Any]) -> tuple[str, str | None]:
+        """Resolve ``(file_path, base_dir)`` for a review queue item."""
+        src = str(item.get("source_path") or "").strip()
+        item_base = str(item.get("base_dir") or self.base_dir or "").strip() or None
+        if not src:
+            return "", item_base
+        if os.path.isabs(src) or not item_base:
+            return os.path.normpath(src), item_base
+        return os.path.normpath(os.path.join(item_base, src)), item_base
+
+    def _open_file_preview(self, trigger_widget: Button | None = None) -> None:
+        """Launch ExtractionPreviewModal in read-only mode without triggering a workspace rescan."""
+        from app.config import AppSettings
+        from app.ui.modals.reports import ExtractionPreviewModal
+
+        item = self._get_highlighted_item()
+        if item is None:
+            with suppress(AttributeError):
+                self.notify(
+                    "No review item highlighted to preview.", severity="warning"
+                )
+            return
+        file_path, item_base = self._resolve_item_file_path(item)
+        if not file_path:
+            with suppress(AttributeError):
+                self.notify("File path unavailable for preview.", severity="warning")
+            return
+
+        settings = (
+            self.runtime_settings
+            or getattr(self.app, "settings", None)
+            or AppSettings()
+        )
+        db = self.db if self.db is not None else getattr(self.app, "db", None)
+        base_dir = item_base or getattr(self.app, "base_dir", None)
+
+        def _on_preview_closed(_result: int | None) -> None:
+            if trigger_widget is not None:
+                with suppress(NoMatches, QueryError, LookupError, AttributeError):
+                    trigger_widget.focus()
+
+        self.app.push_screen(
+            ExtractionPreviewModal(
+                file_path,
+                settings,
+                db=db,
+                base_dir=base_dir,
+                read_only=True,
+            ),
+            _on_preview_closed,
+        )
+
+    @on(Button.Pressed, "#btn-review-preview")
+    def on_preview_pressed(self, event: Button.Pressed) -> None:
+        """Open read-only ExtractionPreviewModal for the highlighted review item."""
+        if self._in_flight:
+            return
+        self._open_file_preview(trigger_widget=event.button)
 
     @on(Select.Changed, "#review-status-filter")
     def on_status_filter_changed(self, event: Select.Changed) -> None:
@@ -494,13 +613,26 @@ class ReviewQueueModal(ResponsiveModalScreen[bool]):
         if not targets:
             self.notify("No review item selected.", severity="warning")
             return
+        pending_targets = [it for it in targets if it.get("status") == "pending"]
+        non_pending_count = len(targets) - len(pending_targets)
+        if not pending_targets:
+            self.notify(
+                "Selected review item(s) are not pending and cannot be approved.",
+                severity="warning",
+            )
+            return
+        if non_pending_count > 0:
+            self.notify(
+                f"Skipping {non_pending_count} non-pending item(s) during approval.",
+                severity="warning",
+            )
 
         folder_input = self.query_one("#review-folder-input", Input).value.strip()
         self._set_busy_controls(
-            True, f"Approving {len(targets)} review queue item(s)..."
+            True, f"Approving {len(pending_targets)} review queue item(s)..."
         )
         self._approve_items_worker(
-            targets,
+            pending_targets,
             folder_input,
             self.db,
             self.base_dir or None,
@@ -588,6 +720,8 @@ class ReviewQueueModal(ResponsiveModalScreen[bool]):
         for item_id in approved_ids:
             self._selected_ids.discard(item_id)
             self._changed = True
+        if approved_ids:
+            self._clear_folder_input()
         if refreshed_items is not None:
             self._items = refreshed_items
             valid_ids = {
@@ -605,11 +739,22 @@ class ReviewQueueModal(ResponsiveModalScreen[bool]):
                     severity="information",
                 )
         if quarantined_messages:
+            q_msg = (
+                quarantined_messages[0]
+                if len(quarantined_messages) == 1
+                else f"{len(quarantined_messages)} item(s) quarantined: "
+                + "; ".join(quarantined_messages)
+            )
             with suppress(AttributeError):
-                self.notify(quarantined_messages[0], severity="warning")
+                self.notify(q_msg, severity="warning")
         if errors:
+            err_msg = (
+                errors[0]
+                if len(errors) == 1
+                else f"{len(errors)} approval error(s): " + "; ".join(errors)
+            )
             with suppress(AttributeError):
-                self.notify(errors[0], severity="error")
+                self.notify(err_msg, severity="error")
 
     @on(Button.Pressed, "#btn-review-dismiss")
     def on_dismiss_pressed(self) -> None:
@@ -623,12 +768,25 @@ class ReviewQueueModal(ResponsiveModalScreen[bool]):
         if not targets:
             self.notify("No review item selected.", severity="warning")
             return
+        pending_targets = [it for it in targets if it.get("status") == "pending"]
+        non_pending_count = len(targets) - len(pending_targets)
+        if not pending_targets:
+            self.notify(
+                "Selected review item(s) are not pending and cannot be dismissed.",
+                severity="warning",
+            )
+            return
+        if non_pending_count > 0:
+            self.notify(
+                f"Skipping {non_pending_count} non-pending item(s) during dismissal.",
+                severity="warning",
+            )
 
         self._set_busy_controls(
-            True, f"Dismissing {len(targets)} review queue item(s)..."
+            True, f"Dismissing {len(pending_targets)} review queue item(s)..."
         )
         self._dismiss_items_worker(
-            targets,
+            pending_targets,
             self.db,
             self.base_dir or None,
             self._status_filter,
@@ -710,5 +868,10 @@ class ReviewQueueModal(ResponsiveModalScreen[bool]):
                     severity="information",
                 )
         if errors:
+            err_msg = (
+                errors[0]
+                if len(errors) == 1
+                else f"{len(errors)} dismissal error(s): " + "; ".join(errors)
+            )
             with suppress(AttributeError):
-                self.notify(errors[0], severity="error")
+                self.notify(err_msg, severity="error")

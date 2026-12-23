@@ -69,6 +69,7 @@ _SETTING_KEY_TO_WIDGET_ID: dict[str, str] = {
     "TABULAR_MAX_CHARACTERS": "#input-tabular-max-characters",
     "CONFLICT_POLICY": "#select-conflict-policy",
     "MOVE_ERROR_POLICY": "#select-move-error-policy",
+    "AMBIGUOUS_ROUTING_POLICY": "#select-ambiguous-routing-policy",
     "DUPLICATE_ACTION": "#select-duplicate-action",
     "DETECT_ORIGINAL_BY": "#select-detect-original-by",
     "SORTING_STRATEGY": "#select-strategy",
@@ -634,6 +635,43 @@ class SettingsModal(
                         "File move error handling policy",
                     )
                     yield sel_move_err
+
+                    yield Label("Ambiguous Routing Policy:", classes="field-label")
+                    ambig_pol_raw = str(
+                        getattr(
+                            self.settings,
+                            "AMBIGUOUS_ROUTING_POLICY",
+                            "hold_in_place",
+                        )
+                        or "hold_in_place"
+                    ).lower()
+                    ambig_pol_options = [
+                        ("Hold in Place (queue for review)", "hold_in_place"),
+                        ("Interactive Prompt (ask in CLI)", "prompt"),
+                        ("Move to Fallback Folder (legacy)", "move_to_folder"),
+                    ]
+                    valid_ambig_pols = {val for _lbl, val in ambig_pol_options}
+                    ambig_pol_val = (
+                        ambig_pol_raw
+                        if ambig_pol_raw in valid_ambig_pols
+                        else "hold_in_place"
+                    )
+                    sel_ambig_pol = Select(
+                        options=ambig_pol_options,
+                        value=ambig_pol_val,
+                        allow_blank=False,
+                        id="select-ambiguous-routing-policy",
+                    )
+                    sel_ambig_pol.tooltip = (
+                        "Select how ambiguous or low-confidence files are handled: "
+                        "hold in place for review, prompt in CLI, or move to fallback folder"
+                    )
+                    setattr(
+                        sel_ambig_pol,
+                        "aria_label",
+                        "Ambiguous file routing policy",
+                    )
+                    yield sel_ambig_pol
 
                     yield Heading("Duplicate Handling:", level=2, classes="field-label")
                     dup_act_raw = str(
@@ -2442,6 +2480,26 @@ class SettingsModal(
             )
             return
 
+        ambiguous_routing_policy = (
+            self._read_select_setting(
+                "#select-ambiguous-routing-policy",
+                "AMBIGUOUS_ROUTING_POLICY",
+                "hold_in_place",
+            )
+            .strip()
+            .lower()
+        )
+        if ambiguous_routing_policy not in (
+            "hold_in_place",
+            "prompt",
+            "move_to_folder",
+        ):
+            self._report_settings_error(
+                "Ambiguous Routing Policy must be 'hold_in_place', 'prompt', or 'move_to_folder'.",
+                widget_id="#select-ambiguous-routing-policy",
+            )
+            return
+
         snapshot_retention_days = self._parse_int_setting(
             "#input-snapshot-retention-days",
             "SNAPSHOT_RETENTION_DAYS",
@@ -2612,6 +2670,7 @@ class SettingsModal(
             "TABULAR_MAX_CHARACTERS": tabular_max_characters,
             "CONFLICT_POLICY": conflict_pol,
             "MOVE_ERROR_POLICY": move_error_policy,
+            "AMBIGUOUS_ROUTING_POLICY": ambiguous_routing_policy,
             "DUPLICATE_ACTION": duplicate_action,
             "DETECT_ORIGINAL_BY": detect_original_by,
             "SORTING_STRATEGY": strat,

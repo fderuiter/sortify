@@ -837,6 +837,65 @@ def _emit_simulation_warnings_stderr(warnings: list[str] | None) -> None:
         print(f"{prefix}{msg}", file=sys.stderr)
 
 
+def _remove_file_from_plan(
+    tree: dict[str, Any],
+    rel_src: str,
+    abs_path: str = "",
+) -> bool:
+    """Recursively remove a file leaf from ``tree`` and prune any folder buckets left empty."""
+    if not isinstance(tree, dict):
+        return False
+    norm_rel = str(rel_src or "").replace("\\", "/").lstrip("/")
+    norm_abs = os.path.normpath(abs_path) if abs_path else ""
+    removed_any = False
+    for key in list(tree.keys()):
+        node = tree.get(key)
+        is_leaf = node is None or (
+            isinstance(node, dict)
+            and (
+                node.get("__type__") == "file"
+                or node.get("node_type") == "file"
+                or (
+                    node.get("node_type") != "directory"
+                    and (
+                        "relative_source" in node
+                        or "target_filename" in node
+                        or "source_path" in node
+                    )
+                )
+            )
+        )
+        if is_leaf:
+            key_norm = str(key).replace("\\", "/").lstrip("/")
+            matched = bool(norm_rel and key_norm == norm_rel)
+            if not matched and isinstance(node, dict):
+                node_rel = (
+                    str(node.get("relative_source") or "")
+                    .replace("\\", "/")
+                    .lstrip("/")
+                )
+                node_src = str(node.get("source_path") or "")
+                node_src_rel = node_src.replace("\\", "/").lstrip("/")
+                if (
+                    norm_rel and (node_rel == norm_rel or node_src_rel == norm_rel)
+                ) or (
+                    norm_abs
+                    and node_src
+                    and os.path.isabs(node_src)
+                    and os.path.normpath(node_src) == norm_abs
+                ):
+                    matched = True
+            if matched:
+                tree.pop(key, None)
+                removed_any = True
+        elif isinstance(node, dict):
+            if _remove_file_from_plan(node, rel_src, abs_path):
+                removed_any = True
+                if not node:
+                    tree.pop(key, None)
+    return removed_any
+
+
 def _print_plan_for_humans(
     plan: dict,
     target_path: Path,
@@ -848,18 +907,42 @@ def _print_plan_for_humans(
     """Print the plan tree to stdout and a one-line summary to stderr."""
     from app.core.plan_format import count_plan_actions, format_plan_tree
 
-    plan_counts = count_plan_actions(plan)
+    ambig_policy = (
+        str(simulation.get("ambiguous_routing_policy") or "hold_in_place")
+        if simulation is not None
+        else None
+    )
+    plan_counts = count_plan_actions(
+        plan,
+        base_dir=str(target_path),
+        ambiguous_routing_policy=ambig_policy,
+    )
     if simulation is not None:
         lines = list(simulation.get("lines") or [])
         n_files = int(simulation.get("would_move_count") or 0)
         n_folders = int(simulation.get("folder_count") or 0)
         skipped_total = int(simulation.get("would_skip_count") or 0)
+        held_total = int(simulation.get("held_count") or 0)
+        held_items = list(simulation.get("held_items") or [])
     else:
         lines, n_files, n_folders = format_plan_tree(plan)
         skipped_total = plan_counts["skipped"]
+        held_total = plan_counts["held"]
+        held_items = []
 
     if not lines:
-        print(f"Nothing to sort in '{target_path}'.", file=sys.stderr)
+        if held_total > 0:
+            print(
+                f"{verb} 0 file(s); {held_total} ambiguous file(s) would be held in place for review in '{target_path}'.",
+                file=sys.stderr,
+            )
+            if not quiet:
+                for h_item in held_items[:10]:
+                    h_src = h_item.get("source_path") or ""
+                    h_reason = h_item.get("ambiguity_reason") or "ambiguous"
+                    print(f"  - {h_src} ({h_reason})", file=sys.stderr)
+        else:
+            print(f"Nothing to sort in '{target_path}'.", file=sys.stderr)
         if not quiet:
             _emit_scan_filter_diagnostics_stderr(scan_diagnostics)
             if skipped_total > 0:
@@ -876,6 +959,8 @@ def _print_plan_for_humans(
             dup_parts.append(f"{plan_counts['staged']} staged")
         if plan_counts["trashed"] > 0:
             dup_parts.append(f"{plan_counts['trashed']} staged for trash")
+        if held_total > 0:
+            dup_parts.append(f"{held_total} held for review")
         if skipped_total > 0:
             dup_parts.append(f"{skipped_total} skipped")
         dup_note = f" ({', '.join(dup_parts)})" if dup_parts else ""
@@ -1090,6 +1175,14 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
         effective_base_dir = dest_abs if (dest_dir and dest_abs) else str(target_path)
         serializable_plan = _serialize_json_payload(plan)
         sim_preview: dict[str, Any] | None = None
+        raw_ambig_policy = (
+            str(
+                getattr(settings, "AMBIGUOUS_ROUTING_POLICY", "hold_in_place")
+                or "hold_in_place"
+            )
+            .strip()
+            .lower()
+        )
 
         exit_code = 0
         recovery_hint: str | None = None
@@ -1103,6 +1196,7 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                 conflict_policy=str(
                     getattr(settings, "CONFLICT_POLICY", "skip") or "skip"
                 ),
+                ambiguous_routing_policy=raw_ambig_policy,
             )
             _maybe_export_simulation_report(
                 args,
@@ -1120,6 +1214,8 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                 "safety_status": sim_preview["safety_status"],
                 "collisions": _serialize_json_payload(sim_preview["collisions"]),
                 "warnings": list(sim_preview["warnings"]),
+                "held_count": sim_preview["held_count"],
+                "held_items": _serialize_json_payload(sim_preview["held_items"]),
                 "scan_diagnostics": scan_diagnostics,
                 "model_status": plan_health["model_status"],
                 "degradation_reason": plan_health["degradation_reason"],
@@ -1130,7 +1226,11 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
             from app.cli.confirmation import require_confirmation
             from app.core.plan_format import count_plan_actions
 
-            action_counts = count_plan_actions(serializable_plan)
+            action_counts = count_plan_actions(
+                serializable_plan,
+                base_dir=effective_base_dir,
+                ambiguous_routing_policy=raw_ambig_policy,
+            )
             planned_actions = (
                 action_counts["moved"]
                 + action_counts["staged"]
@@ -1144,6 +1244,8 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                     summary_parts.append(f"{action_counts['staged']} staged")
                 if action_counts["trashed"] > 0:
                     summary_parts.append(f"{action_counts['trashed']} trashed")
+                if action_counts["held"] > 0:
+                    summary_parts.append(f"{action_counts['held']} held for review")
                 summary_text = ", ".join(summary_parts)
                 require_confirmation(
                     f"Sort {planned_actions} file(s) in '{target_path}' ({summary_text})? [y/N]: ",
@@ -1167,6 +1269,7 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                         "target_directory": str(target_path),
                         "destination_directory": effective_base_dir,
                         "planned_count": planned_actions,
+                        "held_count": action_counts["held"],
                     },
                 )
 
@@ -1179,14 +1282,6 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                 base_dir=effective_base_dir,
                 settings=settings,
             )
-            raw_ambig_policy = (
-                str(
-                    getattr(settings, "AMBIGUOUS_ROUTING_POLICY", "hold_in_place")
-                    or "hold_in_place"
-                )
-                .strip()
-                .lower()
-            )
             is_interactive_tty = (
                 not json_output
                 and not bool(getattr(args, "non_interactive", False))
@@ -1195,9 +1290,14 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                 and bool(getattr(sys.stdin, "isatty", lambda: False)())
             )
             if raw_ambig_policy == "prompt" and is_interactive_tty:
-                from app.core.pipeline import extract_ambiguous_items
+                from app.core.path_utils import validate_target_path
+                from app.core.pipeline import project_plan_for_ambiguous_policy
 
-                _, prompt_candidates = extract_ambiguous_items(str(target_path), plan)
+                _, prompt_candidates = project_plan_for_ambiguous_policy(
+                    effective_base_dir,
+                    plan,
+                    ambiguous_routing_policy=raw_ambig_policy,
+                )
                 if prompt_candidates:
                     print(
                         f"Found {len(prompt_candidates)} ambiguous file(s) requiring review:",
@@ -1208,27 +1308,50 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                         reason = cand["ambiguity_reason"]
                         suggested = cand.get("suggested_folder")
                         sugg_note = f" [suggested: {suggested}]" if suggested else ""
-                        choice = input(
-                            f"  {rel_src} ({reason}){sugg_note} — "
-                            f"enter target folder, [h]old in queue (default), or [s]kip: "
-                        ).strip()
-                        if choice and choice.lower() not in ("h", "hold", "s", "skip"):
-                            target_fld = choice.replace("\\", "/").strip("/")
-                            # Remove from original fallback bucket and place in chosen folder
-                            for b_name in ("Review Required", "Miscellaneous"):
-                                if isinstance(plan, dict) and isinstance(
-                                    plan.get(b_name), dict
-                                ):
-                                    plan[b_name].pop(rel_src, None)
-                                    if not plan[b_name]:
-                                        plan.pop(b_name, None)
-                            if isinstance(plan, dict):
+                        while True:
+                            try:
+                                choice = input(
+                                    f"  {rel_src} ({reason}){sugg_note} — "
+                                    f"enter target folder, [h]old in queue (default), or [s]kip: "
+                                ).strip()
+                            except EOFError:
+                                choice = ""
+                            lowered = choice.lower()
+                            if not choice or lowered in ("h", "hold"):
+                                break
+                            if lowered in ("s", "skip"):
+                                if isinstance(plan, dict):
+                                    _remove_file_from_plan(
+                                        plan, rel_src, str(cand.get("abs_path") or "")
+                                    )
+                                break
+                            try:
+                                validate_target_path(choice)
+                                target_fld = choice.replace("\\", "/").strip("/")
                                 parts = [p for p in target_fld.split("/") if p]
-                                cursor = plan
+                                if not parts or any(p in (".", "..") for p in parts):
+                                    raise ValueError(
+                                        f"Target path '{choice}' must be a valid relative folder path."
+                                    )
+                            except ValueError as val_err:
+                                print(
+                                    f"    Invalid target folder: {val_err} Please try again.",
+                                    file=sys.stderr,
+                                )
+                                continue
+
+                            if isinstance(plan, dict):
+                                _remove_file_from_plan(
+                                    plan, rel_src, str(cand.get("abs_path") or "")
+                                )
+                                cursor: dict[str, Any] = plan
                                 for idx, part in enumerate(parts):
-                                    cursor.setdefault(part, {})
                                     if idx == len(parts) - 1:
-                                        cursor[part][rel_src] = {
+                                        existing_bucket = cursor.get(part)
+                                        if not isinstance(existing_bucket, dict):
+                                            cursor[part] = {}
+                                            existing_bucket = cursor[part]
+                                        existing_bucket[rel_src] = {
                                             "__type__": "file",
                                             "relative_source": rel_src,
                                             "source_path": cand["abs_path"],
@@ -1237,7 +1360,12 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                                             "user_confirmed": True,
                                         }
                                     else:
-                                        cursor = cursor[part]
+                                        next_node = cursor.get(part)
+                                        if not isinstance(next_node, dict):
+                                            cursor[part] = {}
+                                            next_node = cursor[part]
+                                        cursor = next_node
+                            break
 
             flush_trash = bool(getattr(args, "flush_trash", False))
             outcome = pipeline.execute(plan, flush_trash=flush_trash)
@@ -1496,6 +1624,10 @@ def handle_scan_command(args: argparse.Namespace, settings: AppSettings):
             str(target_path),
             plan,
             conflict_policy=str(getattr(settings, "CONFLICT_POLICY", "skip") or "skip"),
+            ambiguous_routing_policy=str(
+                getattr(settings, "AMBIGUOUS_ROUTING_POLICY", "hold_in_place")
+                or "hold_in_place"
+            ),
         )
 
         _maybe_export_simulation_report(
@@ -1514,6 +1646,8 @@ def handle_scan_command(args: argparse.Namespace, settings: AppSettings):
             "safety_status": sim_preview["safety_status"],
             "collisions": _serialize_json_payload(sim_preview["collisions"]),
             "warnings": list(sim_preview["warnings"]),
+            "held_count": sim_preview["held_count"],
+            "held_items": _serialize_json_payload(sim_preview["held_items"]),
             "scan_diagnostics": scan_diagnostics,
             "model_status": plan_health["model_status"],
             "degradation_reason": plan_health["degradation_reason"],
