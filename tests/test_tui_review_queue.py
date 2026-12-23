@@ -180,14 +180,21 @@ async def test_tui_review_queue_workers_run_off_ui_thread_and_disable_controls(
             release.wait(timeout=5.0)
             return {
                 "ok": True,
-                "quarantined": True,
-                "destination_folder": "_Compliance_Quarantine",
-                "message": "Compliance hold redirected item to _Compliance_Quarantine.",
+                "approved_ids": [1],
+                "quarantined_ids": [1],
+                "quarantined_messages": [
+                    "Compliance hold redirected item to _Compliance_Quarantine."
+                ],
+                "failed_ids": [],
+                "errors": [],
+                "results": [],
+                "approved_count": 1,
+                "session_ids": [],
             }
 
         app = _ReviewModalTestApp(db=db, base_dir=str(ws), settings=settings)
         with patch(
-            "app.ui.modals.review_queue.approve_review_queue_item",
+            "app.ui.modals.review_queue.approve_review_queue_items",
             side_effect=_slow_approve,
         ):
             async with app.run_test(size=(120, 40)) as pilot:
@@ -209,6 +216,7 @@ async def test_tui_review_queue_workers_run_off_ui_thread_and_disable_controls(
                 assert worker_thread_ids
                 assert worker_thread_ids[0] != ui_thread_id
                 assert modal._in_flight is True
+                assert modal.is_busy is True
                 assert approve_btn.disabled is True
                 assert dismiss_btn.disabled is True
 
@@ -216,6 +224,7 @@ async def test_tui_review_queue_workers_run_off_ui_thread_and_disable_controls(
                 await settle_tui(app, pilot)
 
                 assert modal._in_flight is False
+                assert modal.is_busy is False
                 assert approve_btn.disabled is False
                 assert dismiss_btn.disabled is False
     finally:
@@ -373,11 +382,18 @@ async def test_tui_review_queue_surfaces_all_bulk_errors_and_warns_non_pending(
             await pilot.pause()
 
             with patch(
-                "app.ui.modals.review_queue.approve_review_queue_item",
-                side_effect=[
-                    {"ok": False, "error": "First failure reason"},
-                    {"ok": False, "error": "Second failure reason"},
-                ],
+                "app.ui.modals.review_queue.approve_review_queue_items",
+                return_value={
+                    "ok": False,
+                    "approved_ids": [],
+                    "quarantined_ids": [],
+                    "quarantined_messages": [],
+                    "failed_ids": [int(it1["id"]), int(it2["id"])],
+                    "errors": ["First failure reason", "Second failure reason"],
+                    "results": [],
+                    "approved_count": 0,
+                    "session_ids": [],
+                },
             ):
                 modal.query_one("#btn-review-approve", Button).press()
                 await settle_tui(app, pilot)
@@ -533,3 +549,260 @@ def test_tree_view_shows_held_for_review_badge_under_hold_policy(tmp_path: Path)
     assert len(root_legacy.children) == 1
     assert "[HELD FOR REVIEW]" not in root_legacy.children[0].label
     assert root_legacy.children[0].data["is_held_for_review"] is False
+
+
+@pytest.mark.anyio
+async def test_tui_review_queue_batched_approval_single_session_and_partial_failures(
+    tmp_path: Path, monkeypatch
+):
+    """Bulk approve executes one AppSession.execute_moves batch per workspace and keeps invalid/stale items pending."""
+    from app.core.session import AppSession
+
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_dir"))
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    valid_a = ws / "valid_a.txt"
+    valid_a.write_text("Valid invoice alpha", encoding="utf-8")
+    valid_b = ws / "valid_b.txt"
+    valid_b.write_text("Valid receipt beta", encoding="utf-8")
+    stale_c = ws / "stale_c.txt"
+    stale_c.write_text("Original content", encoding="utf-8")
+    no_folder_d = ws / "no_folder_d.txt"
+    no_folder_d.write_text("No suggested folder", encoding="utf-8")
+
+    db_path = tmp_path / "tui_batch_approve.db"
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    lease = acquire_services(db_path=str(db_path))
+    try:
+        db = lease.db
+        it_a, _ = db.upsert_review_queue_item(
+            str(ws),
+            "valid_a.txt",
+            compute_review_file_hash(str(valid_a)),
+            suggested_folder="Finance/Invoices",
+            ambiguity_reason="low_similarity_outlier",
+            confidence=0.35,
+        )
+        it_b, _ = db.upsert_review_queue_item(
+            str(ws),
+            "valid_b.txt",
+            compute_review_file_hash(str(valid_b)),
+            suggested_folder="Finance/Receipts",
+            ambiguity_reason="low_similarity_outlier",
+            confidence=0.36,
+        )
+        it_c, _ = db.upsert_review_queue_item(
+            str(ws),
+            "stale_c.txt",
+            compute_review_file_hash(str(stale_c)),
+            suggested_folder="Finance/Stale",
+            ambiguity_reason="low_cohesion_cluster",
+            confidence=0.22,
+        )
+        it_d, _ = db.upsert_review_queue_item(
+            str(ws),
+            "no_folder_d.txt",
+            compute_review_file_hash(str(no_folder_d)),
+            suggested_folder=None,
+            ambiguity_reason="unsupported_fallback",
+            confidence=0.0,
+        )
+        # Modify stale_c externally after queueing
+        stale_c.write_text("Externally modified content!", encoding="utf-8")
+
+        execute_calls = 0
+        orig_execute_moves = AppSession.execute_moves
+
+        def _counting_execute_moves(self, *args, **kwargs):
+            nonlocal execute_calls
+            execute_calls += 1
+            return orig_execute_moves(self, *args, **kwargs)
+
+        notifications: list[tuple[str, str]] = []
+        app = _ReviewModalTestApp(db=db, base_dir=str(ws), settings=settings)
+        with patch.object(AppSession, "execute_moves", _counting_execute_moves):
+            async with app.run_test(size=(120, 40)) as pilot:
+                await settle_tui(app, pilot)
+                modal = app.screen
+                assert isinstance(modal, ReviewQueueModal)
+
+                orig_notify = modal.notify
+
+                def _capture_notify(message: str, **kwargs) -> None:
+                    notifications.append(
+                        (str(message), str(kwargs.get("severity", "")))
+                    )
+                    orig_notify(message, **kwargs)
+
+                monkeypatch.setattr(modal, "notify", _capture_notify)
+
+                modal._selected_ids = {
+                    int(it_a["id"]),
+                    int(it_b["id"]),
+                    int(it_c["id"]),
+                    int(it_d["id"]),
+                }
+                modal._render_table()
+                await pilot.pause()
+
+                modal.query_one("#btn-review-approve", Button).press()
+                await settle_tui(app, pilot)
+
+                assert execute_calls == 1
+                assert modal.is_busy is False
+                assert modal._in_flight is False
+                assert modal.query_one("#btn-review-approve", Button).disabled is False
+
+                assert (ws / "Finance" / "Invoices" / "valid_a.txt").is_file()
+                assert (ws / "Finance" / "Receipts" / "valid_b.txt").is_file()
+                assert stale_c.is_file()
+                assert no_folder_d.is_file()
+
+                assert db.get_review_queue_item(int(it_a["id"]))["status"] == "approved"
+                assert db.get_review_queue_item(int(it_b["id"]))["status"] == "approved"
+                assert db.get_review_queue_item(int(it_c["id"]))["status"] == "pending"
+                assert db.get_review_queue_item(int(it_d["id"]))["status"] == "pending"
+
+                table = modal.query_one("#review-queue-table", DataTable)
+                assert table.row_count == 2
+                assert any(sev == "error" for _m, sev in notifications)
+                assert any(
+                    sev == "information" and "2 item(s)" in m
+                    for m, sev in notifications
+                )
+    finally:
+        lease.close()
+
+
+@pytest.mark.anyio
+async def test_tui_review_queue_close_modal_while_worker_in_flight_no_error(
+    tmp_path: Path, monkeypatch
+):
+    """Closing ReviewQueueModal while a background worker finishes does not raise ScreenError or NoMatches."""
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_dir"))
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    doc = ws / "closing_item.txt"
+    doc.write_text("Close mid-flight test", encoding="utf-8")
+
+    db_path = tmp_path / "tui_close_mid_worker.db"
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    lease = acquire_services(db_path=str(db_path))
+    try:
+        db = lease.db
+        db.upsert_review_queue_item(
+            str(ws),
+            "closing_item.txt",
+            compute_review_file_hash(str(doc)),
+            suggested_folder="Finance",
+            ambiguity_reason="low_similarity_outlier",
+            confidence=0.3,
+        )
+
+        started = threading.Event()
+        release = threading.Event()
+        finished = threading.Event()
+
+        def _slow_batch_approve(*_args, **_kwargs):
+            started.set()
+            release.wait(timeout=5.0)
+            finished.set()
+            return {
+                "ok": True,
+                "approved_ids": [1],
+                "quarantined_ids": [],
+                "quarantined_messages": [],
+                "failed_ids": [],
+                "errors": [],
+                "results": [],
+                "approved_count": 1,
+                "session_ids": [],
+            }
+
+        app = _ReviewModalTestApp(db=db, base_dir=str(ws), settings=settings)
+        with patch(
+            "app.ui.modals.review_queue.approve_review_queue_items",
+            side_effect=_slow_batch_approve,
+        ):
+            async with app.run_test(size=(120, 40)) as pilot:
+                await settle_tui(app, pilot)
+                modal = app.screen
+                assert isinstance(modal, ReviewQueueModal)
+
+                modal.query_one("#btn-review-approve", Button).press()
+                await pilot.pause()
+                assert started.wait(timeout=3.0)
+
+                # Close modal before worker completes
+                modal.action_close_modal()
+                await pilot.pause()
+                assert not isinstance(app.screen, ReviewQueueModal)
+
+                # Allow worker to finish and attempt UI callback dispatch
+                release.set()
+                assert finished.wait(timeout=3.0)
+                await settle_tui(app, pilot)
+    finally:
+        lease.close()
+
+
+@pytest.mark.anyio
+async def test_tui_review_queue_bulk_dismiss_single_transaction(
+    tmp_path: Path, monkeypatch
+):
+    """Bulk dismissing selected items executes in a single SQLite write transaction off the UI thread."""
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_dir"))
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+
+    db_path = tmp_path / "tui_bulk_dismiss.db"
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    lease = acquire_services(db_path=str(db_path))
+    try:
+        db = lease.db
+        item_ids: set[int] = set()
+        for idx in range(25):
+            fp = ws / f"item_{idx:03d}.bin"
+            fp.write_bytes(f"payload-{idx}".encode())
+            row, _ = db.upsert_review_queue_item(
+                str(ws),
+                fp.name,
+                compute_review_file_hash(str(fp)),
+                suggested_folder=None,
+                ambiguity_reason="unsupported_fallback",
+                confidence=0.0,
+            )
+            item_ids.add(int(row["id"]))
+
+        write_calls = 0
+        orig_execute_write = db.worker.execute_write
+
+        def _counting_write(fn):
+            nonlocal write_calls
+            write_calls += 1
+            return orig_execute_write(fn)
+
+        app = _ReviewModalTestApp(db=db, base_dir=str(ws), settings=settings)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await settle_tui(app, pilot)
+            modal = app.screen
+            assert isinstance(modal, ReviewQueueModal)
+
+            modal._selected_ids = set(item_ids)
+            modal._render_table()
+            await pilot.pause()
+
+            with patch.object(db.worker, "execute_write", side_effect=_counting_write):
+                modal.query_one("#btn-review-dismiss", Button).press()
+                await settle_tui(app, pilot)
+
+            assert write_calls == 1
+            assert db.count_pending_review_items(str(ws)) == 0
+            assert (
+                len(db.list_review_queue_items(base_dir=str(ws), status="dismissed"))
+                == 25
+            )
+            assert modal.is_busy is False
+            assert modal._in_flight is False
+    finally:
+        lease.close()

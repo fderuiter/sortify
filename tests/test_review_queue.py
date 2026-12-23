@@ -926,3 +926,276 @@ def test_cli_prompt_mode_skip_and_custom_path_validation(
         assert sess.db.list_review_queue_items(base_dir=str(ws), status="all") == []
     finally:
         sess.close()
+
+
+def test_approve_review_queue_items_batches_per_workspace_and_single_db_write(
+    tmp_path: Path, monkeypatch
+):
+    """approve_review_queue_items groups by workspace, executes one move batch per workspace, and commits in one DB write."""
+    from app.core.pipeline import approve_review_queue_items
+
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_dir"))
+    ws_a = tmp_path / "ws_a"
+    ws_b = tmp_path / "ws_b"
+    ws_a.mkdir()
+    ws_b.mkdir()
+
+    db_path = tmp_path / "batch_approve_multi_ws.db"
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    lease = acquire_services(db_path=str(db_path))
+    try:
+        db = lease.db
+        ids: list[int] = []
+        for idx in range(3):
+            fp = ws_a / f"a_{idx}.txt"
+            fp.write_text(f"Workspace A content {idx}", encoding="utf-8")
+            row, _ = db.upsert_review_queue_item(
+                str(ws_a),
+                fp.name,
+                compute_review_file_hash(str(fp)),
+                suggested_folder="Finance/Invoices",
+                ambiguity_reason="low_similarity_outlier",
+                confidence=0.31,
+            )
+            ids.append(int(row["id"]))
+        for idx in range(2):
+            fp = ws_b / f"b_{idx}.txt"
+            fp.write_text(f"Workspace B content {idx}", encoding="utf-8")
+            row, _ = db.upsert_review_queue_item(
+                str(ws_b),
+                fp.name,
+                compute_review_file_hash(str(fp)),
+                suggested_folder="Legal/Contracts",
+                ambiguity_reason="low_cohesion_cluster",
+                confidence=0.28,
+            )
+            ids.append(int(row["id"]))
+
+        execute_calls = 0
+        orig_execute_moves = AppSession.execute_moves
+
+        def _counting_execute_moves(self, *args, **kwargs):
+            nonlocal execute_calls
+            execute_calls += 1
+            return orig_execute_moves(self, *args, **kwargs)
+
+        commit_calls = 0
+        commit_write_calls = 0
+        orig_commit = db.commit_review_queue_approvals_batch
+        orig_execute_write = db.worker.execute_write
+
+        def _counting_commit(approvals):
+            nonlocal commit_calls, commit_write_calls
+            commit_calls += 1
+
+            def _counting_write(*args, **kwargs):
+                nonlocal commit_write_calls
+                commit_write_calls += 1
+                return orig_execute_write(*args, **kwargs)
+
+            with patch.object(db.worker, "execute_write", side_effect=_counting_write):
+                return orig_commit(approvals)
+
+        with (
+            patch.object(AppSession, "execute_moves", _counting_execute_moves),
+            patch.object(
+                db, "commit_review_queue_approvals_batch", side_effect=_counting_commit
+            ),
+        ):
+            res = approve_review_queue_items(db, ids, settings=settings)
+
+        assert res["ok"] is True
+        assert res["approved_count"] == 5
+        assert res["approved_ids"] == ids
+        assert res["failed_ids"] == []
+        assert execute_calls == 2
+        assert commit_calls == 1
+        assert commit_write_calls == 1
+
+        for idx in range(3):
+            assert (ws_a / "Finance" / "Invoices" / f"a_{idx}.txt").is_file()
+            assert not (ws_a / f"a_{idx}.txt").exists()
+        for idx in range(2):
+            assert (ws_b / "Legal" / "Contracts" / f"b_{idx}.txt").is_file()
+            assert not (ws_b / f"b_{idx}.txt").exists()
+
+        for iid in ids:
+            assert db.get_review_queue_item(iid)["status"] == "approved"
+
+        verified_targets_a = {row[0]: row[3] for row in db.get_all_documents(str(ws_a))}
+        assert verified_targets_a.get("Finance/Invoices/a_0.txt") == "Finance/Invoices"
+    finally:
+        lease.close()
+
+
+def test_approve_review_queue_items_maps_mismatch_and_move_fail_individually(
+    tmp_path: Path, monkeypatch
+):
+    """approve_review_queue_items keeps items with MISMATCH_FAIL or MOVE_FAIL pending while approving verified moves."""
+    from app.core.pipeline import approve_review_queue_items
+
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_dir"))
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    f_ok = ws / "ok.txt"
+    f_ok.write_text("Good file", encoding="utf-8")
+    f_mismatch = ws / "mismatch.txt"
+    f_mismatch.write_text("Mismatch file", encoding="utf-8")
+    f_move_fail = ws / "move_fail.txt"
+    f_move_fail.write_text("Move fail file", encoding="utf-8")
+
+    db_path = tmp_path / "batch_audit_mapping.db"
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    lease = acquire_services(db_path=str(db_path))
+    try:
+        db = lease.db
+        it_ok, _ = db.upsert_review_queue_item(
+            str(ws),
+            "ok.txt",
+            compute_review_file_hash(str(f_ok)),
+            suggested_folder="Finance",
+            ambiguity_reason="low_similarity_outlier",
+            confidence=0.3,
+        )
+        it_mm, _ = db.upsert_review_queue_item(
+            str(ws),
+            "mismatch.txt",
+            compute_review_file_hash(str(f_mismatch)),
+            suggested_folder="Finance",
+            ambiguity_reason="low_similarity_outlier",
+            confidence=0.3,
+        )
+        it_mf, _ = db.upsert_review_queue_item(
+            str(ws),
+            "move_fail.txt",
+            compute_review_file_hash(str(f_move_fail)),
+            suggested_folder="Finance",
+            ambiguity_reason="low_similarity_outlier",
+            confidence=0.3,
+        )
+
+        def _fake_execute_moves(self, _plan, **_kwargs):
+            dest_dir = ws / "Finance"
+            dest_dir.mkdir(exist_ok=True)
+            dest_ok = dest_dir / "ok.txt"
+            f_ok.replace(dest_ok)
+            return {
+                "session_id": "sess-batch-test",
+                "audit_report": {
+                    "records": [
+                        {
+                            "relative_source": "ok.txt",
+                            "source_path": str(f_ok),
+                            "relative_destination": "Finance/ok.txt",
+                            "destination_path": str(dest_ok),
+                            "status": "VERIFIED_PASS",
+                            "error": "",
+                        },
+                        {
+                            "relative_source": "mismatch.txt",
+                            "source_path": str(f_mismatch),
+                            "relative_destination": "Finance/mismatch.txt",
+                            "destination_path": str(dest_dir / "mismatch.txt"),
+                            "status": "MISMATCH_FAIL",
+                            "error": "SHA-256 mismatch",
+                        },
+                        {
+                            "relative_source": "move_fail.txt",
+                            "source_path": str(f_move_fail),
+                            "relative_destination": "",
+                            "destination_path": "",
+                            "status": "MOVE_FAIL",
+                            "error": "Permission denied",
+                        },
+                    ]
+                },
+            }
+
+        with patch.object(AppSession, "execute_moves", _fake_execute_moves):
+            res = approve_review_queue_items(
+                db,
+                [int(it_ok["id"]), int(it_mm["id"]), int(it_mf["id"])],
+                settings=settings,
+            )
+
+        assert res["ok"] is False
+        assert res["approved_ids"] == [int(it_ok["id"])]
+        assert res["failed_ids"] == [int(it_mm["id"]), int(it_mf["id"])]
+        assert db.get_review_queue_item(int(it_ok["id"]))["status"] == "approved"
+        assert db.get_review_queue_item(int(it_mm["id"]))["status"] == "pending"
+        assert db.get_review_queue_item(int(it_mf["id"]))["status"] == "pending"
+    finally:
+        lease.close()
+
+
+def test_dismiss_review_queue_items_single_write_and_pending_guard(
+    tmp_path: Path, monkeypatch
+):
+    """dismiss_review_queue_items commits in one SQLite write and enforces status == 'pending'."""
+    from app.core.pipeline import dismiss_review_queue_items
+
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_dir"))
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    f1 = ws / "p1.txt"
+    f1.write_text("one", encoding="utf-8")
+    f2 = ws / "p2.txt"
+    f2.write_text("two", encoding="utf-8")
+    f3 = ws / "already_approved.txt"
+    f3.write_text("three", encoding="utf-8")
+
+    db_path = tmp_path / "batch_dismiss.db"
+    lease = acquire_services(db_path=str(db_path))
+    try:
+        db = lease.db
+        it1, _ = db.upsert_review_queue_item(
+            str(ws),
+            "p1.txt",
+            compute_review_file_hash(str(f1)),
+            suggested_folder="Finance",
+            ambiguity_reason="low_similarity_outlier",
+            confidence=0.2,
+        )
+        it2, _ = db.upsert_review_queue_item(
+            str(ws),
+            "p2.txt",
+            compute_review_file_hash(str(f2)),
+            suggested_folder="Finance",
+            ambiguity_reason="low_similarity_outlier",
+            confidence=0.2,
+        )
+        it3, _ = db.upsert_review_queue_item(
+            str(ws),
+            "already_approved.txt",
+            compute_review_file_hash(str(f3)),
+            suggested_folder="Finance",
+            ambiguity_reason="low_similarity_outlier",
+            confidence=0.2,
+        )
+        db.update_review_queue_status(
+            int(it3["id"]), "approved", resolved_folder="Finance"
+        )
+
+        write_calls = 0
+        orig_execute_write = db.worker.execute_write
+
+        def _counting_write(fn):
+            nonlocal write_calls
+            write_calls += 1
+            return orig_execute_write(fn)
+
+        with patch.object(db.worker, "execute_write", side_effect=_counting_write):
+            res = dismiss_review_queue_items(
+                db, [int(it1["id"]), int(it2["id"]), int(it3["id"]), 999999]
+            )
+
+        assert write_calls == 1
+        assert res["ok"] is False
+        assert res["dismissed_ids"] == [int(it1["id"]), int(it2["id"])]
+        assert res["failed_ids"] == [int(it3["id"]), 999999]
+        assert db.get_review_queue_item(int(it1["id"]))["status"] == "dismissed"
+        assert db.get_review_queue_item(int(it2["id"]))["status"] == "dismissed"
+        assert db.get_review_queue_item(int(it3["id"]))["status"] == "approved"
+        assert f1.is_file() and f2.is_file() and f3.is_file()
+    finally:
+        lease.close()

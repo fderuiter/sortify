@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "4093697f72f7cfce8dab14f903c5216ede32f569c270f28b552a4fd6814a069f"
+    "checksum": "91869e2c937ad86801554df0dad41ffc1c028dafb9a4b99e07124d0ea16be9c8"
   },
   "classes": [
     {
@@ -831,6 +831,49 @@
     {
       "async": false,
       "decorators": [],
+      "name": "approve_review_queue_items",
+      "parameters": [
+        {
+          "annotation": "Any",
+          "default": null,
+          "name": "db"
+        },
+        {
+          "annotation": "Sequence[int | dict[str, Any]]",
+          "default": null,
+          "name": "items"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "target_folder"
+        },
+        {
+          "annotation": "Mapping[int, str | None] | None",
+          "default": "None",
+          "name": "target_folders"
+        },
+        {
+          "annotation": "Any",
+          "default": "None",
+          "name": "settings"
+        },
+        {
+          "annotation": "bool",
+          "default": "False",
+          "name": "dry_run"
+        },
+        {
+          "annotation": "Callable[[], bool] | None",
+          "default": "None",
+          "name": "cancel_check"
+        }
+      ],
+      "returns": "dict[str, Any]"
+    },
+    {
+      "async": false,
+      "decorators": [],
       "name": "compute_review_file_hash",
       "parameters": [
         {
@@ -855,6 +898,24 @@
           "annotation": "int",
           "default": null,
           "name": "item_id"
+        }
+      ],
+      "returns": "dict[str, Any]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "dismiss_review_queue_items",
+      "parameters": [
+        {
+          "annotation": "Any",
+          "default": null,
+          "name": "db"
+        },
+        {
+          "annotation": "Sequence[int | dict[str, Any]]",
+          "default": null,
+          "name": "item_ids"
         }
       ],
       "returns": "dict[str, Any]"

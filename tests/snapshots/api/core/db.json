@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "033c9fd73136a8b71ddeabcb34099e10bdc25f9d1314ace956bbd0079a5b0db7"
+    "checksum": "114853edbf92f699642b4a53e48895670bcad99ca8ec638eab6dafcaffd5e073"
   },
   "classes": [
     {
@@ -92,6 +92,24 @@
         {
           "async": false,
           "decorators": [],
+          "name": "commit_review_queue_approvals_batch",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "Sequence[dict[str, Any]]",
+              "default": null,
+              "name": "approvals"
+            }
+          ],
+          "returns": "dict[int, dict[str, Any]]"
+        },
+        {
+          "async": false,
+          "decorators": [],
           "name": "count_pending_review_items",
           "parameters": [
             {
@@ -106,6 +124,24 @@
             }
           ],
           "returns": "int"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "dismiss_review_queue_items_batch",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "Sequence[int]",
+              "default": null,
+              "name": "item_ids"
+            }
+          ],
+          "returns": "dict[str, Any]"
         },
         {
           "async": false,
@@ -548,6 +584,24 @@
             }
           ],
           "returns": "dict[str, Any] | None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "get_review_queue_items_by_ids",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "Sequence[int]",
+              "default": null,
+              "name": "item_ids"
+            }
+          ],
+          "returns": "dict[int, dict[str, Any]]"
         },
         {
           "async": false,

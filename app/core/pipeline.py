@@ -10,7 +10,7 @@ import inspect
 import logging
 import os
 import threading
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext, suppress
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -3394,34 +3394,28 @@ def record_held_items(
     return recorded
 
 
-def approve_review_queue_item(
-    db: Any,
+def _validate_review_queue_approval_item(
+    item: dict[str, Any] | None,
     item_id: int,
     *,
     target_folder: str | None = None,
-    settings: Any = None,
-    dry_run: bool = False,
-) -> dict[str, Any]:
-    """Validate path+hash, move an approved review item via the standard mover, and record verified feedback.
-
-    When ``dry_run=True``, performs all status, path, and SHA-256 hash validations
-    and returns the planned destination without moving files or mutating the database.
-    """
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """Validate a single review queue item for approval (status, target path, workspace bounds, existence, SHA-256)."""
     from app.core.mover import is_subpath_or_equal
     from app.core.path_utils import validate_target_path
-    from app.core.session import AppSession
 
-    item = db.get_review_queue_item(int(item_id))
     if item is None:
-        return {
+        return None, {
             "ok": False,
             "stale": False,
+            "item_id": item_id,
             "error": f"Review item #{item_id} was not found.",
         }
     if item.get("status") != "pending":
-        return {
+        return None, {
             "ok": False,
             "stale": False,
+            "item_id": item_id,
             "error": (
                 f"Review item #{item_id} is already '{item.get('status')}' "
                 f"and cannot be approved again."
@@ -3434,9 +3428,10 @@ def approve_review_queue_item(
     )
     chosen_folder = str(chosen_raw).replace("\\", "/").strip("/") if chosen_raw else ""
     if not chosen_folder:
-        return {
+        return None, {
             "ok": False,
             "stale": False,
+            "item_id": item_id,
             "error": (
                 f"Review item #{item_id} has no suggested folder. "
                 f"Specify a destination folder explicitly."
@@ -3447,9 +3442,10 @@ def approve_review_queue_item(
     try:
         validate_target_path(chosen_folder)
     except ValueError as err:
-        return {
+        return None, {
             "ok": False,
             "stale": False,
+            "item_id": item_id,
             "error": f"Invalid destination folder '{chosen_folder}': {err}",
             "item": item,
         }
@@ -3458,9 +3454,10 @@ def approve_review_queue_item(
     rel_src = str(item["source_path"]).replace("\\", "/").lstrip("/")
     abs_src = os.path.normpath(os.path.join(base_dir, rel_src))
     if not is_subpath_or_equal(abs_src, base_dir):
-        return {
+        return None, {
             "ok": False,
             "stale": True,
+            "item_id": item_id,
             "error": (
                 f"Review item #{item_id} source path '{rel_src}' escapes workspace '{base_dir}'. "
                 f"Dismiss this entry and re-scan."
@@ -3468,9 +3465,10 @@ def approve_review_queue_item(
             "item": item,
         }
     if not os.path.isfile(abs_src):
-        return {
+        return None, {
             "ok": False,
             "stale": True,
+            "item_id": item_id,
             "error": (
                 f"File '{rel_src}' is no longer present at '{abs_src}' "
                 f"(it may have been moved, renamed, or deleted externally). "
@@ -3482,18 +3480,20 @@ def approve_review_queue_item(
     try:
         current_hash = compute_review_file_hash(abs_src)
     except OSError as err:
-        return {
+        return None, {
             "ok": False,
             "stale": True,
+            "item_id": item_id,
             "error": f"Unable to read '{rel_src}' for verification: {err}",
             "item": item,
         }
 
     expected_hash = str(item.get("file_hash") or "")
     if expected_hash and current_hash != expected_hash:
-        return {
+        return None, {
             "ok": False,
             "stale": True,
+            "item_id": item_id,
             "error": (
                 f"File '{rel_src}' was modified externally since it was queued "
                 f"(expected hash {expected_hash[:12]}..., found {current_hash[:12]}...). "
@@ -3503,35 +3503,32 @@ def approve_review_queue_item(
         }
 
     planned_dest_path = f"{chosen_folder}/{os.path.basename(rel_src)}"
-    if dry_run:
-        return {
-            "ok": True,
-            "dry_run": True,
-            "stale": False,
-            "item": item,
-            "source_path": abs_src,
-            "destination_folder": chosen_folder,
-            "destination_path": planned_dest_path,
-            "session_id": None,
-        }
+    return {
+        "item_id": item_id,
+        "item": item,
+        "base_dir": base_dir,
+        "rel_src": rel_src,
+        "abs_src": abs_src,
+        "current_hash": current_hash,
+        "chosen_folder": chosen_folder,
+        "planned_dest_path": planned_dest_path,
+    }, None
 
-    from app.config import AppSettings
-    from app.core.model_registry import SharedModelRegistry
+
+def _evaluate_review_item_sensitivity(
+    sensitivity_evaluator: Any,
+    abs_src: str,
+    rel_src: str,
+) -> dict[str, Any]:
+    """Evaluate file sensitivity on disk with explicit text completeness contract."""
     from app.core.sensitivity_evaluator import SENSITIVITY_RULE_VERSION
-    from app.core.services import acquire_services
 
-    effective_settings = settings or AppSettings()
-
-    # Evaluate sensitivity on disk before building move_plan (explicit text completeness contract).
     sens_rating = "LOW"
     sens_score = 0.0
     sens_matched_rules: list[str] = []
     sens_rule_version = SENSITIVITY_RULE_VERSION
     sens_eval_status = "OK"
     try:
-        sensitivity_evaluator = (
-            SharedModelRegistry.get_instance().get_sensitivity_evaluator()
-        )
         if sensitivity_evaluator is not None:
             sens_res = sensitivity_evaluator.evaluate(
                 abs_src,
@@ -3562,28 +3559,289 @@ def approve_review_queue_item(
         sens_matched_rules = []
         sens_eval_status = "ERROR"
 
-    # Build nested confirmed plan for the chosen destination folder
+    return {
+        "sensitivity_rating": sens_rating,
+        "sensitivity_score": sens_score,
+        "sensitivity_matched_rules": sens_matched_rules,
+        "sensitivity_rule_version": sens_rule_version,
+        "sensitivity_evaluation_status": sens_eval_status,
+    }
+
+
+def _insert_review_item_into_move_plan(
+    move_plan: dict[str, Any],
+    chosen_folder: str,
+    rel_src: str,
+    abs_src: str,
+    sens_meta: dict[str, Any],
+) -> None:
+    """Insert a confirmed review approval file node into a nested move plan."""
     parts = [p for p in chosen_folder.split("/") if p]
-    move_plan: dict[str, Any] = {}
     cursor = move_plan
-    for idx, part in enumerate(parts):
-        cursor[part] = {}
-        if idx == len(parts) - 1:
-            cursor[part][rel_src] = {
-                "__type__": "file",
-                "relative_source": rel_src,
-                "source_path": abs_src,
-                "routed_by": "review_approval",
-                "is_confirmed": True,
-                "user_confirmed": True,
-                "sensitivity_rating": sens_rating,
-                "sensitivity_score": sens_score,
-                "sensitivity_matched_rules": sens_matched_rules,
-                "sensitivity_rule_version": sens_rule_version,
-                "sensitivity_evaluation_status": sens_eval_status,
-            }
+    for part in parts:
+        cursor = cursor.setdefault(part, {})
+    cursor[rel_src] = {
+        "__type__": "file",
+        "relative_source": rel_src,
+        "source_path": abs_src,
+        "routed_by": "review_approval",
+        "is_confirmed": True,
+        "user_confirmed": True,
+        "sensitivity_rating": sens_meta["sensitivity_rating"],
+        "sensitivity_score": sens_meta["sensitivity_score"],
+        "sensitivity_matched_rules": sens_meta["sensitivity_matched_rules"],
+        "sensitivity_rule_version": sens_meta["sensitivity_rule_version"],
+        "sensitivity_evaluation_status": sens_meta["sensitivity_evaluation_status"],
+    }
+
+
+def _evaluate_review_move_outcome(
+    validated: dict[str, Any],
+    matching_records: list[dict[str, Any]],
+    summary: dict[str, Any],
+    effective_settings: Any,
+    sens_rating: str,
+) -> tuple[bool, dict[str, Any] | None, dict[str, Any]]:
+    """Inspect audit records for one review item and return ``(ok, commit_spec, result)``."""
+    item_id = int(validated["item_id"])
+    item = validated["item"]
+    base_dir = validated["base_dir"]
+    rel_src = validated["rel_src"]
+    abs_src = validated["abs_src"]
+    current_hash = validated["current_hash"]
+    chosen_folder = validated["chosen_folder"]
+    planned_dest_path = validated["planned_dest_path"]
+
+    failed_records = [
+        r
+        for r in matching_records
+        if r.get("status") in ("MISMATCH_FAIL", "MOVE_FAIL") or bool(r.get("error"))
+    ]
+    if failed_records:
+        reason = failed_records[0].get("error") or failed_records[0].get("status")
+        return (
+            False,
+            None,
+            {
+                "ok": False,
+                "stale": False,
+                "item_id": item_id,
+                "error": f"Move failed for '{rel_src}': {reason}",
+                "item": item,
+                "summary": summary,
+            },
+        )
+
+    successful_records = [
+        r
+        for r in matching_records
+        if r.get("status") in ("VERIFIED_PASS", "QUARANTINED", "UNVERIFIED")
+    ]
+    if not successful_records:
+        skipped_records = [r for r in matching_records if r.get("status") == "SKIPPED"]
+        conflict_policy = str(
+            getattr(effective_settings, "CONFLICT_POLICY", "rename") or "rename"
+        ).lower()
+        planned_abs_dest = os.path.normpath(os.path.join(base_dir, planned_dest_path))
+        if skipped_records and skipped_records[0].get("error"):
+            skip_reason = f"Move skipped for '{rel_src}': {skipped_records[0]['error']}"
+        elif conflict_policy == "skip" and os.path.exists(planned_abs_dest):
+            skip_reason = (
+                f"Move skipped for '{rel_src}': destination '{planned_dest_path}' "
+                f"already exists under conflict policy 'skip'."
+            )
         else:
-            cursor = cursor[part]
+            skip_reason = (
+                f"Move skipped for '{rel_src}': no relocated file was recorded; "
+                f"review item remains pending."
+            )
+        return (
+            False,
+            None,
+            {
+                "ok": False,
+                "stale": False,
+                "skipped": True,
+                "item_id": item_id,
+                "error": skip_reason,
+                "item": item,
+                "summary": summary,
+            },
+        )
+
+    moved_rec = successful_records[0]
+    moved_rel_dest: str | None = None
+    if moved_rec.get("relative_destination"):
+        moved_rel_dest = (
+            str(moved_rec["relative_destination"]).replace("\\", "/").lstrip("/")
+        )
+    moved_abs_dest = str(moved_rec.get("destination_path") or "")
+    if not moved_abs_dest and moved_rel_dest:
+        moved_abs_dest = os.path.normpath(os.path.join(base_dir, moved_rel_dest))
+
+    same_location = bool(moved_abs_dest) and os.path.normcase(
+        os.path.abspath(moved_abs_dest)
+    ) == os.path.normcase(os.path.abspath(abs_src))
+    relocated = (
+        bool(moved_abs_dest)
+        and os.path.exists(moved_abs_dest)
+        and (same_location or not os.path.exists(abs_src))
+    )
+    if not relocated:
+        return (
+            False,
+            None,
+            {
+                "ok": False,
+                "stale": False,
+                "skipped": True,
+                "item_id": item_id,
+                "error": (
+                    f"Move verification failed for '{rel_src}': file did not relocate "
+                    f"to '{moved_rel_dest or planned_dest_path}'."
+                ),
+                "item": item,
+                "summary": summary,
+            },
+        )
+
+    quarantine_dir_name = (
+        str(
+            getattr(effective_settings, "QUARANTINE_DIR_NAME", "_Compliance_Quarantine")
+            or "_Compliance_Quarantine"
+        )
+        .replace("\\", "/")
+        .strip("/")
+    )
+    is_quarantined = (
+        moved_rec.get("status") == "QUARANTINED"
+        or bool(moved_rec.get("quarantined"))
+        or (
+            bool(moved_rel_dest)
+            and (
+                moved_rel_dest == quarantine_dir_name
+                or moved_rel_dest.startswith(f"{quarantine_dir_name}/")
+            )
+        )
+    )
+    if is_quarantined:
+        quarantine_dest_path = (
+            moved_rel_dest or f"{quarantine_dir_name}/{os.path.basename(rel_src)}"
+        )
+        commit_spec = {
+            "item_id": item_id,
+            "resolved_folder": quarantine_dir_name,
+            "base_dir": base_dir,
+            "file_hash": current_hash,
+            "filepath": moved_rel_dest or rel_src,
+            "record_verified_feedback": False,
+        }
+        result = {
+            "ok": True,
+            "stale": False,
+            "quarantined": True,
+            "item_id": item_id,
+            "sensitivity_rating": sens_rating,
+            "requested_folder": chosen_folder,
+            "item": item,
+            "destination_folder": quarantine_dir_name,
+            "destination_path": quarantine_dest_path,
+            "session_id": summary.get("session_id"),
+            "summary": summary,
+            "message": (
+                f"Compliance hold ({sens_rating}): redirected '{rel_src}' to "
+                f"'{quarantine_dir_name}' instead of '{chosen_folder}'."
+            ),
+        }
+        return True, commit_spec, result
+
+    commit_spec = {
+        "item_id": item_id,
+        "resolved_folder": chosen_folder,
+        "base_dir": base_dir,
+        "file_hash": current_hash,
+        "filepath": moved_rel_dest or rel_src,
+        "record_verified_feedback": True,
+    }
+    result = {
+        "ok": True,
+        "stale": False,
+        "quarantined": False,
+        "item_id": item_id,
+        "item": item,
+        "destination_folder": chosen_folder,
+        "destination_path": moved_rel_dest
+        or f"{chosen_folder}/{os.path.basename(rel_src)}",
+        "session_id": summary.get("session_id"),
+        "summary": summary,
+    }
+    return True, commit_spec, result
+
+
+def approve_review_queue_item(
+    db: Any,
+    item_id: int,
+    *,
+    target_folder: str | None = None,
+    settings: Any = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Validate path+hash, move an approved review item via the standard mover, and record verified feedback.
+
+    When ``dry_run=True``, performs all status, path, and SHA-256 hash validations
+    and returns the planned destination without moving files or mutating the database.
+    """
+    from app.core.session import AppSession
+
+    item = db.get_review_queue_item(int(item_id))
+    validated, validation_error = _validate_review_queue_approval_item(
+        item, int(item_id), target_folder=target_folder
+    )
+    if validation_error is not None or validated is None:
+        return validation_error or {
+            "ok": False,
+            "stale": False,
+            "error": f"Review item #{item_id} failed validation.",
+        }
+
+    base_dir = validated["base_dir"]
+    rel_src = validated["rel_src"]
+    abs_src = validated["abs_src"]
+    current_hash = validated["current_hash"]
+    chosen_folder = validated["chosen_folder"]
+    planned_dest_path = validated["planned_dest_path"]
+
+    if dry_run:
+        return {
+            "ok": True,
+            "dry_run": True,
+            "stale": False,
+            "item": validated["item"],
+            "source_path": abs_src,
+            "destination_folder": chosen_folder,
+            "destination_path": planned_dest_path,
+            "session_id": None,
+        }
+
+    from app.config import AppSettings
+    from app.core.model_registry import SharedModelRegistry
+    from app.core.services import acquire_services
+
+    effective_settings = settings or AppSettings()
+
+    sensitivity_evaluator = None
+    with suppress(OSError, RuntimeError, ValueError, TypeError):
+        sensitivity_evaluator = (
+            SharedModelRegistry.get_instance().get_sensitivity_evaluator()
+        )
+    sens_meta = _evaluate_review_item_sensitivity(
+        sensitivity_evaluator, abs_src, rel_src
+    )
+
+    move_plan: dict[str, Any] = {}
+    _insert_review_item_into_move_plan(
+        move_plan, chosen_folder, rel_src, abs_src, sens_meta
+    )
 
     lease = acquire_services(db_path=str(db.db_path))
     session = AppSession(
@@ -3608,156 +3866,325 @@ def approve_review_queue_item(
             "ok": False,
             "stale": False,
             "error": str(err_msg),
-            "item": item,
+            "item": validated["item"],
         }
 
     audit_records = (summary.get("audit_report") or {}).get("records") or []
-    failed_records = [
-        r
-        for r in audit_records
-        if r.get("status") in ("MISMATCH_FAIL", "MOVE_FAIL") or bool(r.get("error"))
-    ]
-    if failed_records:
-        reason = failed_records[0].get("error") or failed_records[0].get("status")
-        return {
-            "ok": False,
-            "stale": False,
-            "error": f"Move failed for '{rel_src}': {reason}",
-            "item": item,
-            "summary": summary,
-        }
-
-    successful_records = [
-        r
-        for r in audit_records
-        if r.get("status") in ("VERIFIED_PASS", "QUARANTINED", "UNVERIFIED")
-    ]
-    if not successful_records:
-        skipped_records = [r for r in audit_records if r.get("status") == "SKIPPED"]
-        conflict_policy = str(
-            getattr(effective_settings, "CONFLICT_POLICY", "rename") or "rename"
-        ).lower()
-        planned_abs_dest = os.path.normpath(os.path.join(base_dir, planned_dest_path))
-        if skipped_records and skipped_records[0].get("error"):
-            skip_reason = f"Move skipped for '{rel_src}': {skipped_records[0]['error']}"
-        elif conflict_policy == "skip" and os.path.exists(planned_abs_dest):
-            skip_reason = (
-                f"Move skipped for '{rel_src}': destination '{planned_dest_path}' "
-                f"already exists under conflict policy 'skip'."
-            )
-        else:
-            skip_reason = (
-                f"Move skipped for '{rel_src}': no relocated file was recorded; "
-                f"review item remains pending."
-            )
-        return {
-            "ok": False,
-            "stale": False,
-            "skipped": True,
-            "error": skip_reason,
-            "item": item,
-            "summary": summary,
-        }
-
-    moved_rec = successful_records[0]
-    moved_rel_dest: str | None = None
-    if moved_rec.get("relative_destination"):
-        moved_rel_dest = (
-            str(moved_rec["relative_destination"]).replace("\\", "/").lstrip("/")
-        )
-    moved_abs_dest = str(moved_rec.get("destination_path") or "")
-    if not moved_abs_dest and moved_rel_dest:
-        moved_abs_dest = os.path.normpath(os.path.join(base_dir, moved_rel_dest))
-
-    same_location = bool(moved_abs_dest) and os.path.normcase(
-        os.path.abspath(moved_abs_dest)
-    ) == os.path.normcase(os.path.abspath(abs_src))
-    relocated = (
-        bool(moved_abs_dest)
-        and os.path.exists(moved_abs_dest)
-        and (same_location or not os.path.exists(abs_src))
+    ok, commit_spec, result = _evaluate_review_move_outcome(
+        validated,
+        audit_records,
+        summary,
+        effective_settings,
+        sens_meta["sensitivity_rating"],
     )
-    if not relocated:
-        return {
-            "ok": False,
-            "stale": False,
-            "skipped": True,
-            "error": (
-                f"Move verification failed for '{rel_src}': file did not relocate "
-                f"to '{moved_rel_dest or planned_dest_path}'."
-            ),
-            "item": item,
-            "summary": summary,
-        }
+    if not ok or commit_spec is None:
+        return result
 
-    quarantine_dir_name = (
-        str(
-            getattr(effective_settings, "QUARANTINE_DIR_NAME", "_Compliance_Quarantine")
-            or "_Compliance_Quarantine"
-        )
-        .replace("\\", "/")
-        .strip("/")
-    )
-    is_quarantined = (
-        moved_rec.get("status") == "QUARANTINED"
-        or bool(moved_rec.get("quarantined"))
-        or (
-            bool(moved_rel_dest)
-            and (
-                moved_rel_dest == quarantine_dir_name
-                or moved_rel_dest.startswith(f"{quarantine_dir_name}/")
-            )
-        )
-    )
-    if is_quarantined:
-        # Downstream compliance barrier intercepted this item: do NOT record
-        # chosen_folder as a user-verified target.
-        updated_item = db.update_review_queue_status(
-            int(item_id), "approved", resolved_folder=quarantine_dir_name
-        )
-        quarantine_dest_path = (
-            moved_rel_dest or f"{quarantine_dir_name}/{os.path.basename(rel_src)}"
-        )
-        return {
-            "ok": True,
-            "stale": False,
-            "quarantined": True,
-            "sensitivity_rating": sens_rating,
-            "requested_folder": chosen_folder,
-            "item": updated_item or item,
-            "destination_folder": quarantine_dir_name,
-            "destination_path": quarantine_dest_path,
-            "session_id": summary.get("session_id"),
-            "summary": summary,
-            "message": (
-                f"Compliance hold ({sens_rating}): redirected '{rel_src}' to "
-                f"'{quarantine_dir_name}' instead of '{chosen_folder}'."
-            ),
-        }
-
-    # Feedback loop: record verified folder choice for future classification
-    if hasattr(db, "set_user_verified_target") and current_hash:
-        with suppress(OSError, RuntimeError, ValueError):
-            db.set_user_verified_target(base_dir, current_hash, chosen_folder)
-    if hasattr(db, "set_user_verified_target_path"):
-        with suppress(OSError, RuntimeError, ValueError):
-            db.set_user_verified_target_path(
-                base_dir, moved_rel_dest or rel_src, chosen_folder
-            )
+    if commit_spec["record_verified_feedback"]:
+        if hasattr(db, "set_user_verified_target") and current_hash:
+            with suppress(OSError, RuntimeError, ValueError):
+                db.set_user_verified_target(base_dir, current_hash, chosen_folder)
+        if hasattr(db, "set_user_verified_target_path"):
+            with suppress(OSError, RuntimeError, ValueError):
+                db.set_user_verified_target_path(
+                    base_dir, commit_spec["filepath"], chosen_folder
+                )
 
     updated_item = db.update_review_queue_status(
-        int(item_id), "approved", resolved_folder=chosen_folder
+        int(item_id), "approved", resolved_folder=commit_spec["resolved_folder"]
     )
+    result["item"] = updated_item or validated["item"]
+    return result
+
+
+def approve_review_queue_items(
+    db: Any,
+    items: Sequence[int | dict[str, Any]],
+    *,
+    target_folder: str | None = None,
+    target_folders: Mapping[int, str | None] | None = None,
+    settings: Any = None,
+    dry_run: bool = False,
+    cancel_check: Callable[[], bool] | None = None,
+) -> dict[str, Any]:
+    """Validate, batch-move per workspace, and commit approvals for multiple review queue items.
+
+    Groups valid pending items by ``base_dir``, runs one ``acquire_services`` lease
+    and one ``AppSession.execute_moves`` call per workspace, maps ``audit_report``
+    records back to individual review item IDs so failed/skipped items remain
+    ``pending``, and commits all approved status transitions plus verified-target
+    feedback in a single SQLite write transaction.
+    """
+    from app.config import AppSettings
+    from app.core.model_registry import SharedModelRegistry
+    from app.core.services import acquire_services
+    from app.core.session import AppSession
+
+    ordered_ids: list[int] = []
+    seen_ids: set[int] = set()
+    for entry in items:
+        iid = int(entry["id"]) if isinstance(entry, dict) else int(entry)
+        if iid not in seen_ids:
+            seen_ids.add(iid)
+            ordered_ids.append(iid)
+
+    if not ordered_ids:
+        return {
+            "ok": True,
+            "approved_ids": [],
+            "quarantined_ids": [],
+            "quarantined_messages": [],
+            "failed_ids": [],
+            "errors": [],
+            "results": [],
+            "approved_count": 0,
+            "session_ids": [],
+        }
+
+    if hasattr(db, "get_review_queue_items_by_ids"):
+        fetched_items: dict[int, dict[str, Any]] = db.get_review_queue_items_by_ids(
+            ordered_ids
+        )
+    else:
+        fetched_items = {}
+        for iid in ordered_ids:
+            row = db.get_review_queue_item(iid)
+            if row is not None:
+                fetched_items[iid] = row
+
+    results_by_id: dict[int, dict[str, Any]] = {}
+    validated_items: list[dict[str, Any]] = []
+    seen_workspace_sources: set[tuple[str, str]] = set()
+
+    for iid in ordered_ids:
+        if cancel_check is not None and cancel_check():
+            break
+        item_target = (
+            target_folders.get(iid, target_folder)
+            if target_folders is not None
+            else target_folder
+        )
+        validated, validation_error = _validate_review_queue_approval_item(
+            fetched_items.get(iid), iid, target_folder=item_target
+        )
+        if validation_error is not None or validated is None:
+            results_by_id[iid] = validation_error or {
+                "ok": False,
+                "stale": False,
+                "item_id": iid,
+                "error": f"Review item #{iid} failed validation.",
+            }
+            continue
+        if dry_run:
+            results_by_id[iid] = {
+                "ok": True,
+                "dry_run": True,
+                "stale": False,
+                "item_id": iid,
+                "item": validated["item"],
+                "source_path": validated["abs_src"],
+                "destination_folder": validated["chosen_folder"],
+                "destination_path": validated["planned_dest_path"],
+                "session_id": None,
+            }
+            continue
+
+        ws_src_key = (
+            os.path.normcase(os.path.abspath(validated["base_dir"])),
+            os.path.normcase(validated["rel_src"]),
+        )
+        if ws_src_key in seen_workspace_sources:
+            results_by_id[iid] = {
+                "ok": False,
+                "stale": False,
+                "item_id": iid,
+                "error": (
+                    f"Duplicate source file '{validated['rel_src']}' in approval batch "
+                    f"(item #{iid})."
+                ),
+                "item": validated["item"],
+            }
+            continue
+        seen_workspace_sources.add(ws_src_key)
+        validated_items.append(validated)
+
+    effective_settings = settings or AppSettings()
+    session_ids: list[str] = []
+    pending_commits: list[dict[str, Any]] = []
+
+    if validated_items and not dry_run:
+        sensitivity_evaluator = None
+        with suppress(OSError, RuntimeError, ValueError, TypeError):
+            sensitivity_evaluator = (
+                SharedModelRegistry.get_instance().get_sensitivity_evaluator()
+            )
+
+        workspace_groups: dict[
+            str, tuple[str, list[tuple[dict[str, Any], dict[str, Any]]]]
+        ] = {}
+        for validated in validated_items:
+            if cancel_check is not None and cancel_check():
+                break
+            sens_meta = _evaluate_review_item_sensitivity(
+                sensitivity_evaluator, validated["abs_src"], validated["rel_src"]
+            )
+            ws_key = os.path.normcase(os.path.abspath(validated["base_dir"]))
+            if ws_key not in workspace_groups:
+                workspace_groups[ws_key] = (validated["base_dir"], [])
+            workspace_groups[ws_key][1].append((validated, sens_meta))
+
+        for ws_base_dir, ws_entries in workspace_groups.values():
+            if cancel_check is not None and cancel_check():
+                break
+            move_plan: dict[str, Any] = {}
+            for validated, sens_meta in ws_entries:
+                _insert_review_item_into_move_plan(
+                    move_plan,
+                    validated["chosen_folder"],
+                    validated["rel_src"],
+                    validated["abs_src"],
+                    sens_meta,
+                )
+
+            lease = acquire_services(db_path=str(db.db_path))
+            session = AppSession(
+                effective_settings,
+                base_dir=ws_base_dir,
+                store=lease.store,
+            )
+            try:
+                session.transition_to(PipelineLifecycleState.PLANNED)
+                summary = session.execute_moves(
+                    move_plan, force=True, cancel_check=cancel_check
+                )
+            finally:
+                session.close()
+                lease.close()
+
+            if not isinstance(summary, dict) or summary.get("error"):
+                err_msg = (
+                    summary.get("error")
+                    if isinstance(summary, dict)
+                    else "Move execution failed."
+                )
+                for validated, _sens_meta in ws_entries:
+                    iid = int(validated["item_id"])
+                    results_by_id[iid] = {
+                        "ok": False,
+                        "stale": False,
+                        "item_id": iid,
+                        "error": str(err_msg),
+                        "item": validated["item"],
+                    }
+                continue
+
+            sid = summary.get("session_id")
+            if sid:
+                session_ids.append(str(sid))
+
+            audit_records = (summary.get("audit_report") or {}).get("records") or []
+            records_by_rel: dict[str, list[dict[str, Any]]] = {}
+            records_by_abs: dict[str, list[dict[str, Any]]] = {}
+            for rec in audit_records:
+                rec_rel = (
+                    str(rec.get("relative_source") or "").replace("\\", "/").lstrip("/")
+                )
+                if rec_rel:
+                    records_by_rel.setdefault(os.path.normcase(rec_rel), []).append(rec)
+                rec_abs = str(rec.get("source_path") or "")
+                if rec_abs:
+                    records_by_abs.setdefault(
+                        os.path.normcase(os.path.abspath(rec_abs)), []
+                    ).append(rec)
+
+            for validated, sens_meta in ws_entries:
+                iid = int(validated["item_id"])
+                rel_key = os.path.normcase(validated["rel_src"])
+                abs_key = os.path.normcase(os.path.abspath(validated["abs_src"]))
+                matching = records_by_rel.get(rel_key) or records_by_abs.get(
+                    abs_key, []
+                )
+                ok, commit_spec, result = _evaluate_review_move_outcome(
+                    validated,
+                    matching,
+                    summary,
+                    effective_settings,
+                    sens_meta["sensitivity_rating"],
+                )
+                results_by_id[iid] = result
+                if ok and commit_spec is not None:
+                    pending_commits.append(commit_spec)
+
+    if pending_commits:
+        updated_by_id: dict[int, dict[str, Any]] = {}
+        if hasattr(db, "commit_review_queue_approvals_batch"):
+            updated_by_id = db.commit_review_queue_approvals_batch(pending_commits)
+        else:
+            for spec in pending_commits:
+                if spec["record_verified_feedback"]:
+                    if hasattr(db, "set_user_verified_target") and spec["file_hash"]:
+                        with suppress(OSError, RuntimeError, ValueError):
+                            db.set_user_verified_target(
+                                spec["base_dir"],
+                                spec["file_hash"],
+                                spec["resolved_folder"],
+                            )
+                    if hasattr(db, "set_user_verified_target_path"):
+                        with suppress(OSError, RuntimeError, ValueError):
+                            db.set_user_verified_target_path(
+                                spec["base_dir"],
+                                spec["filepath"],
+                                spec["resolved_folder"],
+                            )
+                upd = db.update_review_queue_status(
+                    int(spec["item_id"]),
+                    "approved",
+                    resolved_folder=spec["resolved_folder"],
+                )
+                if upd is not None:
+                    updated_by_id[int(spec["item_id"])] = upd
+
+        for spec in pending_commits:
+            iid = int(spec["item_id"])
+            if iid in updated_by_id and iid in results_by_id:
+                results_by_id[iid]["item"] = updated_by_id[iid]
+
+    ordered_results: list[dict[str, Any]] = []
+    approved_ids: list[int] = []
+    quarantined_ids: list[int] = []
+    quarantined_messages: list[str] = []
+    failed_ids: list[int] = []
+    errors: list[str] = []
+
+    for iid in ordered_ids:
+        res = results_by_id.get(iid)
+        if res is None:
+            continue
+        ordered_results.append(res)
+        if res.get("ok"):
+            approved_ids.append(iid)
+            if res.get("quarantined"):
+                quarantined_ids.append(iid)
+                quarantined_messages.append(
+                    str(
+                        res.get("message")
+                        or f"Compliance hold redirected item #{iid} to {res.get('destination_folder')}."
+                    )
+                )
+        else:
+            failed_ids.append(iid)
+            errors.append(str(res.get("error") or f"Failed to approve #{iid}"))
+
     return {
-        "ok": True,
-        "stale": False,
-        "quarantined": False,
-        "item": updated_item or item,
-        "destination_folder": chosen_folder,
-        "destination_path": moved_rel_dest
-        or f"{chosen_folder}/{os.path.basename(rel_src)}",
-        "session_id": summary.get("session_id"),
-        "summary": summary,
+        "ok": len(errors) == 0,
+        "approved_ids": approved_ids,
+        "quarantined_ids": quarantined_ids,
+        "quarantined_messages": quarantined_messages,
+        "failed_ids": failed_ids,
+        "errors": errors,
+        "results": ordered_results,
+        "approved_count": len(approved_ids),
+        "session_ids": session_ids,
     }
 
 
@@ -3782,4 +4209,85 @@ def dismiss_review_queue_item(db: Any, item_id: int) -> dict[str, Any]:
     return {
         "ok": True,
         "item": updated or item,
+    }
+
+
+def dismiss_review_queue_items(
+    db: Any, item_ids: Sequence[int | dict[str, Any]]
+) -> dict[str, Any]:
+    """Dismiss multiple pending review queue items in a single SQLite write transaction.
+
+    Preserves the ``status == 'pending'`` guard per item and leaves all files in place.
+    """
+    ordered_ids: list[int] = []
+    seen_ids: set[int] = set()
+    for entry in item_ids:
+        iid = int(entry["id"]) if isinstance(entry, dict) else int(entry)
+        if iid not in seen_ids:
+            seen_ids.add(iid)
+            ordered_ids.append(iid)
+
+    if not ordered_ids:
+        return {
+            "ok": True,
+            "dismissed_ids": [],
+            "failed_ids": [],
+            "errors": [],
+            "results": [],
+            "dismissed_count": 0,
+        }
+
+    dismissed_ids: list[int] = []
+    failed_ids: list[int] = []
+    errors: list[str] = []
+    results: list[dict[str, Any]] = []
+
+    if hasattr(db, "dismiss_review_queue_items_batch"):
+        batch = db.dismiss_review_queue_items_batch(ordered_ids)
+        updated_map: dict[int, dict[str, Any]] = batch.get("updated") or {}
+        non_pending_map: dict[int, dict[str, Any]] = batch.get("non_pending") or {}
+        missing_set = set(batch.get("missing") or [])
+        for iid in ordered_ids:
+            if iid in updated_map:
+                dismissed_ids.append(iid)
+                results.append({"ok": True, "item_id": iid, "item": updated_map[iid]})
+            elif iid in non_pending_map:
+                item = non_pending_map[iid]
+                err = (
+                    f"Review item #{iid} is already '{item.get('status')}' "
+                    f"and cannot be dismissed."
+                )
+                failed_ids.append(iid)
+                errors.append(err)
+                results.append(
+                    {"ok": False, "item_id": iid, "error": err, "item": item}
+                )
+            elif iid in missing_set:
+                err = f"Review item #{iid} was not found."
+                failed_ids.append(iid)
+                errors.append(err)
+                results.append({"ok": False, "item_id": iid, "error": err})
+            else:
+                err = f"Failed to dismiss #{iid}"
+                failed_ids.append(iid)
+                errors.append(err)
+                results.append({"ok": False, "item_id": iid, "error": err})
+    else:
+        for iid in ordered_ids:
+            res = dismiss_review_queue_item(db, iid)
+            res_with_id = {"item_id": iid, **res}
+            results.append(res_with_id)
+            if res.get("ok"):
+                dismissed_ids.append(iid)
+            else:
+                failed_ids.append(iid)
+                errors.append(str(res.get("error") or f"Failed to dismiss #{iid}"))
+
+    return {
+        "ok": len(errors) == 0,
+        "dismissed_ids": dismissed_ids,
+        "failed_ids": failed_ids,
+        "errors": errors,
+        "results": results,
+        "dismissed_count": len(dismissed_ids),
     }
