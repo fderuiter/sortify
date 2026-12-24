@@ -9,14 +9,14 @@ from contextlib import suppress
 from typing import Any
 
 from textual import on, work
-from textual.app import ComposeResult
+from textual.app import AppError, ComposeResult, ScreenError
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches, QueryError
 from textual.widgets import Button, DataTable, Input, Label, Select, Static
 from textual.worker import get_current_worker
 
-from app.core.pipeline import approve_review_queue_item, dismiss_review_queue_item
+from app.core.pipeline import approve_review_queue_items, dismiss_review_queue_items
 from app.ui.heading import Heading
 from app.ui.layout import ModalActionBar, ModalBox, ResponsiveModalScreen
 from app.ui.markup_utils import escape_textual_markup
@@ -144,6 +144,8 @@ class ReviewQueueModal(ResponsiveModalScreen[bool]):
         "#btn-review-preview",
         "#btn-review-toggle-select",
         "#review-status-filter",
+        "#review-search-input",
+        "#review-folder-input",
     )
 
     def __init__(
@@ -163,6 +165,7 @@ class ReviewQueueModal(ResponsiveModalScreen[bool]):
         self._search_query: str = ""
         self._changed: bool = False
         self._in_flight: bool = False
+        self._active_busy_token: dict[str, Any] | None = None
         self._reload_epoch: int = 0
         self._last_highlighted_id: int | None = None
 
@@ -279,27 +282,48 @@ class ReviewQueueModal(ResponsiveModalScreen[bool]):
         self._reload_items()
 
     def _set_busy_controls(self, busy: bool, status_text: str | None = None) -> None:
-        """Toggle in-flight guard and disable/enable action controls safely."""
-        self._in_flight = busy
-        for selector in self._ACTION_CONTROL_SELECTORS:
-            with suppress(NoMatches, QueryError):
-                widget = self.query_one(selector)
-                widget.disabled = busy
-        if status_text is not None:
-            with suppress(NoMatches, QueryError):
-                self.query_one("#review-status-line", Static).update(status_text)
+        """Toggle modal busy state via ``ResponsiveModalScreen.set_busy``."""
+        if busy:
+            self._in_flight = True
+            token = self.set_busy(
+                True,
+                message=status_text or "",
+                disable_selectors=self._ACTION_CONTROL_SELECTORS,
+                banner_selector="#review-status-line" if status_text else None,
+                toggle_banner_visibility=False,
+                announce_message="",
+            )
+            self._active_busy_token = token
+        else:
+            token = self._active_busy_token
+            self._active_busy_token = None
+            if token is not None:
+                self.set_busy(
+                    False,
+                    disable_selectors=self._ACTION_CONTROL_SELECTORS,
+                    banner_selector=token.get("banner_selector"),
+                    toggle_banner_visibility=False,
+                    token=token,
+                )
+            elif self.is_busy:
+                self.set_busy(
+                    False,
+                    disable_selectors=self._ACTION_CONTROL_SELECTORS,
+                    toggle_banner_visibility=False,
+                )
+            self._in_flight = self.is_busy
+            if status_text is not None and self.is_attached and self.is_mounted:
+                with suppress(NoMatches, QueryError, AppError, ScreenError):
+                    self.query_one("#review-status-line", Static).update(status_text)
 
     def _dispatch_to_ui(self, callback: Any, *args: Any) -> None:
-        """Schedule a UI callback from a background worker thread if attached."""
-        if not self.is_attached:
-            return
-        app_ref = getattr(self, "app", None)
-        if app_ref is not None:
-            with suppress(RuntimeError):
-                app_ref.call_from_thread(callback, *args)
+        """Schedule a UI callback from a background worker thread if mounted."""
+        self.dispatch_to_ui(callback, *args)
 
     def _reload_items(self) -> None:
         """Trigger a background reload of review queue items from SQLite."""
+        if self._in_flight or self.is_busy:
+            return
         self._reload_epoch += 1
         epoch = self._reload_epoch
         self._set_busy_controls(True, "Loading review queue items...")
@@ -310,7 +334,7 @@ class ReviewQueueModal(ResponsiveModalScreen[bool]):
             self._status_filter,
         )
 
-    @work(thread=True, exclusive=True, group="review-queue-reload")
+    @work(thread=True, exclusive=True, group="review-queue-io")
     def _load_items_worker(
         self,
         epoch: int,
@@ -346,15 +370,16 @@ class ReviewQueueModal(ResponsiveModalScreen[bool]):
         error_msg: str | None = None,
     ) -> None:
         """Apply items loaded on the worker thread to the table and restore controls."""
-        if not self.is_attached or epoch != self._reload_epoch:
+        if not self.is_attached or not self.is_mounted or epoch != self._reload_epoch:
             return
         self._items = items
         valid_ids = {int(it["id"]) for it in self._items if it.get("id") is not None}
         self._selected_ids.intersection_update(valid_ids)
         self._set_busy_controls(False)
-        self._apply_filter()
+        with suppress(NoMatches, QueryError, AppError, ScreenError):
+            self._apply_filter()
         if error_msg:
-            with suppress(AttributeError):
+            with suppress(AttributeError, AppError, ScreenError):
                 self.notify(error_msg, severity="error")
 
     def _apply_filter(self) -> None:
@@ -499,6 +524,8 @@ class ReviewQueueModal(ResponsiveModalScreen[bool]):
 
     def action_toggle_selected_row(self) -> None:
         """Toggle bulk selection on the currently highlighted row while preserving cursor position."""
+        if self._in_flight or self.is_busy:
+            return
         item = self._get_highlighted_item()
         if item is None:
             return
@@ -583,6 +610,8 @@ class ReviewQueueModal(ResponsiveModalScreen[bool]):
     @on(Input.Changed, "#review-search-input")
     def on_search_input_changed(self, event: Input.Changed) -> None:
         """Filter displayed rows as the search query changes."""
+        if self._in_flight or self.is_busy:
+            return
         self._search_query = str(event.value or "")
         self._apply_filter()
 
@@ -604,7 +633,7 @@ class ReviewQueueModal(ResponsiveModalScreen[bool]):
     @on(Button.Pressed, "#btn-review-approve")
     def on_approve_pressed(self) -> None:
         """Approve and move selected or highlighted pending item(s) off the UI thread."""
-        if self._in_flight:
+        if self._in_flight or self.is_busy:
             return
         if self.db is None:
             self.notify("Review database is not available.", severity="error")
@@ -640,7 +669,7 @@ class ReviewQueueModal(ResponsiveModalScreen[bool]):
             self.runtime_settings,
         )
 
-    @work(thread=True, exclusive=True, group="review-queue-action")
+    @work(thread=True, exclusive=True, group="review-queue-io")
     def _approve_items_worker(
         self,
         targets: list[dict[str, Any]],
@@ -650,43 +679,35 @@ class ReviewQueueModal(ResponsiveModalScreen[bool]):
         status_filter: str,
         runtime_settings: Any,
     ) -> None:
-        """Execute review approvals and reload queue rows on a background thread."""
+        """Execute batched review approvals and reload queue rows on a background thread."""
         worker = get_current_worker()
         approved_ids: list[int] = []
         quarantined_messages: list[str] = []
         errors: list[str] = []
         refreshed_items: list[dict[str, Any]] | None = None
         try:
-            for item in targets:
-                if worker.is_cancelled:
-                    break
-                if item.get("status") != "pending":
-                    continue
-                item_id = int(item["id"])
-                chosen = folder_input or item.get("suggested_folder")
+            pending_ids = [
+                int(item["id"]) for item in targets if item.get("status") == "pending"
+            ]
+            if pending_ids and not worker.is_cancelled:
                 try:
-                    res = approve_review_queue_item(
+                    batch_res = approve_review_queue_items(
                         db,
-                        item_id,
-                        target_folder=chosen,
+                        pending_ids,
+                        target_folder=folder_input or None,
                         settings=runtime_settings,
+                        cancel_check=lambda: worker.is_cancelled,
                     )
+                    approved_ids = [
+                        int(iid) for iid in (batch_res.get("approved_ids") or [])
+                    ]
+                    quarantined_messages = [
+                        str(msg)
+                        for msg in (batch_res.get("quarantined_messages") or [])
+                    ]
+                    errors.extend(str(err) for err in (batch_res.get("errors") or []))
                 except (sqlite3.Error, OSError, RuntimeError, ValueError) as exc:
-                    errors.append(f"Failed to approve #{item_id}: {exc}")
-                    continue
-                if res.get("ok"):
-                    approved_ids.append(item_id)
-                    if res.get("quarantined"):
-                        quarantined_messages.append(
-                            str(
-                                res.get("message")
-                                or f"Compliance hold redirected item #{item_id} to {res.get('destination_folder')}."
-                            )
-                        )
-                else:
-                    errors.append(
-                        str(res.get("error") or f"Failed to approve #{item_id}")
-                    )
+                    errors.append(f"Failed to approve selected items: {exc}")
 
             if db is not None and hasattr(db, "list_review_queue_items"):
                 try:
@@ -715,8 +736,9 @@ class ReviewQueueModal(ResponsiveModalScreen[bool]):
         refreshed_items: list[dict[str, Any]] | None,
     ) -> None:
         """Apply bulk-approve results on the Textual UI thread and re-enable controls."""
-        if not self.is_attached:
+        if not self.is_attached or not self.is_mounted:
             return
+        self._reload_epoch += 1
         for item_id in approved_ids:
             self._selected_ids.discard(item_id)
             self._changed = True
@@ -729,11 +751,12 @@ class ReviewQueueModal(ResponsiveModalScreen[bool]):
             }
             self._selected_ids.intersection_update(valid_ids)
         self._set_busy_controls(False)
-        self._apply_filter()
+        with suppress(NoMatches, QueryError, AppError, ScreenError):
+            self._apply_filter()
 
         moved_normally = len(approved_ids) - len(quarantined_messages)
         if moved_normally > 0:
-            with suppress(AttributeError):
+            with suppress(AttributeError, AppError, ScreenError):
                 self.notify(
                     f"Approved and moved {moved_normally} item(s).",
                     severity="information",
@@ -745,7 +768,7 @@ class ReviewQueueModal(ResponsiveModalScreen[bool]):
                 else f"{len(quarantined_messages)} item(s) quarantined: "
                 + "; ".join(quarantined_messages)
             )
-            with suppress(AttributeError):
+            with suppress(AttributeError, AppError, ScreenError):
                 self.notify(q_msg, severity="warning")
         if errors:
             err_msg = (
@@ -753,13 +776,13 @@ class ReviewQueueModal(ResponsiveModalScreen[bool]):
                 if len(errors) == 1
                 else f"{len(errors)} approval error(s): " + "; ".join(errors)
             )
-            with suppress(AttributeError):
+            with suppress(AttributeError, AppError, ScreenError):
                 self.notify(err_msg, severity="error")
 
     @on(Button.Pressed, "#btn-review-dismiss")
     def on_dismiss_pressed(self) -> None:
         """Dismiss selected or highlighted item(s) in bulk off the UI thread."""
-        if self._in_flight:
+        if self._in_flight or self.is_busy:
             return
         if self.db is None:
             self.notify("Review database is not available.", severity="error")
@@ -792,7 +815,7 @@ class ReviewQueueModal(ResponsiveModalScreen[bool]):
             self._status_filter,
         )
 
-    @work(thread=True, exclusive=True, group="review-queue-action")
+    @work(thread=True, exclusive=True, group="review-queue-io")
     def _dismiss_items_worker(
         self,
         targets: list[dict[str, Any]],
@@ -800,27 +823,22 @@ class ReviewQueueModal(ResponsiveModalScreen[bool]):
         base_dir: str | None,
         status_filter: str,
     ) -> None:
-        """Execute review dismissals and reload queue rows on a background thread."""
+        """Execute batched review dismissals and reload queue rows on a background thread."""
         worker = get_current_worker()
         dismissed_ids: list[int] = []
         errors: list[str] = []
         refreshed_items: list[dict[str, Any]] | None = None
         try:
-            for item in targets:
-                if worker.is_cancelled:
-                    break
-                item_id = int(item["id"])
+            pending_ids = [int(item["id"]) for item in targets]
+            if pending_ids and not worker.is_cancelled:
                 try:
-                    res = dismiss_review_queue_item(db, item_id)
+                    batch_res = dismiss_review_queue_items(db, pending_ids)
+                    dismissed_ids = [
+                        int(iid) for iid in (batch_res.get("dismissed_ids") or [])
+                    ]
+                    errors.extend(str(err) for err in (batch_res.get("errors") or []))
                 except (sqlite3.Error, OSError, RuntimeError, ValueError) as exc:
-                    errors.append(f"Failed to dismiss #{item_id}: {exc}")
-                    continue
-                if res.get("ok"):
-                    dismissed_ids.append(item_id)
-                else:
-                    errors.append(
-                        str(res.get("error") or f"Failed to dismiss #{item_id}")
-                    )
+                    errors.append(f"Failed to dismiss selected items: {exc}")
 
             if db is not None and hasattr(db, "list_review_queue_items"):
                 try:
@@ -847,8 +865,9 @@ class ReviewQueueModal(ResponsiveModalScreen[bool]):
         refreshed_items: list[dict[str, Any]] | None,
     ) -> None:
         """Apply bulk-dismiss results on the Textual UI thread and re-enable controls."""
-        if not self.is_attached:
+        if not self.is_attached or not self.is_mounted:
             return
+        self._reload_epoch += 1
         for item_id in dismissed_ids:
             self._selected_ids.discard(item_id)
             self._changed = True
@@ -859,10 +878,11 @@ class ReviewQueueModal(ResponsiveModalScreen[bool]):
             }
             self._selected_ids.intersection_update(valid_ids)
         self._set_busy_controls(False)
-        self._apply_filter()
+        with suppress(NoMatches, QueryError, AppError, ScreenError):
+            self._apply_filter()
 
         if dismissed_ids or not errors:
-            with suppress(AttributeError):
+            with suppress(AttributeError, AppError, ScreenError):
                 self.notify(
                     f"Dismissed {len(dismissed_ids)} item(s); files kept in place.",
                     severity="information",
@@ -873,5 +893,5 @@ class ReviewQueueModal(ResponsiveModalScreen[bool]):
                 if len(errors) == 1
                 else f"{len(errors)} dismissal error(s): " + "; ".join(errors)
             )
-            with suppress(AttributeError):
+            with suppress(AttributeError, AppError, ScreenError):
                 self.notify(err_msg, severity="error")

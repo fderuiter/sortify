@@ -5158,3 +5158,430 @@ class Database:
                 return self._row_to_review_queue_item(row) if row is not None else None
 
         return self.worker.execute_write(_write)
+
+    def get_review_queue_items_by_ids(
+        self, item_ids: Sequence[int]
+    ) -> dict[int, dict[str, Any]]:
+        """Fetch multiple review queue items by integer ID in chunked read queries."""
+        unique_ids: list[int] = []
+        seen: set[int] = set()
+        for raw_id in item_ids:
+            iid = int(raw_id)
+            if iid not in seen:
+                seen.add(iid)
+                unique_ids.append(iid)
+        if not unique_ids:
+            return {}
+
+        results: dict[int, dict[str, Any]] = {}
+        conn = get_db_connection(self.db_path)
+        chunk_size = 900
+        with conn:
+            for offset in range(0, len(unique_ids), chunk_size):
+                chunk = unique_ids[offset : offset + chunk_size]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"""
+                    SELECT {self._REVIEW_QUEUE_SELECT_COLS}
+                    FROM review_queue
+                    WHERE id IN ({placeholders})
+                    """,
+                    chunk,
+                ).fetchall()
+                for row in rows:
+                    item = self._row_to_review_queue_item(row)
+                    results[int(item["id"])] = item
+        return results
+
+    def dismiss_review_queue_items_batch(
+        self, item_ids: Sequence[int]
+    ) -> dict[str, Any]:
+        """Dismiss multiple pending review queue items in a single SQLite write transaction.
+
+        Enforces the ``status == 'pending'`` guard for every item and returns a
+        structured mapping with ``updated``, ``non_pending``, and ``missing`` keys.
+        """
+        import time
+
+        unique_ids: list[int] = []
+        seen: set[int] = set()
+        for raw_id in item_ids:
+            iid = int(raw_id)
+            if iid not in seen:
+                seen.add(iid)
+                unique_ids.append(iid)
+        if not unique_ids:
+            return {"updated": {}, "non_pending": {}, "missing": []}
+
+        now = time.time()
+        chunk_size = 900
+
+        def _write() -> dict[str, Any]:
+            conn = get_db_connection(self.db_path)
+            existing: dict[int, dict[str, Any]] = {}
+            with conn:
+                for offset in range(0, len(unique_ids), chunk_size):
+                    chunk = unique_ids[offset : offset + chunk_size]
+                    placeholders = ",".join("?" for _ in chunk)
+                    rows = conn.execute(
+                        f"""
+                        SELECT {self._REVIEW_QUEUE_SELECT_COLS}
+                        FROM review_queue
+                        WHERE id IN ({placeholders})
+                        """,
+                        chunk,
+                    ).fetchall()
+                    for row in rows:
+                        item = self._row_to_review_queue_item(row)
+                        existing[int(item["id"])] = item
+
+                pending_ids: list[int] = []
+                non_pending: dict[int, dict[str, Any]] = {}
+                missing: list[int] = []
+                for iid in unique_ids:
+                    item = existing.get(iid)
+                    if item is None:
+                        missing.append(iid)
+                    elif item.get("status") != "pending":
+                        non_pending[iid] = item
+                    else:
+                        pending_ids.append(iid)
+
+                updated: dict[int, dict[str, Any]] = {}
+                for offset in range(0, len(pending_ids), chunk_size):
+                    chunk = pending_ids[offset : offset + chunk_size]
+                    placeholders = ",".join("?" for _ in chunk)
+                    conn.execute(
+                        f"""
+                        UPDATE review_queue
+                        SET status = 'dismissed',
+                            updated_at = ?
+                        WHERE id IN ({placeholders})
+                          AND status = 'pending'
+                        """,
+                        [now, *chunk],
+                    )
+                    rows = conn.execute(
+                        f"""
+                        SELECT {self._REVIEW_QUEUE_SELECT_COLS}
+                        FROM review_queue
+                        WHERE id IN ({placeholders})
+                        """,
+                        chunk,
+                    ).fetchall()
+                    for row in rows:
+                        item = self._row_to_review_queue_item(row)
+                        updated[int(item["id"])] = item
+
+                return {
+                    "updated": updated,
+                    "non_pending": non_pending,
+                    "missing": missing,
+                }
+
+        return self.worker.execute_write(_write)
+
+    def commit_review_queue_approvals_batch(
+        self, approvals: Sequence[dict[str, Any]]
+    ) -> dict[int, dict[str, Any]]:
+        """Commit bulk review approvals and verified-target feedback in a single SQLite write transaction.
+
+        Each entry in ``approvals`` must contain ``item_id`` and ``resolved_folder``,
+        and may include ``base_dir``, ``file_hash``, ``filepath``, and
+        ``record_verified_feedback`` (defaults to ``True``). Only rows currently in
+        ``status = 'pending'`` are transitioned to ``'approved'``.
+        """
+        import time
+
+        if not approvals:
+            return {}
+
+        normalized_entries: list[dict[str, Any]] = []
+        for entry in approvals:
+            item_id = int(entry["item_id"])
+            raw_resolved = entry.get("resolved_folder")
+            resolved_folder = (
+                raw_resolved.replace("\\", "/").strip("/")
+                if isinstance(raw_resolved, str) and raw_resolved.strip()
+                else None
+            )
+            record_feedback = bool(entry.get("record_verified_feedback", True))
+            base_dir = str(entry.get("base_dir") or "")
+            file_hash = str(entry.get("file_hash") or "") or None
+            raw_fp = str(entry.get("filepath") or "").replace("\\", "/")
+            target_path = (
+                _normalize_verified_target_folder(resolved_folder)
+                if record_feedback and resolved_folder
+                else None
+            )
+            normalized_entries.append(
+                {
+                    "item_id": item_id,
+                    "resolved_folder": resolved_folder,
+                    "record_verified_feedback": record_feedback,
+                    "base_dir": base_dir,
+                    "file_hash": file_hash,
+                    "filepath": raw_fp,
+                    "target_path": target_path,
+                }
+            )
+
+        precomputed_counts: dict[tuple[str, str], dict[str, int]] = {}
+        cached_texts_to_tokenize: list[tuple[str, str, str]] = []
+        uncached_hashes_by_base: dict[str, set[str]] = defaultdict(set)
+        uncached_paths_by_base: dict[str, set[str]] = defaultdict(set)
+
+        with self._cache_lock:
+            cached_base = self._cached_base_dir
+            cached_docs = self._cached_documents
+            for entry in normalized_entries:
+                if not entry["record_verified_feedback"] or not entry["target_path"]:
+                    continue
+                b_dir = entry["base_dir"]
+                f_hash = entry["file_hash"]
+                fp = entry["filepath"]
+                t_path = entry["target_path"]
+                if cached_base == b_dir and cached_docs is not None:
+                    if isinstance(cached_docs, dict):
+                        for doc_fp, row in list(cached_docs.items()):
+                            if (f_hash and row[2] == f_hash) or (
+                                fp and (doc_fp == fp or doc_fp.replace("\\", "/") == fp)
+                            ):
+                                cached_docs[doc_fp] = (row[0], row[1], row[2], t_path)
+                                if row[1]:
+                                    cached_texts_to_tokenize.append(
+                                        (b_dir, doc_fp, row[1])
+                                    )
+                    elif isinstance(cached_docs, list):
+                        new_docs = []
+                        for row in cached_docs:
+                            if (f_hash and row[2] == f_hash) or (
+                                fp and (row[0] == fp or row[0].replace("\\", "/") == fp)
+                            ):
+                                new_docs.append((row[0], row[1], row[2], t_path))
+                                if row[1]:
+                                    cached_texts_to_tokenize.append(
+                                        (b_dir, row[0], row[1])
+                                    )
+                            else:
+                                new_docs.append(row)
+                        self._cached_documents = new_docs
+                        cached_docs = new_docs
+                else:
+                    if f_hash:
+                        uncached_hashes_by_base[b_dir].add(f_hash)
+                    if fp and self._is_tfidf_eligible_extension(fp):
+                        uncached_paths_by_base[b_dir].add(fp)
+
+        for b_dir, fp, dec_text in cached_texts_to_tokenize:
+            if (b_dir, fp) not in precomputed_counts and self._is_tfidf_eligible(
+                fp, dec_text
+            ):
+                precomputed_counts[(b_dir, fp)] = self.compute_term_frequencies(
+                    dec_text
+                )
+
+        if uncached_hashes_by_base or uncached_paths_by_base:
+            try:
+                conn_read = get_db_connection(self.db_path)
+                chunk_size = 900
+                for b_dir, hashes in uncached_hashes_by_base.items():
+                    hash_list = list(hashes)
+                    for offset in range(0, len(hash_list), chunk_size):
+                        chunk = hash_list[offset : offset + chunk_size]
+                        placeholders = ",".join("?" for _ in chunk)
+                        rows = conn_read.execute(
+                            f"SELECT filepath, extracted_text FROM documents WHERE base_dir = ? AND file_hash IN ({placeholders})",
+                            [b_dir, *chunk],
+                        ).fetchall()
+                        for fp, enc_text in rows:
+                            if not enc_text or (b_dir, fp) in precomputed_counts:
+                                continue
+                            try:
+                                dec_text = self.crypto.decrypt_text(enc_text)
+                            except (
+                                CryptoError,
+                                ValueError,
+                                TypeError,
+                                UnicodeError,
+                            ):
+                                dec_text = None
+                            if dec_text and self._is_tfidf_eligible(fp, dec_text):
+                                precomputed_counts[(b_dir, fp)] = (
+                                    self.compute_term_frequencies(dec_text)
+                                )
+                for b_dir, paths in uncached_paths_by_base.items():
+                    path_list = list(paths)
+                    for offset in range(0, len(path_list), chunk_size):
+                        chunk = path_list[offset : offset + chunk_size]
+                        placeholders = ",".join("?" for _ in chunk)
+                        rows = conn_read.execute(
+                            f"SELECT filepath, extracted_text FROM documents WHERE base_dir = ? AND filepath IN ({placeholders})",
+                            [b_dir, *chunk],
+                        ).fetchall()
+                        for fp, enc_text in rows:
+                            if not enc_text or (b_dir, fp) in precomputed_counts:
+                                continue
+                            try:
+                                dec_text = self.crypto.decrypt_text(enc_text)
+                            except (
+                                CryptoError,
+                                ValueError,
+                                TypeError,
+                                UnicodeError,
+                            ):
+                                dec_text = None
+                            if dec_text and self._is_tfidf_eligible(fp, dec_text):
+                                precomputed_counts[(b_dir, fp)] = (
+                                    self.compute_term_frequencies(dec_text)
+                                )
+            except (
+                *DB_ERRORS,
+                SortifyBaseError,
+                OSError,
+                ValueError,
+                TypeError,
+            ) as exc:
+                logging.debug(
+                    "Failed to precompute TF-IDF counts for batch review approval: %s",
+                    exc,
+                )
+
+        now = time.time()
+        inserted_missing_rows: list[tuple[str, str, str | None, str]] = []
+        chunk_size = 900
+
+        def _write() -> dict[int, dict[str, Any]]:
+            conn = get_db_connection(self.db_path)
+            with conn:
+                for entry in normalized_entries:
+                    if (
+                        not entry["record_verified_feedback"]
+                        or not entry["target_path"]
+                    ):
+                        continue
+                    b_dir = entry["base_dir"]
+                    f_hash = entry["file_hash"]
+                    fp = entry["filepath"]
+                    t_path = entry["target_path"]
+
+                    if f_hash and b_dir:
+                        filepaths = [
+                            row[0]
+                            for row in conn.execute(
+                                "SELECT filepath FROM documents WHERE base_dir = ? AND file_hash = ?",
+                                (b_dir, f_hash),
+                            ).fetchall()
+                        ]
+                        conn.execute(
+                            "UPDATE documents SET user_verified_target_path = ? WHERE base_dir = ? AND file_hash = ?",
+                            (t_path, b_dir, f_hash),
+                        )
+                        for matched_fp in filepaths:
+                            self._update_tfidf_on_verified_target_change(
+                                conn,
+                                b_dir,
+                                matched_fp,
+                                t_path,
+                                term_counts=precomputed_counts.get((b_dir, matched_fp)),
+                            )
+
+                    if fp and b_dir:
+                        where_clause, fp_params = _filepath_where_clause(fp)
+                        upd_cur = conn.execute(
+                            f"UPDATE documents SET user_verified_target_path = ? WHERE {where_clause}",
+                            (t_path, b_dir, *fp_params),
+                        )
+                        if upd_cur.rowcount == 0:
+                            ins_hash = f_hash or self._pop_ephemeral_bypass_hash(
+                                b_dir, fp
+                            )
+                            if not ins_hash:
+                                disk_fp = os.path.join(b_dir, fp)
+                                if os.path.isfile(disk_fp):
+                                    from app.core.resilient_file_ops import (
+                                        resilient_file_hash,
+                                    )
+
+                                    with contextlib.suppress(OSError, ValueError):
+                                        ins_hash = resilient_file_hash(
+                                            disk_fp, skip_media_tags=True
+                                        )
+                            conn.execute(
+                                """
+                                INSERT INTO documents (
+                                    base_dir, filepath, file_hash, extracted_text,
+                                    user_verified_target_path, user_verified_target_name
+                                )
+                                VALUES (?, ?, ?, NULL, ?, NULL)
+                                ON CONFLICT(base_dir, filepath) DO UPDATE SET
+                                    user_verified_target_path = excluded.user_verified_target_path
+                                """,
+                                (b_dir, fp, ins_hash, t_path),
+                            )
+                            inserted_missing_rows.append((b_dir, fp, ins_hash, t_path))
+                        self._update_tfidf_on_verified_target_change(
+                            conn,
+                            b_dir,
+                            fp,
+                            t_path,
+                            term_counts=precomputed_counts.get((b_dir, fp)),
+                        )
+
+                status_params = [
+                    (entry["resolved_folder"], now, entry["item_id"])
+                    for entry in normalized_entries
+                ]
+                conn.executemany(
+                    """
+                    UPDATE review_queue
+                    SET status = 'approved',
+                        resolved_folder = COALESCE(?, resolved_folder),
+                        updated_at = ?
+                    WHERE id = ?
+                      AND status = 'pending'
+                    """,
+                    status_params,
+                )
+
+                updated: dict[int, dict[str, Any]] = {}
+                all_ids = [entry["item_id"] for entry in normalized_entries]
+                for offset in range(0, len(all_ids), chunk_size):
+                    chunk = all_ids[offset : offset + chunk_size]
+                    placeholders = ",".join("?" for _ in chunk)
+                    rows = conn.execute(
+                        f"""
+                        SELECT {self._REVIEW_QUEUE_SELECT_COLS}
+                        FROM review_queue
+                        WHERE id IN ({placeholders})
+                        """,
+                        chunk,
+                    ).fetchall()
+                    for row in rows:
+                        item = self._row_to_review_queue_item(row)
+                        updated[int(item["id"])] = item
+                return updated
+
+        updated_items = self.worker.execute_write(_write)
+
+        if inserted_missing_rows:
+            with self._cache_lock:
+                for b_dir, fp, ins_hash, t_path in inserted_missing_rows:
+                    if (
+                        self._cached_base_dir == b_dir
+                        and self._cached_documents is not None
+                    ):
+                        doc_tuple = (fp, None, ins_hash, t_path)
+                        if hasattr(
+                            self._cached_documents, "__setitem__"
+                        ) and not isinstance(self._cached_documents, list):
+                            self._cached_documents[fp] = doc_tuple
+                        elif isinstance(self._cached_documents, list):
+                            for i, r in enumerate(self._cached_documents):
+                                if r[0] == fp or r[0].replace("\\", "/") == fp:
+                                    self._cached_documents[i] = doc_tuple
+                                    break
+                            else:
+                                self._cached_documents.append(doc_tuple)
+
+        return updated_items
