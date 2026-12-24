@@ -699,3 +699,337 @@ def test_history_modal_on_rollback_failure_handoff_skip_missing_and_selective_un
             assert app.screen.auto_select_clean_only is True
 
     asyncio.run(_run())
+
+
+# ---------------------------------------------------------------------------
+# 5. Scoped CLI dead-letter reset (--latest, --dry-run) & TUI Dead-Letter tab
+# ---------------------------------------------------------------------------
+
+
+def test_cli_reset_dead_letter_dry_run_is_read_only_and_scoped_to_session(
+    tmp_path: Path, monkeypatch, capsys
+):
+    """--reset-dead-letter --dry-run performs zero DB writes and emits would_reset_count and entries in JSON and text modes."""
+    from app.core import services
+
+    app_dir = tmp_path / "app_dir_dl_dry"
+    app_dir.mkdir()
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
+    clear_connection_cache()
+
+    ws = tmp_path / "ws_dry"
+    ws.mkdir()
+    src = ws / "missing_dry.txt"
+    dst = ws / "Docs" / "missing_dry.txt"
+
+    try:
+        with services.acquire_services() as lease:
+            sid = lease.history.start_session(str(ws))
+            seq = lease.history.moves.record_intent(sid, str(src), str(dst))
+            lease.history.moves.record_retry_failure(
+                sid,
+                seq,
+                error="Source file missing",
+                failure_code=MISSING_SOURCE,
+                max_retries=3,
+            )
+
+        settings = AppSettings()
+
+        def _forbid_acquire(*_args, **_kwargs):
+            raise AssertionError("acquire_services must not be called during --dry-run")
+
+        monkeypatch.setattr(services, "acquire_services", _forbid_acquire)
+
+        # JSON mode
+        args_json = argparse.Namespace(
+            subcommand="ledger",
+            ledger_command="retry",
+            ledger_db=None,
+            session_id=sid,
+            latest=False,
+            entry_id=None,
+            dry_run=True,
+            dead_letter=False,
+            reset_dead_letter=True,
+            yes=False,
+            json=True,
+            quiet=False,
+        )
+        with pytest.raises(SystemExit) as exc_json:
+            handle_ledger_command(args_json, settings)
+        assert exc_json.value.code == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["status"] == "success"
+        assert payload["dry_run"] is True
+        assert payload["would_reset_count"] == 1
+        assert payload["reset_count"] == 1
+        assert payload["matching_count"] == 1
+        assert payload["session_id"] == sid
+        assert len(payload["entries"]) == 1
+        assert payload["entries"][0]["entry_id"] == f"{sid}:{seq}"
+
+        # Text mode
+        args_text = argparse.Namespace(**{**vars(args_json), "json": False})
+        with pytest.raises(SystemExit) as exc_text:
+            handle_ledger_command(args_text, settings)
+        assert exc_text.value.code == 0
+        err_out = capsys.readouterr().err
+        assert "Dry run: 1 dead-lettered ledger entry(ies) would be reset" in err_out
+        assert f"{sid}:{seq}" in err_out
+
+        # Verify SQLite row was NOT mutated
+        from app.core.store import STORE_FILENAME
+
+        ro_ledger = MoveLedger(db_path=str(app_dir / STORE_FILENAME), auto_init=False)
+        moves = ro_ledger.list_moves(sid)
+        assert len(moves) == 1
+        assert moves[0].retry_count == 1
+        assert moves[0].dead_lettered_at is not None
+    finally:
+        clear_connection_cache()
+
+
+def test_cli_reset_dead_letter_latest_scopes_strictly_to_newest_session(
+    tmp_path: Path, monkeypatch, capsys
+):
+    """ledger retry --latest --reset-dead-letter resets only the newest dead-lettered session."""
+    from app.core import services
+
+    app_dir = tmp_path / "app_dir_dl_latest"
+    app_dir.mkdir()
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
+    clear_connection_cache()
+
+    ws = tmp_path / "ws_latest"
+    ws.mkdir()
+
+    try:
+        with services.acquire_services() as lease:
+            old_sid = lease.history.start_session(str(ws))
+            old_seq = lease.history.moves.record_intent(
+                old_sid, str(ws / "old.txt"), str(ws / "Docs" / "old.txt")
+            )
+            lease.history.moves.record_retry_failure(
+                old_sid,
+                old_seq,
+                error="Old missing",
+                failure_code=MISSING_SOURCE,
+                max_retries=3,
+            )
+
+            new_sid = lease.history.start_session(str(ws))
+            new_seq = lease.history.moves.record_intent(
+                new_sid, str(ws / "new.txt"), str(ws / "Docs" / "new.txt")
+            )
+            lease.history.moves.record_retry_failure(
+                new_sid,
+                new_seq,
+                error="New missing",
+                failure_code=MISSING_SOURCE,
+                max_retries=3,
+            )
+
+            # Empty explicit entry_ids must never fall through to an unfiltered table reset
+            assert lease.history.moves.reset_dead_letter_entries(entry_ids=[]) == 0
+            assert (
+                lease.history.moves.list_moves(old_sid)[0].dead_lettered_at is not None
+            )
+            assert (
+                lease.history.moves.list_moves(new_sid)[0].dead_lettered_at is not None
+            )
+
+        settings = AppSettings()
+
+        # 1. --latest --reset-dead-letter --dry-run previews only new_sid
+        args_dry = argparse.Namespace(
+            subcommand="ledger",
+            ledger_command="retry",
+            ledger_db=None,
+            session_id=None,
+            latest=True,
+            entry_id=None,
+            dry_run=True,
+            dead_letter=False,
+            reset_dead_letter=True,
+            yes=False,
+            json=True,
+            quiet=False,
+        )
+        with pytest.raises(SystemExit) as exc_dry:
+            handle_ledger_command(args_dry, settings)
+        assert exc_dry.value.code == 0
+        dry_payload = json.loads(capsys.readouterr().out)
+        assert dry_payload["dry_run"] is True
+        assert dry_payload["would_reset_count"] == 1
+        assert dry_payload["session_id"] == new_sid
+        assert [e["entry_id"] for e in dry_payload["entries"]] == [
+            f"{new_sid}:{new_seq}"
+        ]
+
+        # 2. --latest --reset-dead-letter --yes resets ONLY new_sid
+        args_reset = argparse.Namespace(
+            **{**vars(args_dry), "dry_run": False, "yes": True}
+        )
+        with pytest.raises(SystemExit) as exc_reset:
+            handle_ledger_command(args_reset, settings)
+        assert exc_reset.value.code == 0
+        reset_payload = json.loads(capsys.readouterr().out)
+        assert reset_payload["reset_count"] == 1
+        assert reset_payload["session_id"] == new_sid
+
+        with services.acquire_services() as lease:
+            old_move = lease.history.moves.list_moves(old_sid)[0]
+            new_move = lease.history.moves.list_moves(new_sid)[0]
+            assert old_move.dead_lettered_at is not None
+            assert old_move.retry_count == 1
+            assert new_move.dead_lettered_at is None
+            assert new_move.retry_count == 0
+    finally:
+        clear_connection_cache()
+
+
+def test_app_session_reset_dead_letter_entries_delegates_to_ledger(
+    tmp_path: Path, monkeypatch
+):
+    """AppSession.reset_dead_letter_entries delegates to MoveLedger.reset_dead_letter_entries."""
+    from app.core.session import AppSession
+
+    app_dir = tmp_path / "app_dir_sess_dl"
+    app_dir.mkdir()
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
+    clear_connection_cache()
+
+    ws = tmp_path / "ws_sess"
+    ws.mkdir()
+    session = AppSession(AppSettings(), base_dir=str(ws))
+    try:
+        sid = session.history_manager.start_session(str(ws))
+        seq = session.history_manager.moves.record_intent(
+            sid, str(ws / "a.txt"), str(ws / "Docs" / "a.txt")
+        )
+        session.history_manager.moves.record_retry_failure(
+            sid, seq, error="Missing", failure_code=MISSING_SOURCE, max_retries=3
+        )
+        assert (
+            session.history_manager.moves.list_moves(sid)[0].dead_lettered_at
+            is not None
+        )
+
+        reset_cnt = session.reset_dead_letter_entries(
+            session_id=sid, entry_ids=[f"{sid}:{seq}"]
+        )
+        assert reset_cnt == 1
+        move = session.history_manager.moves.list_moves(sid)[0]
+        assert move.dead_lettered_at is None
+        assert move.retry_count == 0
+    finally:
+        session.close()
+        clear_connection_cache()
+
+
+def test_audit_report_modal_dead_letter_tab_auto_select_and_reset_actions(
+    tmp_path: Path, monkeypatch
+):
+    """AuditReportModal auto-selects Dead-Letter Queue tab when only dead-letters exist and resets them into Failed Items."""
+    from textual.widgets import TabbedContent
+
+    from app.core.session import AppSession
+
+    app_dir = tmp_path / "app_dir_tui_dl"
+    app_dir.mkdir()
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
+    clear_connection_cache()
+
+    ws = tmp_path / "ws_tui_dl"
+    ws.mkdir()
+    session = AppSession(AppSettings(), base_dir=str(ws))
+
+    sid = session.history_manager.start_session(str(ws))
+    s1 = session.history_manager.moves.record_intent(
+        sid, str(ws / "dead_a.txt"), str(ws / "Docs" / "dead_a.txt")
+    )
+    session.history_manager.moves.record_retry_failure(
+        sid, s1, error="Missing A", failure_code=MISSING_SOURCE, max_retries=3
+    )
+    s2 = session.history_manager.moves.record_intent(
+        sid, str(ws / "dead_b.txt"), str(ws / "Docs" / "dead_b.txt")
+    )
+    session.history_manager.moves.record_retry_failure(
+        sid, s2, error="Missing B", failure_code=MISSING_SOURCE, max_retries=3
+    )
+
+    async def _run() -> None:
+        report = build_persisted_failed_audit_report(
+            base_dir=str(ws),
+            ledger=session.history_manager.moves,
+            session_id=sid,
+        )
+        assert report is not None
+        assert report["records"] == []
+        assert report["failed_items"] == []
+        assert report["total_files"] == 0
+        assert report["dead_letter_count"] == 2
+        assert len(report["dead_letter_items"]) == 2
+
+        app = AutoSorterTUI(base_dir=str(ws), settings=AppSettings())
+        async with app.run_test(size=(110, 32)) as pilot:
+            await settle_tui(app, pilot)
+            modal = AuditReportModal(report_data=report, session=session)
+            app.push_screen(modal)
+            await settle_tui(app, pilot)
+
+            # Auto-selects Dead-Letter Queue tab when only dead-lettered entries exist
+            tabs = modal.query_one("#audit-tabs", TabbedContent)
+            assert tabs.active == "tab-dead-letter-queue"
+
+            banner = modal.query_one("#audit-dead-letter-banner", Static)
+            banner_text = str(banner.render())
+            assert "Dead-Lettered: 2" in banner_text
+            assert "Dead-Letter Queue" in banner_text
+
+            dl_table = modal.query_one("#dead-letter-table", DataTable)
+            failed_table = modal.query_one("#failed-items-table", DataTable)
+            assert dl_table.row_count == 2
+            assert failed_table.row_count == 0
+
+            # Retry All remains strictly scoped to retry-eligible failed_items
+            with patch.object(session, "retry_failed_moves") as mock_retry:
+                modal.action_retry_all()
+                await settle_tui(app, pilot)
+                mock_retry.assert_not_called()
+
+            # Reset Selected moves only the highlighted dead-letter entry into Failed Items
+            dl_table.move_cursor(row=0)
+            await settle_tui(app, pilot)
+            modal.action_reset_dead_letter_selected()
+            await settle_tui(app, pilot)
+
+            assert dl_table.row_count == 1
+            assert failed_table.row_count == 1
+            moves_after_sel = {
+                m.seq: m for m in session.history_manager.moves.list_moves(sid)
+            }
+            assert moves_after_sel[s1].dead_lettered_at is None
+            assert moves_after_sel[s1].retry_count == 0
+            assert moves_after_sel[s2].dead_lettered_at is not None
+
+            # Reset All Dead-Letter moves remaining entry into Failed Items and switches tab
+            modal.action_reset_dead_letter_all()
+            await settle_tui(app, pilot)
+
+            assert dl_table.row_count == 0
+            assert failed_table.row_count == 2
+            assert banner.has_class("hidden")
+            assert tabs.active == "tab-failed-queue"
+            moves_after_all = {
+                m.seq: m for m in session.history_manager.moves.list_moves(sid)
+            }
+            assert moves_after_all[s2].dead_lettered_at is None
+            assert moves_after_all[s2].retry_count == 0
+
+    try:
+        asyncio.run(_run())
+    finally:
+        session.close()
+        clear_connection_cache()

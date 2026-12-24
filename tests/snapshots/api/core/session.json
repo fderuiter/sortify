@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "6d03d278fc6289d44fd3ba76cb9483f8662fd04ef975e6a1f6d53ff8a888b086"
+    "checksum": "8c9ced1ba73bddeada3eaa92ba1ae547adaa2c5e1919bb60c19a4a8b66241295"
   },
   "classes": [
     {
@@ -191,6 +191,29 @@
             }
           ],
           "returns": null
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "reset_dead_letter_entries",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "session_id"
+            },
+            {
+              "annotation": "Sequence[str] | None",
+              "default": "None",
+              "name": "entry_ids"
+            }
+          ],
+          "returns": "int"
         },
         {
           "async": false,

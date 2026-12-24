@@ -2316,7 +2316,7 @@ class MoveLedger(LifecycleTelemetryMixin):
             return 0
         now = time.time()
         with conn:
-            if entry_ids:
+            if entry_ids is not None:
                 pairs: list[tuple[str, int]] = []
                 for raw_eid in entry_ids:
                     eid = str(raw_eid or "").strip()

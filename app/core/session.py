@@ -5,7 +5,7 @@ import json
 import logging
 import os
 import threading
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from app.config import get_app_dir
@@ -569,6 +569,25 @@ class AppSession:
                 runtime_settings=self.settings,
                 session_id=session_id,
             )
+
+    def reset_dead_letter_entries(
+        self,
+        *,
+        session_id: str | None = None,
+        entry_ids: Sequence[str] | None = None,
+    ) -> int:
+        """Clear dead-letter state and reset retry counts for matching failed moves."""
+        moves_ledger = getattr(self.history_manager, "moves", None)
+        if moves_ledger is None or not callable(
+            getattr(moves_ledger, "reset_dead_letter_entries", None)
+        ):
+            return 0
+        return int(
+            moves_ledger.reset_dead_letter_entries(
+                session_id=session_id,
+                entry_ids=entry_ids,
+            )
+        )
 
     @staticmethod
     def lock_folders(
