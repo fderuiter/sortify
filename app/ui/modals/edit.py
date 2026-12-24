@@ -3751,16 +3751,27 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, Any] | None]):
     CONFIRM_ANNOUNCEMENT: str = ""
     CANCEL_ANNOUNCEMENT: str = ""
     PRIMARY_HONORING_ACTIONS: frozenset[str] = frozenset({"rename", "keep"})
+    DISK_SELECTOR_ACTIONS: frozenset[str] = frozenset()
     DISK_PRIMARY_ROLE_TAG: str = "[Existing on Disk - Primary]"
     DISK_NON_PRIMARY_ROLE_TAG: str = "[Existing on Disk]"
+    DISK_OVERWRITE_WINNER_ROLE_TAG: str = "[Overwrite Winner]"
+    DISK_OVERWRITE_SECONDARY_ROLE_TAG: str = "[Auto-Renamed]"
     PRIMARY_ROLE_TAG: str = "[Primary]"
     SECONDARY_ROLE_TAG: str = "[Colliding]"
     INCOMING_ON_DISK_ROLE_TAG: str = ""
     PRIMARY_OPTION_PREFIX: str = "Keep Primary:"
+    DISK_OVERWRITE_OPTION_PREFIX: str = "Overwrite With:"
     PRIMARY_SELECT_TOOLTIP_TEMPLATE: str = "Choose primary file for {target}"
     PRIMARY_SELECT_ARIA_TEMPLATE: str = "Primary file for {target}"
     PRIMARY_CHANGE_ANNOUNCEMENT_TEMPLATE: str = (
         "Selected primary file for target: {rel_src}"
+    )
+    DISK_OVERWRITE_SELECT_TOOLTIP_TEMPLATE: str = (
+        "Choose incoming file to overwrite {target}"
+    )
+    DISK_OVERWRITE_SELECT_ARIA_TEMPLATE: str = "Overwrite winner file for {target}"
+    DISK_OVERWRITE_CHANGE_ANNOUNCEMENT_TEMPLATE: str = (
+        "Selected overwrite winner for target: {rel_src}"
     )
 
     duplicate_groups: list[dict[str, Any]]
@@ -3790,6 +3801,25 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, Any] | None]):
     def _action_honors_primary(self, action: str | None) -> bool:
         """Return True when ``action`` honors a primary/original file selection."""
         return bool(action) and str(action) in self.PRIMARY_HONORING_ACTIONS
+
+    def _action_uses_disk_incoming_selector(self, action: str | None) -> bool:
+        """Return True when ``action`` activates incoming winner selection on disk-collision groups."""
+        return bool(action) and str(action) in self.DISK_SELECTOR_ACTIONS
+
+    def _supports_disk_incoming_selector(
+        self, existing_on_disk: bool, item_count: int
+    ) -> bool:
+        """Return True when a disk-collision group supports selecting an incoming winner."""
+        return bool(self.DISK_SELECTOR_ACTIONS) and existing_on_disk and item_count >= 2
+
+    def _action_honors_incoming_override(
+        self, gid: str, action: str | None = None
+    ) -> bool:
+        """Return True when ``gid``'s active action honors an incoming-file selector choice."""
+        active_action = action if action is not None else self.user_selections.get(gid)
+        if self._group_existing_on_disk.get(gid):
+            return self._action_uses_disk_incoming_selector(active_action)
+        return self._action_honors_primary(active_action)
 
     def _valid_action_values(self) -> set[str]:
         """Return valid action option values for this modal."""
@@ -3833,24 +3863,30 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, Any] | None]):
         )
 
     def _init_primary_selections(self, groups: list[dict[str, Any]]) -> None:
-        """Initialize default primary-file selections for non-disk multi-source groups."""
+        """Initialize default primary/winner selections for multi-source groups."""
         self.selected_originals = {}
         self.primary_overrides = {}
         self._initial_originals = {}
+        self._group_existing_on_disk = {}
         for g in groups:
             gid = str(g["group_id"])
-            if g.get("existing_file_on_disk"):
-                continue
+            existing_on_disk = bool(g.get("existing_file_on_disk"))
+            self._group_existing_on_disk[gid] = existing_on_disk
             items = g.get("items", [])
             if not items:
                 continue
-            default_primary = ""
-            for idx, item in enumerate(items):
-                cand_val = self._item_original_value(item, idx)
-                if item.get("is_primary") or (idx == 0 and not default_primary):
-                    default_primary = cand_val
-                    if item.get("is_primary"):
-                        break
+            if existing_on_disk:
+                if not self._supports_disk_incoming_selector(True, len(items)):
+                    continue
+                default_primary = self._item_original_value(items[0], 0)
+            else:
+                default_primary = ""
+                for idx, item in enumerate(items):
+                    cand_val = self._item_original_value(item, idx)
+                    if item.get("is_primary") or (idx == 0 and not default_primary):
+                        default_primary = cand_val
+                        if item.get("is_primary"):
+                            break
             if default_primary:
                 self.selected_originals[gid] = default_primary
                 self._initial_originals[gid] = default_primary
@@ -3963,11 +3999,23 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, Any] | None]):
         existing_on_disk: bool,
         action: str | None = None,
     ) -> ComposeResult:
-        """Yield source file rows with role badges and, for multi-source groups, a primary selector."""
+        """Yield source file rows with role badges and, for multi-source groups, a primary/winner selector."""
         self._group_existing_on_disk[gid] = existing_on_disk
         active_action = action if action is not None else self.user_selections.get(gid)
         honors_primary = self._action_honors_primary(active_action)
+        supports_disk_selector = self._supports_disk_incoming_selector(
+            existing_on_disk, len(items)
+        )
+        disk_overwrite_active = (
+            supports_disk_selector
+            and self._action_uses_disk_incoming_selector(active_action)
+        )
         selected_orig = self.selected_originals.get(gid, "")
+        option_prefix = (
+            self.DISK_OVERWRITE_OPTION_PREFIX
+            if existing_on_disk
+            else self.PRIMARY_OPTION_PREFIX
+        )
         original_options: list[tuple[str, str]] = []
         seen_opt_vals: set[str] = set()
         item_meta_entries: list[dict[str, str]] = []
@@ -3981,7 +4029,17 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, Any] | None]):
             seen_opt_vals.add(opt_val)
 
             if existing_on_disk:
-                role_label = self.INCOMING_ON_DISK_ROLE_TAG
+                if disk_overwrite_active:
+                    is_winner = (bool(selected_orig) and opt_val == selected_orig) or (
+                        not selected_orig and idx == 0
+                    )
+                    role_label = (
+                        self.DISK_OVERWRITE_WINNER_ROLE_TAG
+                        if is_winner
+                        else self.DISK_OVERWRITE_SECONDARY_ROLE_TAG
+                    )
+                else:
+                    role_label = self.INCOMING_ON_DISK_ROLE_TAG
             elif not honors_primary:
                 role_label = self.SECONDARY_ROLE_TAG
             else:
@@ -4008,7 +4066,7 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, Any] | None]):
             )
             original_options.append(
                 (
-                    f"{self.PRIMARY_OPTION_PREFIX} {rel_src} (modified {item_mtime})",
+                    f"{option_prefix} {rel_src} (modified {item_mtime})",
                     opt_val,
                 )
             )
@@ -4023,7 +4081,13 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, Any] | None]):
 
         self._group_item_meta[gid] = item_meta_entries
 
-        if not existing_on_disk and len(original_options) >= 2:
+        should_mount_selector = len(original_options) >= 2 and (
+            not existing_on_disk or supports_disk_selector
+        )
+        if should_mount_selector:
+            selector_active = (
+                disk_overwrite_active if existing_on_disk else honors_primary
+            )
             initial_orig_val = (
                 selected_orig
                 if any(v == selected_orig for _, v in original_options)
@@ -4034,18 +4098,26 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 value=initial_orig_val,
                 id=f"select-original-{gid}",
                 classes=(
-                    "original-select" if honors_primary else "original-select hidden"
+                    "original-select" if selector_active else "original-select hidden"
                 ),
                 allow_blank=False,
-                disabled=not honors_primary,
+                disabled=not selector_active,
             )
-            orig_sel.tooltip = self.PRIMARY_SELECT_TOOLTIP_TEMPLATE.format(
-                target=target_name
+            tooltip_tmpl = (
+                self.DISK_OVERWRITE_SELECT_TOOLTIP_TEMPLATE
+                if existing_on_disk
+                else self.PRIMARY_SELECT_TOOLTIP_TEMPLATE
             )
+            aria_tmpl = (
+                self.DISK_OVERWRITE_SELECT_ARIA_TEMPLATE
+                if existing_on_disk
+                else self.PRIMARY_SELECT_ARIA_TEMPLATE
+            )
+            orig_sel.tooltip = tooltip_tmpl.format(target=target_name)
             setattr(
                 orig_sel,
                 "aria_label",
-                self.PRIMARY_SELECT_ARIA_TEMPLATE.format(target=target_name),
+                aria_tmpl.format(target=target_name),
             )
             yield orig_sel
 
@@ -4057,7 +4129,8 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, Any] | None]):
         announce: bool = True,
     ) -> None:
         """Update primary/secondary/disk role labels immediately for a group."""
-        honors_primary = self._action_honors_primary(self.user_selections.get(gid))
+        active_action = self.user_selections.get(gid)
+        honors_primary = self._action_honors_primary(active_action)
         disk_meta = self._group_disk_meta.get(gid)
         if disk_meta is not None:
             disk_tag = _escape_modal_markup(
@@ -4073,7 +4146,54 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 for disk_lbl in self.query(f"#{disk_meta['label_id']}").results(Label):
                     disk_lbl.update(disk_text)
 
+        entries = self._group_item_meta.get(gid, [])
         if self._group_existing_on_disk.get(gid):
+            if not self._supports_disk_incoming_selector(True, len(entries)):
+                return
+            disk_overwrite_active = self._action_uses_disk_incoming_selector(
+                active_action
+            )
+            active_orig = (
+                chosen_orig
+                if chosen_orig is not None
+                else self.selected_originals.get(gid, "")
+            )
+            chosen_rel = ""
+            for idx, entry in enumerate(entries):
+                if disk_overwrite_active:
+                    is_winner = (
+                        bool(active_orig) and entry["opt_val"] == active_orig
+                    ) or (not active_orig and idx == 0)
+                    if is_winner:
+                        chosen_rel = entry["rel_src"]
+                    raw_role_tag = (
+                        self.DISK_OVERWRITE_WINNER_ROLE_TAG
+                        if is_winner
+                        else self.DISK_OVERWRITE_SECONDARY_ROLE_TAG
+                    )
+                else:
+                    raw_role_tag = self.INCOMING_ON_DISK_ROLE_TAG
+                prefix = (
+                    f"{_escape_modal_markup(raw_role_tag)} " if raw_role_tag else ""
+                )
+                new_text = (
+                    f"• {prefix}{_escape_modal_markup(entry['rel_src'])}"
+                    f"{_escape_modal_markup(entry['meta_text'])}"
+                )
+                with contextlib.suppress(LookupError, AttributeError):
+                    for lbl in self.query(f"#{entry['label_id']}").results(Label):
+                        lbl.update(new_text)
+            if (
+                announce
+                and disk_overwrite_active
+                and chosen_rel
+                and self.DISK_OVERWRITE_CHANGE_ANNOUNCEMENT_TEMPLATE
+            ):
+                self.announce(
+                    self.DISK_OVERWRITE_CHANGE_ANNOUNCEMENT_TEMPLATE.format(
+                        rel_src=chosen_rel
+                    )
+                )
             return
 
         active_orig = (
@@ -4082,7 +4202,7 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, Any] | None]):
             else self.selected_originals.get(gid, "")
         )
         chosen_rel = ""
-        for idx, entry in enumerate(self._group_item_meta.get(gid, [])):
+        for idx, entry in enumerate(entries):
             is_primary = honors_primary and (
                 (bool(active_orig) and entry["opt_val"] == active_orig)
                 or (not active_orig and idx == 0)
@@ -4105,12 +4225,12 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, Any] | None]):
             )
 
     def _sync_group_action_controls(self, gid: str) -> None:
-        """Enable/show the primary picker and sync role badges for ``gid``'s active action."""
-        honors_primary = self._action_honors_primary(self.user_selections.get(gid))
+        """Enable/show the primary or overwrite-winner picker and sync role badges for ``gid``."""
+        selector_active = self._action_honors_incoming_override(gid)
         with contextlib.suppress(LookupError, AttributeError):
             for orig_sel in self.query(f"#select-original-{gid}").results(Select):
-                orig_sel.disabled = not honors_primary
-                if honors_primary:
+                orig_sel.disabled = not selector_active
+                if selector_active:
                     orig_sel.remove_class("hidden")
                 else:
                     orig_sel.add_class("hidden")
@@ -4496,7 +4616,7 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, Any] | None]):
         effective_overrides = {
             gid: chosen
             for gid, chosen in self.primary_overrides.items()
-            if self._action_honors_primary(self.user_selections.get(gid))
+            if self._action_honors_incoming_override(gid)
         }
         if effective_overrides:
             self.dismiss(
@@ -4547,6 +4667,19 @@ class InteractiveCollisionResolverModal(_BaseGroupSelectionModal):
     CONFIRM_TOOLTIP = "Confirm collision resolution selections and continue execution"
     ACTION_SELECT_TOOLTIP_TEMPLATE = "Select collision resolution action for {target}"
     ACTION_SELECT_ARIA_TEMPLATE = "Collision resolution action for {target}"
+    DISK_SELECTOR_ACTIONS = frozenset({"overwrite"})
+    DISK_OVERWRITE_WINNER_ROLE_TAG = "[Overwrite Winner]"
+    DISK_OVERWRITE_SECONDARY_ROLE_TAG = "[Auto-Renamed]"
+    DISK_OVERWRITE_OPTION_PREFIX = "Overwrite With:"
+    DISK_OVERWRITE_SELECT_TOOLTIP_TEMPLATE = (
+        "Choose incoming file to overwrite collision target {target}"
+    )
+    DISK_OVERWRITE_SELECT_ARIA_TEMPLATE = (
+        "Overwrite winner file for collision target {target}"
+    )
+    DISK_OVERWRITE_CHANGE_ANNOUNCEMENT_TEMPLATE = (
+        "Selected overwrite winner for collision target: {rel_src}"
+    )
     PRIMARY_ROLE_TAG = "[Primary]"
     SECONDARY_ROLE_TAG = "[Colliding]"
     INCOMING_ON_DISK_ROLE_TAG = "[Incoming]"

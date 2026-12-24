@@ -1198,10 +1198,8 @@ class VerificationEngine:
                 items[0].get("source_path") if items else None
             )
 
-            override_target = (
-                override_map.get(gid) or (override_map.get(t_path) if t_path else None)
-                if not existing_on_disk
-                else None
+            override_target = override_map.get(gid) or (
+                override_map.get(t_path) if t_path else None
             )
             override_primary_idx: int | None = None
             if override_target:
@@ -1218,9 +1216,42 @@ class VerificationEngine:
                         or (cand_rel and str(cand_rel) == override_target)
                     ):
                         override_primary_idx = cand_idx
-                        if cand_src:
+                        if cand_src and not existing_on_disk:
                             primary_src = str(cand_src)
                         break
+
+            overwrite_winner_idx: int | None = None
+            if existing_on_disk:
+                first_overwrite_idx: int | None = None
+                for cand_idx, cand_item in enumerate(items):
+                    cand_src = cand_item.get("source_path") or cand_item.get("filepath")
+                    cand_key = cand_item.get("node_key")
+                    cand_resolved_key = _norm_candidate(cand_src) if cand_src else None
+                    cand_entry = (
+                        entry_by_src.get(cand_resolved_key)
+                        if cand_resolved_key
+                        else None
+                    ) or (entry_by_key.get(cand_key) if cand_key else None)
+                    if not cand_entry:
+                        continue
+                    cand_action = (
+                        (action_map.get(cand_src) if cand_src else None)
+                        or (action_map.get(cand_key) if cand_key else None)
+                        or action_map.get(f"{gid}_{cand_idx}")
+                        or action
+                    )
+                    if cand_action != "overwrite":
+                        continue
+                    if first_overwrite_idx is None:
+                        first_overwrite_idx = cand_idx
+                    if (
+                        override_primary_idx is not None
+                        and cand_idx == override_primary_idx
+                    ):
+                        overwrite_winner_idx = cand_idx
+                        break
+                if overwrite_winner_idx is None:
+                    overwrite_winner_idx = first_overwrite_idx
 
             has_explicit_primary = any(bool(it.get("is_primary")) for it in items)
             rename_counter = 0
@@ -1314,7 +1345,11 @@ class VerificationEngine:
                         if entry.get("dest_path")
                         else (group.get("target_dir") or base_dir)
                     )
-                    if existing_on_disk and not overwrite_winner_assigned:
+                    if (
+                        existing_on_disk
+                        and idx == overwrite_winner_idx
+                        and not overwrite_winner_assigned
+                    ):
                         overwrite_winner_assigned = True
                         _set_val(content, "overwrite", True)
                         _set_val(content, "allow_overwrite", True)
