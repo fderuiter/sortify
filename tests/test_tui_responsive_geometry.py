@@ -750,7 +750,7 @@ def test_rollback_and_audit_report_modals_geometry(
             await pilot.pause()
             assert host.screen is not rb_modal
 
-            # 2. AuditReportModal across both tabs
+            # 2. AuditReportModal across tabs (including Dead-Letter Queue)
             report_data = {
                 "base_dir": str(tmp_path),
                 "total_files": 14,
@@ -758,6 +758,23 @@ def test_rollback_and_audit_report_modals_geometry(
                 "mismatch_fail_count": 2,
                 "skipped_count": 1,
                 "unverified_count": 0,
+                "dead_letter_count": 3,
+                "dead_letter_items": [
+                    {
+                        "entry_id": f"sess-1:{i}",
+                        "session_id": "sess-1",
+                        "filename": f"dead_{i}.pdf",
+                        "source_path": f"{tmp_path}/src/dead_{i}.pdf",
+                        "destination_path": f"{tmp_path}/dst/dead_{i}.pdf",
+                        "error": "Source missing",
+                        "failure_code": "MISSING_SOURCE",
+                        "failure_category": "Missing Source",
+                        "remediation": "Restore file and reset.",
+                        "retry_count": 3,
+                        "is_dead_letter": True,
+                    }
+                    for i in range(3)
+                ],
                 "records": [
                     {
                         "filename": f"doc_{i}.pdf",
@@ -791,6 +808,21 @@ def test_rollback_and_audit_report_modals_geometry(
             _assert_datatable_min_rows(
                 audit_modal.query_one("#audit-table", DataTable), min_rows=3
             )
+
+            tabs.active = "tab-dead-letter-queue"
+            await pilot.pause(0.2)
+            _assert_datatable_min_rows(
+                audit_modal.query_one("#dead-letter-table", DataTable), min_rows=3
+            )
+            for dl_btn_id in (
+                "#btn-reset-dead-letter-selected",
+                "#btn-reset-dead-letter-all",
+            ):
+                _assert_button_visible_and_hittestable(
+                    audit_modal,
+                    audit_modal.query_one(dl_btn_id, Button),
+                    audit_box.region,
+                )
 
             for btn_id in (
                 "#btn-retry-selected",

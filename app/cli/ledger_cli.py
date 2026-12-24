@@ -614,17 +614,25 @@ def handle_ledger_command(args: argparse.Namespace, settings: AppSettings) -> bo
                         ro_ledger,
                         raw_failed,
                         entry_ids=entry_ids,
-                        latest=False,
+                        latest=latest,
                         dead_letter_only=True,
                     )
                 else:
                     matching_dead_letters = []
 
+                effective_session_id = session_id
+                if latest and effective_session_id is None and matching_dead_letters:
+                    effective_session_id = (
+                        str(matching_dead_letters[-1].get("session_id") or "").strip()
+                        or None
+                    )
+
                 if dry_run:
                     res = build_dry_run_payload(
+                        would_reset_count=len(matching_dead_letters),
                         reset_count=len(matching_dead_letters),
                         matching_count=len(matching_dead_letters),
-                        session_id=session_id,
+                        session_id=effective_session_id,
                         entry_ids=list(entry_ids) if entry_ids else [],
                         entries=matching_dead_letters,
                     )
@@ -676,27 +684,43 @@ def handle_ledger_command(args: argparse.Namespace, settings: AppSettings) -> bo
                         quiet=quiet,
                         extra={
                             "matching_count": len(matching_dead_letters),
-                            "session_id": session_id,
+                            "session_id": effective_session_id,
                             "entry_ids": list(entry_ids) if entry_ids else [],
                         },
                     )
 
-                from app.core.services import acquire_services
+                    resolved_entry_ids = [
+                        str(entry.get("entry_id") or "").strip()
+                        for entry in matching_dead_letters
+                        if str(entry.get("entry_id") or "").strip()
+                    ]
+                    from app.core.services import acquire_services
 
-                lease = (
-                    acquire_services(db_path=ledger_db_path)
-                    if ledger_db_path is not None
-                    else acquire_services()
-                )
-                ledger = lease.history.moves
-                reset_count = ledger.reset_dead_letter_entries(
-                    session_id=session_id,
-                    entry_ids=entry_ids,
-                )
+                    lease = (
+                        acquire_services(db_path=ledger_db_path)
+                        if ledger_db_path is not None
+                        else acquire_services()
+                    )
+                    ledger = lease.history.moves
+                    if resolved_entry_ids:
+                        reset_count = ledger.reset_dead_letter_entries(
+                            session_id=effective_session_id,
+                            entry_ids=resolved_entry_ids,
+                        )
+                    elif effective_session_id is not None:
+                        reset_count = ledger.reset_dead_letter_entries(
+                            session_id=effective_session_id,
+                            entry_ids=entry_ids,
+                        )
+                    else:
+                        reset_count = 0
+                else:
+                    reset_count = 0
+
                 res = {
                     "status": "success",
                     "reset_count": reset_count,
-                    "session_id": session_id,
+                    "session_id": effective_session_id,
                     "entry_ids": list(entry_ids) if entry_ids else [],
                 }
                 if is_json:

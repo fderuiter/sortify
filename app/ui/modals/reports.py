@@ -915,6 +915,26 @@ class AuditReportModal(ResponsiveModalScreen[None]):
         border: solid $warning;
         color: $warning;
     }
+    .dead-letter-banner.hidden {
+        display: none;
+    }
+    .dead-letter-actions {
+        width: 100%;
+        height: auto;
+        margin-bottom: 1;
+        layout: grid;
+        grid-size: 2;
+        grid-columns: 1fr 1fr;
+        grid-gutter: 0 1;
+    }
+    .dead-letter-actions Button {
+        width: 100%;
+        min-width: 0;
+        height: 1;
+        min-height: 1;
+        border: none;
+        margin: 0;
+    }
     .filter-row {
         width: 100%;
         height: auto;
@@ -927,7 +947,7 @@ class AuditReportModal(ResponsiveModalScreen[None]):
     #audit-status-filter {
         width: 26;
     }
-    #audit-table, #failed-items-table {
+    #audit-table, #failed-items-table, #dead-letter-table {
         width: 100%;
         height: auto;
         min-height: 7;
@@ -984,8 +1004,16 @@ class AuditReportModal(ResponsiveModalScreen[None]):
         &.narrow #audit-status-filter {
             width: 20;
         }
-        &.compact #audit-table, &.compact #failed-items-table {
+        &.compact #audit-table, &.compact #failed-items-table, &.compact #dead-letter-table {
             margin-bottom: 0;
+        }
+        &.compact .dead-letter-actions {
+            margin-bottom: 0;
+        }
+        &.compact .dead-letter-actions Button {
+            height: 1;
+            min-height: 1;
+            border: none;
         }
         &.compact #audit-tabs {
             margin-bottom: 0;
@@ -1010,6 +1038,7 @@ class AuditReportModal(ResponsiveModalScreen[None]):
         self.report_data = report_data or {}
         self.session = session
         self._retry_in_progress: bool = False
+        self._dead_letter_reset_in_progress: bool = False
         self.last_exported_diagnostics_path: str | None = None
         self._diagnostics_export_in_flight: bool = False
 
@@ -1018,6 +1047,30 @@ class AuditReportModal(ResponsiveModalScreen[None]):
         if int(self.report_data.get("mismatch_fail_count") or 0) > 0:
             return True
         return bool(self._get_failed_records())
+
+    def _get_dead_letter_records(self) -> list[dict[str, Any]]:
+        """Return dead-lettered move records stored in ``report_data``."""
+        items = self.report_data.get("dead_letter_items")
+        return list(items) if isinstance(items, list) else []
+
+    def _has_dead_letter_items(self) -> bool:
+        """Return True when the report contains dead-lettered moves."""
+        if int(self.report_data.get("dead_letter_count") or 0) > 0:
+            return True
+        return bool(self._get_dead_letter_records())
+
+    def _dead_letter_banner_text(self) -> str:
+        """Format the dead-letter status banner text guiding users to the Dead-Letter Queue tab."""
+        dead_letter_cnt = int(
+            self.report_data.get("dead_letter_count")
+            or len(self._get_dead_letter_records())
+        )
+        if dead_letter_cnt <= 0:
+            return ""
+        return (
+            f"Dead-Lettered: {dead_letter_cnt} permanently failed move(s) excluded from automatic retry. "
+            "Open the Dead-Letter Queue tab to inspect and reset items for retry."
+        )
 
     def compose(self) -> ComposeResult:
         """Compose verification audit report modal widgets."""
@@ -1067,21 +1120,25 @@ class AuditReportModal(ResponsiveModalScreen[None]):
                         markup=False,
                     )
 
-                dead_letter_cnt = int(self.report_data.get("dead_letter_count") or 0)
-                if dead_letter_cnt > 0:
-                    yield Static(
-                        f"Dead-Lettered: {dead_letter_cnt} permanently failed move(s) excluded from automatic retry. "
-                        "Inspect via 'sortify ledger retry --dead-letter' or reset with '--reset-dead-letter'.",
-                        id="audit-dead-letter-banner",
-                        classes="dead-letter-banner",
-                        markup=False,
-                    )
-
-                initial_tab = (
-                    "tab-failed-queue"
-                    if self._has_failed_items()
-                    else "tab-all-records"
+                dead_letter_banner_text = self._dead_letter_banner_text()
+                banner_classes = (
+                    "dead-letter-banner"
+                    if dead_letter_banner_text
+                    else "dead-letter-banner hidden"
                 )
+                yield Static(
+                    dead_letter_banner_text,
+                    id="audit-dead-letter-banner",
+                    classes=banner_classes,
+                    markup=False,
+                )
+
+                if self._has_failed_items():
+                    initial_tab = "tab-failed-queue"
+                elif self._has_dead_letter_items():
+                    initial_tab = "tab-dead-letter-queue"
+                else:
+                    initial_tab = "tab-all-records"
                 with TabbedContent(initial=initial_tab, id="audit-tabs"):
                     with TabPane("All Verification Records", id="tab-all-records"):
                         with Horizontal(classes="filter-row"):
@@ -1136,6 +1193,31 @@ class AuditReportModal(ResponsiveModalScreen[None]):
                         failed_table.cursor_type = "row"
                         failed_table.tooltip = "Dedicated Failed Items queue table"
                         yield failed_table
+
+                    with TabPane("Dead-Letter Queue", id="tab-dead-letter-queue"):
+                        with Horizontal(classes="dead-letter-actions"):
+                            btn_reset_dl_sel = Button(
+                                "Reset Selected",
+                                id="btn-reset-dead-letter-selected",
+                                variant="warning",
+                            )
+                            btn_reset_dl_sel.tooltip = "Clear dead-letter state for the selected item so it can be retried"
+                            yield btn_reset_dl_sel
+
+                            btn_reset_dl_all = Button(
+                                "Reset All Dead-Letter",
+                                id="btn-reset-dead-letter-all",
+                                variant="error",
+                            )
+                            btn_reset_dl_all.tooltip = "Clear dead-letter state for all dead-lettered items so they can be retried"
+                            yield btn_reset_dl_all
+
+                        dead_letter_table = DataTable(id="dead-letter-table")
+                        dead_letter_table.cursor_type = "row"
+                        dead_letter_table.tooltip = (
+                            "Dead-lettered failed moves excluded from automatic retry"
+                        )
+                        yield dead_letter_table
 
             btn_close = Button("Close", id="btn-close", variant="default")
             btn_close.tooltip = "Close verification audit report dialog"
@@ -1196,14 +1278,23 @@ class AuditReportModal(ResponsiveModalScreen[None]):
         fail_cnt = self.report_data.get("mismatch_fail_count", 0)
         skip_cnt = self.report_data.get("skipped_count", 0)
         unverified_cnt = self.report_data.get("unverified_count", 0)
+        dead_letter_cnt = int(
+            self.report_data.get("dead_letter_count")
+            or len(self._get_dead_letter_records())
+        )
         if self._has_failed_items():
             self.query_one("#failed-items-table", DataTable).focus()
+        elif self._has_dead_letter_items():
+            self.query_one("#dead-letter-table", DataTable).focus()
         else:
             self.query_one("#audit-search-input", Input).focus()
+        dead_letter_suffix = (
+            f" {dead_letter_cnt} dead-lettered." if dead_letter_cnt > 0 else ""
+        )
         self.announce(
             f"Opened Audit Verification Report dialog. {total} total files: "
             f"{pass_cnt} passed, {quarantined_cnt} quarantined, {fail_cnt} failed, "
-            f"{skip_cnt} skipped, {unverified_cnt} unverified."
+            f"{skip_cnt} skipped, {unverified_cnt} unverified.{dead_letter_suffix}"
         )
 
     def _populate_table(
@@ -1255,6 +1346,67 @@ class AuditReportModal(ResponsiveModalScreen[None]):
             table.add_row(badge, filename, pre_trunc, post_trunc, rel_dst, key=row_key)
 
         self._populate_failed_table()
+        self._populate_dead_letter_table()
+
+    def _populate_dead_letter_table(self) -> None:
+        """Populate dedicated Dead-Letter Queue table with permanently failed moves."""
+        table = self.query_one("#dead-letter-table", DataTable)
+        table.clear(columns=True)
+        table.add_columns(
+            "Filename",
+            "Category",
+            "Retries",
+            "Error & Remediation",
+            "Source Path",
+            "Destination Path",
+        )
+
+        dead_letter_records = self._get_dead_letter_records()
+        self._dead_letter_row_records: dict[str, dict[str, Any]] = {}
+
+        for idx, rec in enumerate(dead_letter_records):
+            fn = rec.get("filename", "")
+            category = (
+                rec.get("failure_category")
+                or rec.get("failure_code")
+                or "Dead-Lettered"
+            )
+            retries = str(int(rec.get("retry_count") or 0))
+            err = rec.get("error") or rec.get("error_description") or "Operation failed"
+            remediation = str(rec.get("remediation") or "").strip()
+            detail = f"{err} — Next: {remediation}" if remediation else err
+            src = rec.get("relative_source") or rec.get("source_path", "")
+            dst = rec.get("relative_destination") or rec.get("destination_path", "")
+            row_key = f"dl-{idx}"
+            self._dead_letter_row_records[row_key] = rec
+            table.add_row(fn, str(category), retries, detail, src, dst, key=row_key)
+
+        self._update_dead_letter_controls()
+
+    def _update_dead_letter_controls(self) -> None:
+        """Enable or disable Dead-Letter reset buttons based on queue contents and busy state."""
+        disabled = (
+            not self._get_dead_letter_records()
+            or self._dead_letter_reset_in_progress
+            or self._retry_in_progress
+        )
+        for btn_id in (
+            "#btn-reset-dead-letter-selected",
+            "#btn-reset-dead-letter-all",
+        ):
+            with contextlib.suppress(QueryError, AppError, ScreenError):
+                self.query_one(btn_id, Button).disabled = disabled
+
+    def _update_dead_letter_banner(self) -> None:
+        """Update dead-letter banner visibility and text from current report data."""
+        banner_text = self._dead_letter_banner_text()
+        with contextlib.suppress(QueryError, AppError, ScreenError):
+            banner = self.query_one("#audit-dead-letter-banner", Static)
+            banner.update(banner_text)
+            if banner_text:
+                banner.remove_class("hidden")
+            else:
+                banner.add_class("hidden")
 
     def _populate_failed_table(self) -> None:
         """Populate dedicated Failed Items queue table with failure categories, retries, and remediation."""
@@ -1347,6 +1499,11 @@ class AuditReportModal(ResponsiveModalScreen[None]):
             )
 
         selected_record: dict[str, Any] | None = None
+        if active_tab == "tab-dead-letter-queue":
+            msg = "Dead-lettered items must be reset before retrying."
+            self.announce(msg)
+            self.notify(msg, severity="warning")
+            return
         if active_tab == "tab-failed-queue":
             failed_table = self.query_one("#failed-items-table", DataTable)
             selected_record = self._resolve_active_row_record(
@@ -1516,6 +1673,10 @@ class AuditReportModal(ResponsiveModalScreen[None]):
             )
             if self.report_data.get("persisted_ledger"):
                 updated_report["persisted_ledger"] = True
+            if "dead_letter_items" in self.report_data:
+                dl_items = self._get_dead_letter_records()
+                updated_report["dead_letter_items"] = dl_items
+                updated_report["dead_letter_count"] = len(dl_items)
         except (OSError, RuntimeError, ValueError, TypeError) as exc:
             logger.error("Failed retrying audit items: %s", exc)
             updated_report = None
@@ -1554,6 +1715,7 @@ class AuditReportModal(ResponsiveModalScreen[None]):
         self.report_data = updated_report
         self._populate_table()
         self._update_stats_cards()
+        self._update_dead_letter_banner()
 
         app_ref: Any = getattr(self, "app", None)
         if (
@@ -1613,6 +1775,219 @@ class AuditReportModal(ResponsiveModalScreen[None]):
     def on_btn_retry_all(self) -> None:
         """Handle Retry All button press."""
         self.action_retry_all()
+
+    def action_reset_dead_letter_selected(self) -> None:
+        """Reset dead-letter state for the highlighted item in the Dead-Letter Queue."""
+        dead_letter_table = self.query_one("#dead-letter-table", DataTable)
+        selected_record = self._resolve_active_row_record(
+            dead_letter_table, getattr(self, "_dead_letter_row_records", {})
+        )
+        if not selected_record:
+            msg = "No dead-lettered item selected to reset."
+            self.announce(msg)
+            self.notify(msg, severity="warning")
+            return
+
+        self._execute_dead_letter_reset([selected_record])
+
+    def action_reset_dead_letter_all(self) -> None:
+        """Reset dead-letter state for all items in the Dead-Letter Queue."""
+        dead_letter_records = self._get_dead_letter_records()
+        if not dead_letter_records:
+            msg = "No dead-lettered items to reset."
+            self.announce(msg)
+            self.notify(msg, severity="warning")
+            return
+
+        self._execute_dead_letter_reset(dead_letter_records)
+
+    def _execute_dead_letter_reset(self, items_to_reset: list[dict[str, Any]]) -> None:
+        """Guard controls with busy state and launch background dead-letter reset worker."""
+        if (
+            self._dead_letter_reset_in_progress
+            or self._retry_in_progress
+            or not items_to_reset
+        ):
+            return
+        self._dead_letter_reset_in_progress = True
+        busy_token = self.set_busy(
+            True,
+            message=f"Resetting {len(items_to_reset)} dead-lettered move(s)...",
+            disable_selectors=(
+                "#btn-reset-dead-letter-selected",
+                "#btn-reset-dead-letter-all",
+                "#btn-retry-selected",
+                "#btn-retry-all",
+            ),
+            loading_selectors=("#dead-letter-table",),
+        )
+        self._run_dead_letter_reset_worker(list(items_to_reset), busy_token)
+
+    @work(thread=True, exclusive=True, group="audit_dead_letter_reset")
+    def _run_dead_letter_reset_worker(
+        self,
+        items_to_reset: list[dict[str, Any]],
+        busy_token: dict[str, Any] | None,
+    ) -> None:
+        """Clear dead-letter state via AppSession and rebuild the audit report off the UI thread."""
+        from app.config import AppSettings
+        from app.core.audit_reporter import (
+            MOVE_FAIL,
+            build_persisted_failed_audit_report,
+            generate_audit_report,
+        )
+        from app.core.db_conn import DB_ERRORS
+        from app.core.path_utils import scrub_user_home_paths
+        from app.core.session import AppSession
+
+        base_dir = str(self.report_data.get("base_dir") or "")
+        report_session_id = self.report_data.get("session_id")
+        app_ref: Any = getattr(self, "app", None)
+        app_base_dir = str(getattr(app_ref, "base_dir", None) or "")
+        default_base = base_dir or app_base_dir or "."
+
+        active_session: Any = None
+        for cand in (self.session, getattr(app_ref, "app_session", None)):
+            if (
+                cand is not None
+                and not getattr(cand, "_closed", False)
+                and callable(getattr(cand, "reset_dead_letter_entries", None))
+            ):
+                active_session = cand
+                break
+
+        entry_ids = [
+            str(item.get("entry_id") or "").strip()
+            for item in items_to_reset
+            if str(item.get("entry_id") or "").strip()
+        ]
+        target_sid = report_session_id if not entry_ids else None
+
+        reset_count = 0
+        updated_report: dict[str, Any] | None = None
+        error_msg: str | None = None
+
+        try:
+            temp_session: AppSession | None = None
+            target_session = active_session
+            if target_session is None:
+                settings = getattr(app_ref, "settings", None) or AppSettings()
+                temp_session = AppSession(settings, default_base)
+                target_session = temp_session
+
+            try:
+                reset_count = int(
+                    target_session.reset_dead_letter_entries(
+                        session_id=target_sid,
+                        entry_ids=entry_ids if entry_ids else None,
+                    )
+                )
+                active_ledger = getattr(
+                    getattr(target_session, "history_manager", None), "moves", None
+                )
+                if active_ledger is not None:
+                    updated_report = build_persisted_failed_audit_report(
+                        base_dir=base_dir,
+                        ledger=active_ledger,
+                        session_id=report_session_id,
+                    )
+            finally:
+                if temp_session is not None:
+                    temp_session.close()
+
+            if updated_report is None:
+                reset_eids = set(entry_ids)
+                remaining_dl: list[dict[str, Any]] = []
+                moved_to_failed: list[dict[str, Any]] = []
+                for item in self._get_dead_letter_records():
+                    eid = str(item.get("entry_id") or "").strip()
+                    matched = (
+                        (eid in reset_eids) if reset_eids else (item in items_to_reset)
+                    )
+                    if matched:
+                        rec_copy = dict(item)
+                        rec_copy["status"] = MOVE_FAIL
+                        rec_copy["retry_count"] = 0
+                        rec_copy["dead_lettered_at"] = None
+                        rec_copy["is_dead_letter"] = False
+                        moved_to_failed.append(rec_copy)
+                    else:
+                        remaining_dl.append(item)
+                records = list(self.report_data.get("records", [])) + moved_to_failed
+                updated_report = generate_audit_report(
+                    base_dir, records, session_id=report_session_id
+                )
+                if self.report_data.get("persisted_ledger"):
+                    updated_report["persisted_ledger"] = True
+                updated_report["dead_letter_items"] = remaining_dl
+                updated_report["dead_letter_count"] = len(remaining_dl)
+        except (OSError, RuntimeError, ValueError, TypeError, *DB_ERRORS) as exc:
+            logger.error("Failed resetting dead-lettered audit items: %s", exc)
+            updated_report = None
+            error_msg = scrub_user_home_paths(str(exc) or type(exc).__name__)
+
+        self.dispatch_to_ui(
+            self._apply_dead_letter_reset_result,
+            reset_count,
+            updated_report,
+            error_msg,
+            busy_token,
+        )
+
+    def _apply_dead_letter_reset_result(
+        self,
+        reset_count: int,
+        updated_report: dict[str, Any] | None,
+        error_msg: str | None,
+        busy_token: dict[str, Any] | None,
+    ) -> None:
+        """Apply dead-letter reset results and restore controls on the UI thread."""
+        self._dead_letter_reset_in_progress = False
+        self.set_busy(False, token=busy_token)
+        if not self.is_mounted:
+            return
+
+        if error_msg is not None or updated_report is None:
+            msg = f"Failed to reset dead-lettered items: {error_msg or 'Unknown error'}"
+            self.announce(msg, priority="assertive")
+            self.notify(msg, severity="error")
+            self._update_dead_letter_controls()
+            return
+
+        self.report_data = updated_report
+        self._populate_table()
+        self._update_stats_cards()
+        self._update_dead_letter_banner()
+
+        if (
+            reset_count > 0
+            and not self._has_dead_letter_items()
+            and self._has_failed_items()
+        ):
+            with contextlib.suppress(QueryError, AppError, ScreenError):
+                self.query_one("#audit-tabs", TabbedContent).active = "tab-failed-queue"
+
+        if reset_count > 0:
+            msg = (
+                f"Reset {reset_count} dead-lettered move(s) for retry. "
+                "Items are now available in the Failed Items Queue."
+            )
+            self.announce(msg)
+            self.notify(msg, severity="information")
+        else:
+            msg = "No dead-lettered moves were reset."
+            self.announce(msg)
+            self.notify(msg, severity="warning")
+
+    @on(Button.Pressed, "#btn-reset-dead-letter-selected")
+    def on_btn_reset_dead_letter_selected(self) -> None:
+        """Handle Reset Selected dead-letter button press."""
+        self.action_reset_dead_letter_selected()
+
+    @on(Button.Pressed, "#btn-reset-dead-letter-all")
+    def on_btn_reset_dead_letter_all(self) -> None:
+        """Handle Reset All Dead-Letter button press."""
+        self.action_reset_dead_letter_all()
 
     def action_export_json(self) -> None:
         """Export audit report to JSON format."""
