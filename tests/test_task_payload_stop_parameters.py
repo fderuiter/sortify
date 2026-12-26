@@ -133,14 +133,16 @@ def test_run_prompt_enqueues_stop_payload():
         )
         assert result == "Generated Name"
 
-        mock_input_queue.put.assert_called_once_with(
-            {
-                "prompt": "Prompt Text",
-                "max_tokens": 15,
-                "grammar": "grammar_def",
-                "stop": ["\n", "\n\n"],
-            }
-        )
+        mock_input_queue.put.assert_called_once()
+        enqueued_payload = mock_input_queue.put.call_args.args[0]
+        assert isinstance(enqueued_payload.get("request_id"), str)
+        assert enqueued_payload["request_id"]
+        assert {k: v for k, v in enqueued_payload.items() if k != "request_id"} == {
+            "prompt": "Prompt Text",
+            "max_tokens": 15,
+            "grammar": "grammar_def",
+            "stop": ["\n", "\n\n"],
+        }
 
 
 def test_automated_folder_naming_includes_line_break_stop_sequences():
