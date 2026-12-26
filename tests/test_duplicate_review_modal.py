@@ -1667,3 +1667,460 @@ async def test_collision_modal_overwrite_preselected_action_switching_multi_sour
             await settle_tui(app_disk, pilot)
             mock_worker_disk.assert_called_once()
             assert disk_plan["Existing"]["src_one.txt"]["overwrite"] is True
+
+
+@pytest.mark.anyio
+async def test_collision_modal_multi_incoming_disk_overwrite_winner_selection(tmp_path):
+    """Multi-incoming disk-collision groups mount #select-original-{gid} in overwrite winner mode and execute with the chosen winner."""
+    from textual.widgets import Label
+
+    from app.ui.modals.edit import InteractiveCollisionResolverModal
+    from tests.conftest import settle_tui
+
+    f_a = tmp_path / "incoming_a.pdf"
+    f_b = tmp_path / "incoming_b.pdf"
+    f_a.write_text("incoming A content")
+    f_b.write_text("incoming B content")
+    os.utime(f_a, (1_700_000_100, 1_700_000_100))
+    os.utime(f_b, (1_700_000_200, 1_700_000_200))
+
+    dest_dir = tmp_path / "Reports"
+    dest_dir.mkdir()
+    existing_disk = dest_dir / "report.pdf"
+    existing_disk.write_text("existing report on disk")
+    os.utime(existing_disk, (1_700_000_050, 1_700_000_050))
+
+    plan = {
+        "Reports": {
+            "incoming_a.pdf": {
+                "__type__": "file",
+                "filepath": str(f_a),
+                "relative_source": "incoming_a.pdf",
+                "target_filename": "report.pdf",
+                "is_checked": True,
+            },
+            "incoming_b.pdf": {
+                "__type__": "file",
+                "filepath": str(f_b),
+                "relative_source": "incoming_b.pdf",
+                "target_filename": "report.pdf",
+                "is_checked": True,
+            },
+        }
+    }
+
+    settings = AppSettings()
+    settings._settings_model.AI_CONSENT_GRANTED = True
+    settings._settings_model.CONFLICT_POLICY = "overwrite"
+
+    mock_session = mock.MagicMock()
+    mock_session.session_id = "test-session-multi-disk-overwrite"
+    mock_session.base_dir = str(tmp_path)
+
+    app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
+    app.app_session = mock_session
+    app.plan = plan
+
+    announcements: list[str] = []
+
+    def _record_announce(
+        message: str, priority: str = "polite", help_url: str | None = None
+    ) -> str:
+        announcements.append(str(message))
+        return str(message)
+
+    async with app.run_test(size=(100, 32)) as pilot:
+        with mock.patch.object(app, "run_execute_worker") as mock_worker:
+            app.action_execute_sort()
+            await settle_tui(app, pilot)
+
+            assert isinstance(app.screen, InteractiveCollisionResolverModal)
+            modal = app.screen
+            gid = modal.collision_groups[0]["group_id"]
+
+            action_sel = modal.query_one(f"#select-action-{gid}", Select)
+            orig_sel = modal.query_one(f"#select-original-{gid}", Select)
+            disk_lbl = modal.query_one(f"#lbl-disk-{gid}", Label)
+            lbl0 = modal.query_one(f"#lbl-item-{gid}-0", Label)
+            lbl1 = modal.query_one(f"#lbl-item-{gid}-1", Label)
+
+            # Mounted with overwrite preselected: selector visible & enabled with overwrite metadata
+            assert action_sel.value == "overwrite"
+            assert orig_sel.disabled is False
+            assert "hidden" not in orig_sel.classes
+            option_labels = [str(label) for label, _ in orig_sel._options]
+            assert all(lbl.startswith("Overwrite With:") for lbl in option_labels)
+            assert "overwrite" in str(orig_sel.tooltip).lower()
+            assert "report.pdf" in str(orig_sel.tooltip)
+            assert "Overwrite winner" in str(getattr(orig_sel, "aria_label", ""))
+            assert modal.selected_originals[gid] == str(f_a)
+            assert modal._initial_originals[gid] == str(f_a)
+
+            # Initial badges under overwrite: [Existing on Disk], [Overwrite Winner], [Auto-Renamed]
+            assert "[Existing on Disk]" in str(disk_lbl.render())
+            assert "Primary" not in str(disk_lbl.render())
+            assert "[Overwrite Winner]" in str(lbl0.render())
+            assert "[Auto-Renamed]" in str(lbl1.render())
+
+            # Selecting incoming_b.pdf updates badges immediately and emits announcement
+            with mock.patch.object(modal, "announce", side_effect=_record_announce):
+                orig_sel.value = str(f_b)
+                await settle_tui(app, pilot)
+
+            assert "[Existing on Disk]" in str(disk_lbl.render())
+            assert "Primary" not in str(disk_lbl.render())
+            assert "[Auto-Renamed]" in str(lbl0.render())
+            assert "[Overwrite Winner]" in str(lbl1.render())
+            assert modal.primary_overrides.get(gid) == str(f_b)
+            assert any(
+                "Selected overwrite winner for collision target: incoming_b.pdf" in msg
+                for msg in announcements
+            )
+
+            # Switching to non-overwrite actions hides & disables selector and restores [Incoming]
+            for non_overwrite, disk_is_primary in (
+                ("rename", True),
+                ("keep", True),
+                ("skip", False),
+                ("keep_both", False),
+            ):
+                action_sel.value = non_overwrite
+                await settle_tui(app, pilot)
+                assert orig_sel.disabled is True
+                assert "hidden" in orig_sel.classes
+                assert "[Incoming]" in str(lbl0.render())
+                assert "[Incoming]" in str(lbl1.render())
+                if disk_is_primary:
+                    assert "[Existing on Disk - Primary]" in str(disk_lbl.render())
+                else:
+                    assert "[Existing on Disk]" in str(disk_lbl.render())
+                    assert "Primary" not in str(disk_lbl.render())
+
+            # Switching back to overwrite restores selector and chosen winner badges
+            action_sel.value = "overwrite"
+            await settle_tui(app, pilot)
+            assert orig_sel.disabled is False
+            assert "hidden" not in orig_sel.classes
+            assert orig_sel.value == str(f_b)
+            assert "[Existing on Disk]" in str(disk_lbl.render())
+            assert "Primary" not in str(disk_lbl.render())
+            assert "[Auto-Renamed]" in str(lbl0.render())
+            assert "[Overwrite Winner]" in str(lbl1.render())
+
+            # Confirming passes primary_overrides and executes overwrite on incoming_b.pdf
+            modal.action_confirm()
+            await settle_tui(app, pilot)
+            mock_worker.assert_called_once()
+            assert plan["Reports"]["incoming_b.pdf"]["overwrite"] is True
+            assert plan["Reports"]["incoming_b.pdf"]["allow_overwrite"] is True
+            assert plan["Reports"]["incoming_b.pdf"]["conflict_policy"] == "overwrite"
+            assert plan["Reports"]["incoming_b.pdf"]["target_filename"] == "report.pdf"
+            assert plan["Reports"]["incoming_a.pdf"]["overwrite"] is False
+            assert plan["Reports"]["incoming_a.pdf"]["allow_overwrite"] is False
+            assert plan["Reports"]["incoming_a.pdf"]["conflict_policy"] == "rename"
+            assert (
+                plan["Reports"]["incoming_a.pdf"]["target_filename"] == "report_1.pdf"
+            )
+
+
+@pytest.mark.anyio
+async def test_collision_modal_multi_incoming_disk_overwrite_batch_apply_and_viewports(
+    tmp_path,
+):
+    """Batch Apply to All / Apply to Visible toggles multi-incoming disk overwrite selectors and fits compact/narrow viewports."""
+    from textual.widgets import Button, Input, Label
+
+    from app.ui.modals.edit import InteractiveCollisionResolverModal
+    from tests.conftest import settle_tui
+
+    groups = [
+        {
+            "group_id": "disk_multi_1",
+            "target_filename": "report.pdf",
+            "target_dir": str(tmp_path / "Reports"),
+            "target_path": str(tmp_path / "Reports" / "report.pdf"),
+            "existing_file_on_disk": True,
+            "default_action": "rename",
+            "items": [
+                {
+                    "node_key": "a.pdf",
+                    "source_path": str(tmp_path / "a.pdf"),
+                    "relative_source": "a.pdf",
+                },
+                {
+                    "node_key": "b.pdf",
+                    "source_path": str(tmp_path / "b.pdf"),
+                    "relative_source": "b.pdf",
+                },
+            ],
+        },
+        {
+            "group_id": "disk_multi_2",
+            "target_filename": "budget.pdf",
+            "target_dir": str(tmp_path / "Finance"),
+            "target_path": str(tmp_path / "Finance" / "budget.pdf"),
+            "existing_file_on_disk": True,
+            "default_action": "rename",
+            "items": [
+                {
+                    "node_key": "c.pdf",
+                    "source_path": str(tmp_path / "c.pdf"),
+                    "relative_source": "c.pdf",
+                },
+                {
+                    "node_key": "d.pdf",
+                    "source_path": str(tmp_path / "d.pdf"),
+                    "relative_source": "d.pdf",
+                },
+            ],
+        },
+        {
+            "group_id": "disk_single",
+            "target_filename": "notes.txt",
+            "target_dir": str(tmp_path / "Notes"),
+            "target_path": str(tmp_path / "Notes" / "notes.txt"),
+            "existing_file_on_disk": True,
+            "default_action": "rename",
+            "items": [
+                {
+                    "node_key": "n.txt",
+                    "source_path": str(tmp_path / "n.txt"),
+                    "relative_source": "n.txt",
+                },
+            ],
+        },
+    ]
+
+    settings = AppSettings()
+    settings._settings_model.AI_CONSENT_GRANTED = True
+    app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
+    dismissed: list[object] = []
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        modal = InteractiveCollisionResolverModal(collision_groups=groups)
+        await app.push_screen(modal, dismissed.append)
+        await settle_tui(app, pilot)
+
+        sel1 = modal.query_one("#select-original-disk_multi_1", Select)
+        sel2 = modal.query_one("#select-original-disk_multi_2", Select)
+        assert len(modal.query("#select-original-disk_single")) == 0
+        assert sel1.disabled is True
+        assert "hidden" in sel1.classes
+        assert sel2.disabled is True
+        assert "hidden" in sel2.classes
+
+        # Apply to All -> overwrite reveals selectors and updates badges on multi-incoming groups
+        modal.query_one("#batch-action-select", Select).value = "overwrite"
+        modal.query_one("#btn-apply-all", Button).press()
+        await settle_tui(app, pilot)
+
+        assert sel1.disabled is False
+        assert "hidden" not in sel1.classes
+        assert sel2.disabled is False
+        assert "hidden" not in sel2.classes
+        assert len(modal.query("#select-original-disk_single")) == 0
+        assert "[Overwrite Winner]" in str(
+            modal.query_one("#lbl-item-disk_multi_1-0", Label).render()
+        )
+        assert "[Auto-Renamed]" in str(
+            modal.query_one("#lbl-item-disk_multi_1-1", Label).render()
+        )
+        assert "[Overwrite Winner]" in str(
+            modal.query_one("#lbl-item-disk_multi_2-0", Label).render()
+        )
+        assert "[Incoming]" in str(
+            modal.query_one("#lbl-item-disk_single-0", Label).render()
+        )
+
+        # Pick non-default winner on group 1, then filter to group 1 and Apply to Visible -> rename
+        sel1.value = str(tmp_path / "b.pdf")
+        await settle_tui(app, pilot)
+        assert modal.primary_overrides.get("disk_multi_1") == str(tmp_path / "b.pdf")
+
+        modal.query_one("#group-filter-input", Input).value = "report.pdf"
+        await settle_tui(app, pilot)
+        modal.query_one("#batch-action-select", Select).value = "rename"
+        modal.query_one("#btn-apply-all", Button).press()
+        await settle_tui(app, pilot)
+
+        # Group 1 reverted to rename (hidden selector + [Incoming]), Group 2 remains overwrite
+        assert sel1.disabled is True
+        assert "hidden" in sel1.classes
+        assert "[Existing on Disk - Primary]" in str(
+            modal.query_one("#lbl-disk-disk_multi_1", Label).render()
+        )
+        assert "[Incoming]" in str(
+            modal.query_one("#lbl-item-disk_multi_1-0", Label).render()
+        )
+        assert sel2.disabled is False
+        assert "hidden" not in sel2.classes
+
+        # Confirming while group 1 is rename drops stale override from dismissed payload
+        modal.action_confirm()
+        await settle_tui(app, pilot)
+        assert len(dismissed) == 1
+        assert dismissed[0] == {
+            "disk_multi_1": "rename",
+            "disk_multi_2": "overwrite",
+            "disk_single": "overwrite",
+        }
+
+    # Verify responsive geometry at compact (80x24) and narrow (58x24) with overwrite selector visible
+    for viewport in ((80, 24), (58, 24)):
+        app_geo = AutoSorterTUI(
+            settings=settings, base_dir=str(tmp_path), skip_wizard=True
+        )
+        single_multi_group = [
+            {
+                **groups[0],
+                "default_action": "overwrite",
+            }
+        ]
+        async with app_geo.run_test(size=viewport) as pilot:
+            geo_modal = InteractiveCollisionResolverModal(
+                collision_groups=single_multi_group
+            )
+            await app_geo.push_screen(geo_modal)
+            await settle_tui(app_geo, pilot)
+
+            orig_sel = geo_modal.query_one("#select-original-disk_multi_1", Select)
+            assert orig_sel.disabled is False
+            assert "hidden" not in orig_sel.classes
+            assert orig_sel.region.width > 0
+            assert orig_sel.region.height > 0
+            assert orig_sel.region.right <= viewport[0]
+
+
+def test_verifier_disk_collision_overwrite_winner_and_stale_overrides(tmp_path):
+    """VerificationEngine honors primary_overrides for disk collisions only under overwrite and ignores stale overrides otherwise."""
+    f_a = tmp_path / "incoming_a.pdf"
+    f_b = tmp_path / "incoming_b.pdf"
+    f_a.write_text("content A")
+    f_b.write_text("content B")
+
+    dest_dir = tmp_path / "Reports"
+    dest_dir.mkdir()
+    existing = dest_dir / "report.pdf"
+    existing.write_text("existing disk content")
+
+    def _make_plan():
+        return {
+            "Reports": {
+                "incoming_a.pdf": {
+                    "__type__": "file",
+                    "filepath": str(f_a),
+                    "relative_source": "incoming_a.pdf",
+                    "target_filename": "report.pdf",
+                    "is_checked": True,
+                },
+                "incoming_b.pdf": {
+                    "__type__": "file",
+                    "filepath": str(f_b),
+                    "relative_source": "incoming_b.pdf",
+                    "target_filename": "report.pdf",
+                    "is_checked": True,
+                },
+            }
+        }
+
+    # 1. Overwrite with explicit winner override -> incoming_b overwrites, incoming_a auto-renames
+    plan_ow = _make_plan()
+    groups = VerificationEngine.get_collision_groups(str(tmp_path), plan_ow)
+    assert len(groups) == 1
+    gid = groups[0]["group_id"]
+    VerificationEngine.apply_deduplication_selections(
+        str(tmp_path),
+        plan_ow,
+        {
+            "actions": {gid: "overwrite"},
+            "primary_overrides": {gid: str(f_b)},
+        },
+        groups=groups,
+    )
+    assert plan_ow["Reports"]["incoming_b.pdf"]["overwrite"] is True
+    assert plan_ow["Reports"]["incoming_b.pdf"]["allow_overwrite"] is True
+    assert plan_ow["Reports"]["incoming_b.pdf"]["conflict_policy"] == "overwrite"
+    assert plan_ow["Reports"]["incoming_b.pdf"]["target_filename"] == "report.pdf"
+    assert plan_ow["Reports"]["incoming_a.pdf"]["overwrite"] is False
+    assert plan_ow["Reports"]["incoming_a.pdf"]["allow_overwrite"] is False
+    assert plan_ow["Reports"]["incoming_a.pdf"]["conflict_policy"] == "rename"
+    assert plan_ow["Reports"]["incoming_a.pdf"]["target_filename"] == "report_1.pdf"
+
+    # 2. Overwrite with invalid override -> falls back to index 0 (incoming_a)
+    plan_fallback = _make_plan()
+    VerificationEngine.apply_deduplication_selections(
+        str(tmp_path),
+        plan_fallback,
+        {
+            "actions": {gid: "overwrite"},
+            "primary_overrides": {gid: str(tmp_path / "nonexistent.pdf")},
+        },
+        groups=groups,
+    )
+    assert plan_fallback["Reports"]["incoming_a.pdf"]["overwrite"] is True
+    assert plan_fallback["Reports"]["incoming_a.pdf"]["allow_overwrite"] is True
+    assert plan_fallback["Reports"]["incoming_a.pdf"]["conflict_policy"] == "overwrite"
+    assert plan_fallback["Reports"]["incoming_b.pdf"]["overwrite"] is False
+    assert plan_fallback["Reports"]["incoming_b.pdf"]["allow_overwrite"] is False
+    assert plan_fallback["Reports"]["incoming_b.pdf"]["conflict_policy"] == "rename"
+    assert (
+        plan_fallback["Reports"]["incoming_b.pdf"]["target_filename"] == "report_1.pdf"
+    )
+
+    # 3. Rename with stale override -> disk remains primary, both incoming files auto-renamed
+    plan_rename = _make_plan()
+    VerificationEngine.apply_deduplication_selections(
+        str(tmp_path),
+        plan_rename,
+        {
+            "actions": {gid: "rename"},
+            "primary_overrides": {gid: str(f_b)},
+        },
+        groups=groups,
+    )
+    assert plan_rename["Reports"]["incoming_a.pdf"]["overwrite"] is False
+    assert plan_rename["Reports"]["incoming_b.pdf"]["overwrite"] is False
+    assert plan_rename["Reports"]["incoming_a.pdf"]["target_filename"] == "report_1.pdf"
+    assert plan_rename["Reports"]["incoming_b.pdf"]["target_filename"] == "report_2.pdf"
+
+    # 4. Keep with stale override -> disk remains primary, both incoming files skipped
+    plan_keep = _make_plan()
+    VerificationEngine.apply_deduplication_selections(
+        str(tmp_path),
+        plan_keep,
+        {
+            "actions": {gid: "keep"},
+            "primary_overrides": {gid: str(f_b)},
+        },
+        groups=groups,
+    )
+    assert plan_keep["Reports"]["incoming_a.pdf"]["is_excluded"] is True
+    assert plan_keep["Reports"]["incoming_b.pdf"]["is_excluded"] is True
+    assert plan_keep["Reports"]["incoming_a.pdf"]["status"] == "Skipped"
+    assert plan_keep["Reports"]["incoming_b.pdf"]["status"] == "Skipped"
+
+    # 5. Disk-backed duplicate cluster with stale override under stage/trash -> disk remains primary
+    for dup_action in ("stage", "trash"):
+        plan_dup = _make_plan()
+        dup_groups = [
+            {
+                **groups[0],
+                "group_id": "dup_disk_1",
+                "group_kind": "duplicate",
+                "primary_source_path": str(existing),
+            }
+        ]
+        VerificationEngine.apply_deduplication_selections(
+            str(tmp_path),
+            plan_dup,
+            {
+                "actions": {"dup_disk_1": dup_action},
+                "primary_overrides": {"dup_disk_1": str(f_b)},
+            },
+            groups=dup_groups,
+        )
+        for key in ("incoming_a.pdf", "incoming_b.pdf"):
+            assert plan_dup["Reports"][key]["is_duplicate"] is True
+            assert plan_dup["Reports"][key]["is_duplicate_primary"] is False
+            assert plan_dup["Reports"][key]["duplicate_of"] == str(existing)
+            assert plan_dup["Reports"][key]["duplicate_action"] == dup_action
