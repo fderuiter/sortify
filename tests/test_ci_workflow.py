@@ -6204,3 +6204,21 @@ def test_scorecard_workflow_contract() -> None:
         < steps.index(scorecard_step)
         < steps.index(upload_sarif_step)
     )
+
+
+def test_pr_automation_workflow_filters_main_pushes_and_dismissed_reviews() -> None:
+    """Verify pr-automation.yml ignores main push completions and dismissed reviews."""
+    workflow = _load_workflow(".github/workflows/pr-automation.yml")
+    triggers = workflow.get("on") or workflow.get(True) or {}
+
+    workflow_run_cfg = triggers.get("workflow_run") or {}
+    assert workflow_run_cfg.get("workflows") == ["CI Pipeline"]
+    assert workflow_run_cfg.get("types") == ["completed"]
+    assert workflow_run_cfg.get("branches-ignore") == ["main"]
+
+    review_cfg = triggers.get("pull_request_review") or {}
+    assert review_cfg.get("types") == ["submitted"]
+
+    assert triggers.get("schedule") == [{"cron": "0 */6 * * *"}]
+    assert "workflow_dispatch" in triggers
+    assert workflow.get("permissions") == {}
