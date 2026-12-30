@@ -25,6 +25,7 @@ from app.ui.a11y import inspect_tui_component
 from app.ui.modals.settings import SettingsModal
 from app.ui.modals.wizard import WizardModal
 from app.ui.tui import AutoSorterTUI
+from tests.conftest import settle_tui
 
 
 @pytest.fixture
@@ -186,7 +187,7 @@ def test_wizard_and_settings_modals_toggle_auto_quarantine(tmp_path):
                 await pilot.pause(0.05)
 
                 wiz.action_finish()
-                await pilot.pause(0.1)
+                await settle_tui(app, pilot)
 
         asyncio.run(_exercise_wizard())
         assert settings.AUTO_QUARANTINE_RATINGS == ["CRITICAL", "HIGH"]
@@ -220,7 +221,7 @@ def test_wizard_and_settings_modals_toggle_auto_quarantine(tmp_path):
                 sw_high.value = False
                 inp_qdir.value = "_Custom_Compliance_Hold"
                 modal.action_save()
-                await pilot.pause(0.1)
+                await settle_tui(app, pilot)
 
         asyncio.run(_exercise_settings())
         assert settings.AUTO_QUARANTINE_RATINGS == ["CRITICAL"]
