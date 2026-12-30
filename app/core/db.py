@@ -1484,9 +1484,49 @@ class Database:
             normalized_docs.append((base_dir, filepath))
             sanitized_by_key[(base_dir, filepath)] = sanitized_text
 
+        final_hash_by_key: dict[tuple[str, str], Any] = {
+            (base_dir, filepath): file_hash
+            for base_dir, filepath, file_hash, _ in parsed_docs
+        }
+
         def _write():
             conn = get_db_connection(self.db_path)
+            changed_fps_by_base: dict[str, list[str]] = {}
             with conn:
+                existing_hashes_by_key: dict[tuple[str, str], set[Any]] = {}
+                batch_size = 500
+                for base_dir, fps in paths_by_base.items():
+                    candidate_fps: list[str] = []
+                    seen_candidates: set[str] = set()
+                    for fp in fps:
+                        if fp not in seen_candidates:
+                            seen_candidates.add(fp)
+                            candidate_fps.append(fp)
+                        if "/" in fp:
+                            win_fp = fp.replace("/", "\\")
+                            if win_fp not in seen_candidates:
+                                seen_candidates.add(win_fp)
+                                candidate_fps.append(win_fp)
+                    for i in range(0, len(candidate_fps), batch_size):
+                        batch = candidate_fps[i : i + batch_size]
+                        placeholders = ",".join("?" for _ in batch)
+                        cursor = conn.execute(
+                            f"SELECT filepath, file_hash FROM documents WHERE base_dir = ? AND filepath IN ({placeholders})",
+                            [base_dir, *batch],
+                        )
+                        for db_fp, db_hash in cursor.fetchall():
+                            norm_db_fp = db_fp.replace("\\", "/")
+                            existing_hashes_by_key.setdefault(
+                                (base_dir, norm_db_fp), set()
+                            ).add(db_hash)
+
+                for (base_dir, norm_fp), new_hash in final_hash_by_key.items():
+                    prev_hashes = existing_hashes_by_key.get((base_dir, norm_fp))
+                    if prev_hashes is not None and any(
+                        prev_hash != new_hash for prev_hash in prev_hashes
+                    ):
+                        changed_fps_by_base.setdefault(base_dir, []).append(norm_fp)
+
                 conn.executemany(
                     """
                     INSERT INTO documents (base_dir, filepath, file_hash, extracted_text)
@@ -1498,8 +1538,16 @@ class Database:
                     rows_to_insert,
                 )
 
+                for base_dir, changed_fps in changed_fps_by_base.items():
+                    for i in range(0, len(changed_fps), batch_size):
+                        batch = changed_fps[i : i + batch_size]
+                        placeholders = ",".join("?" for _ in batch)
+                        conn.execute(
+                            f"DELETE FROM document_vectors WHERE base_dir = ? AND REPLACE(filepath, '\\', '/') IN ({placeholders})",
+                            [base_dir, *batch],
+                        )
+
                 verified_in_tx: set[tuple[str, str]] = set()
-                batch_size = 500
                 for base_dir, fps in paths_by_base.items():
                     unique_fps = list(dict.fromkeys(fps))
                     for i in range(0, len(unique_fps), batch_size):
@@ -1544,6 +1592,8 @@ class Database:
                                 self._update_tfidf_for_document_conn(
                                     conn, base_dir, filepath, None, False
                                 )
+            for base_dir, changed_fps in changed_fps_by_base.items():
+                self.clear_corrupted_vectors(base_dir, changed_fps)
             self.invalidate_cache()
 
         self.worker.execute_write(_write)
@@ -4008,15 +4058,49 @@ class Database:
                     results.append((filepath, dec_text))
         return results
 
-    def get_document_vector(self, base_dir: str, filepath: str) -> list[float] | None:
-        """Retrieve decoupled vector for a document."""
+    @staticmethod
+    def _resolve_active_model_signature_conn(
+        conn: Any, active_model_signature: str | None
+    ) -> str | None:
+        """Resolve explicit or stored active model signature on an open connection."""
+        if active_model_signature is not None:
+            return active_model_signature
+        cursor = conn.execute(
+            "SELECT value FROM model_metadata WHERE key = ?",
+            ("active_model_signature",),
+        )
+        row = cursor.fetchone()
+        return row[0] if row and row[0] else None
+
+    def get_document_vector(
+        self,
+        base_dir: str,
+        filepath: str,
+        active_model_signature: str | None = None,
+    ) -> list[float] | None:
+        """Retrieve decoupled vector for a document matching the active model signature."""
         filepath = filepath.replace("\\", "/")
         conn = get_db_connection(self.db_path)
         with conn:
-            cursor = conn.execute(
-                "SELECT vector FROM document_vectors WHERE base_dir = ? AND filepath = ?",
-                (base_dir, filepath),
+            sig = self._resolve_active_model_signature_conn(
+                conn, active_model_signature
             )
+            if sig is not None:
+                cursor = conn.execute(
+                    """
+                    SELECT vector
+                    FROM document_vectors
+                    WHERE base_dir = ? AND filepath = ?
+                      AND model_signature IS NOT NULL
+                      AND model_signature = ?
+                    """,
+                    (base_dir, filepath, sig),
+                )
+            else:
+                cursor = conn.execute(
+                    "SELECT vector FROM document_vectors WHERE base_dir = ? AND filepath = ?",
+                    (base_dir, filepath),
+                )
             row = cursor.fetchone()
             if row and row[0]:
                 import json
@@ -4037,9 +4121,12 @@ class Database:
             return None
 
     def get_document_vectors_batch(
-        self, base_dir: str, filepaths: list[str]
+        self,
+        base_dir: str,
+        filepaths: list[str],
+        active_model_signature: str | None = None,
     ) -> dict[str, list[float]]:
-        """Retrieve decoupled vectors for a list of document filepaths in batched format."""
+        """Retrieve decoupled vectors for a list of document filepaths matching the active model signature."""
         if not base_dir or not filepaths:
             return {}
 
@@ -4049,18 +4136,33 @@ class Database:
         with conn:
             import json
 
+            sig = self._resolve_active_model_signature_conn(
+                conn, active_model_signature
+            )
             chunk_size = 50
             for i in range(0, len(filepaths_norm), chunk_size):
                 chunk = filepaths_norm[i : i + chunk_size]
                 placeholders = ",".join(["?"] * len(chunk))
-                cursor = conn.execute(
-                    f"""
-                    SELECT filepath, vector
-                    FROM document_vectors
-                    WHERE base_dir = ? AND filepath IN ({placeholders})
-                    """,
-                    (base_dir, *chunk),
-                )
+                if sig is not None:
+                    cursor = conn.execute(
+                        f"""
+                        SELECT filepath, vector
+                        FROM document_vectors
+                        WHERE base_dir = ? AND filepath IN ({placeholders})
+                          AND model_signature IS NOT NULL
+                          AND model_signature = ?
+                        """,
+                        (base_dir, *chunk, sig),
+                    )
+                else:
+                    cursor = conn.execute(
+                        f"""
+                        SELECT filepath, vector
+                        FROM document_vectors
+                        WHERE base_dir = ? AND filepath IN ({placeholders})
+                        """,
+                        (base_dir, *chunk),
+                    )
                 rows = cursor.fetchall()
                 for filepath, enc_vector in rows:
                     if enc_vector:
@@ -4089,6 +4191,7 @@ class Database:
         allowed_extensions: set[str] | None = None,
         track_corrupted: bool = True,
         exclude_sensitive: bool = False,
+        active_model_signature: str | None = None,
     ) -> list[tuple[str, str, list[float] | None]]:
         """Retrieve verified historical document targets and decrypted vectors for a base directory."""
         if not base_dir:
@@ -4108,23 +4211,49 @@ class Database:
         )
         conn = get_db_connection(self.db_path)
         with conn:
-            cursor = conn.execute(
-                f"""
-                SELECT d.filepath, d.user_verified_target_path, COALESCE(v1.vector, v2.vector)
-                FROM documents d
-                LEFT JOIN document_vectors v1
-                    ON d.base_dir = v1.base_dir
-                    AND v1.filepath = REPLACE(d.filepath, '\\', '/')
-                LEFT JOIN document_vectors v2
-                    ON v1.filepath IS NULL
-                    AND d.base_dir = v2.base_dir
-                    AND v2.filepath = REPLACE(d.filepath, '/', '\\')
-                WHERE d.base_dir = ?
-                    AND d.user_verified_target_path IS NOT NULL
-                    AND d.user_verified_target_path != ''{vector_presence_filter}
-                """,
-                (base_dir,),
+            sig = self._resolve_active_model_signature_conn(
+                conn, active_model_signature
             )
+            if sig is not None:
+                cursor = conn.execute(
+                    f"""
+                    SELECT d.filepath, d.user_verified_target_path, COALESCE(v1.vector, v2.vector)
+                    FROM documents d
+                    LEFT JOIN document_vectors v1
+                        ON d.base_dir = v1.base_dir
+                        AND v1.filepath = REPLACE(d.filepath, '\\', '/')
+                        AND v1.model_signature IS NOT NULL
+                        AND v1.model_signature = ?
+                    LEFT JOIN document_vectors v2
+                        ON v1.filepath IS NULL
+                        AND d.base_dir = v2.base_dir
+                        AND v2.filepath = REPLACE(d.filepath, '/', '\\')
+                        AND v2.model_signature IS NOT NULL
+                        AND v2.model_signature = ?
+                    WHERE d.base_dir = ?
+                        AND d.user_verified_target_path IS NOT NULL
+                        AND d.user_verified_target_path != ''{vector_presence_filter}
+                    """,
+                    (sig, sig, base_dir),
+                )
+            else:
+                cursor = conn.execute(
+                    f"""
+                    SELECT d.filepath, d.user_verified_target_path, COALESCE(v1.vector, v2.vector)
+                    FROM documents d
+                    LEFT JOIN document_vectors v1
+                        ON d.base_dir = v1.base_dir
+                        AND v1.filepath = REPLACE(d.filepath, '\\', '/')
+                    LEFT JOIN document_vectors v2
+                        ON v1.filepath IS NULL
+                        AND d.base_dir = v2.base_dir
+                        AND v2.filepath = REPLACE(d.filepath, '/', '\\')
+                    WHERE d.base_dir = ?
+                        AND d.user_verified_target_path IS NOT NULL
+                        AND d.user_verified_target_path != ''{vector_presence_filter}
+                    """,
+                    (base_dir,),
+                )
             rows = cursor.fetchall()
 
         if not rows:

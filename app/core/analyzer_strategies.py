@@ -4639,13 +4639,24 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                         excluded_fps = self._get_excluded_exemplar_filepaths(
                             db, base_dir
                         )
+                        prefetched_sig = (
+                            pre_fetched_corpus.get("model_metadata") or {}
+                        ).get("active_model_signature")
+                        prefetched_sig_matches = embedding_manager is not None and (
+                            prefetched_sig is None
+                            or prefetched_sig == embedding_manager.signature
+                        )
                         for ex in pre_fetched_corpus.get("examples", []):
                             fp = ex.get("filepath") or ""
                             if excluded_fps and fp.replace("\\", "/") in excluded_fps:
                                 continue
                             folder = ex.get("user_verified_target_path")
                             v = ex.get("vector")
-                            if use_semantic and embedding_manager is not None:
+                            if (
+                                use_semantic
+                                and embedding_manager is not None
+                                and prefetched_sig_matches
+                            ):
                                 if folder and v:
                                     if embedding_manager.validate_vector_dimension(v):
                                         historical_folder_vectors[folder].append(v)
@@ -4666,16 +4677,27 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                                         include_unvectorized=False,
                                         track_corrupted=True,
                                         exclude_sensitive=True,
+                                        active_model_signature=embedding_manager.signature,
                                     )
                                 )
                             except TypeError:
-                                decrypted_results = list(
-                                    db.get_verified_historical_vectors(
-                                        base_dir,
-                                        include_unvectorized=False,
-                                        track_corrupted=True,
+                                try:
+                                    decrypted_results = list(
+                                        db.get_verified_historical_vectors(
+                                            base_dir,
+                                            include_unvectorized=False,
+                                            track_corrupted=True,
+                                            exclude_sensitive=True,
+                                        )
                                     )
-                                )
+                                except TypeError:
+                                    decrypted_results = list(
+                                        db.get_verified_historical_vectors(
+                                            base_dir,
+                                            include_unvectorized=False,
+                                            track_corrupted=True,
+                                        )
+                                    )
                             cached_decrypted_db_rows = decrypted_results
 
                             for _filepath, folder, v in decrypted_results:
@@ -4818,7 +4840,18 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                             hist_meta = []
                             from app.core.extractor_strategies import registry
 
-                            for ex in pre_fetched_corpus.get("examples", []):
+                            prefetched_sig = (
+                                pre_fetched_corpus.get("model_metadata") or {}
+                            ).get("active_model_signature")
+                            prefetched_sig_matches = (
+                                prefetched_sig is None
+                                or prefetched_sig == embedding_manager.signature
+                            )
+                            for ex in (
+                                pre_fetched_corpus.get("examples", [])
+                                if prefetched_sig_matches
+                                else ()
+                            ):
                                 filepath = ex["filepath"]
                                 if (
                                     excluded_fps
@@ -4971,17 +5004,29 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                                         allowed_extensions=allowed_text_exts,
                                         track_corrupted=True,
                                         exclude_sensitive=True,
+                                        active_model_signature=embedding_manager.signature,
                                     )
                                 )
                             except TypeError:
-                                decrypted_hist_results = list(
-                                    db.get_verified_historical_vectors(
-                                        base_dir,
-                                        include_unvectorized=False,
-                                        allowed_extensions=allowed_text_exts,
-                                        track_corrupted=True,
+                                try:
+                                    decrypted_hist_results = list(
+                                        db.get_verified_historical_vectors(
+                                            base_dir,
+                                            include_unvectorized=False,
+                                            allowed_extensions=allowed_text_exts,
+                                            track_corrupted=True,
+                                            exclude_sensitive=True,
+                                        )
                                     )
-                                )
+                                except TypeError:
+                                    decrypted_hist_results = list(
+                                        db.get_verified_historical_vectors(
+                                            base_dir,
+                                            include_unvectorized=False,
+                                            allowed_extensions=allowed_text_exts,
+                                            track_corrupted=True,
+                                        )
+                                    )
                             cached_decrypted_db_rows = decrypted_hist_results
                         else:
                             decrypted_hist_results = []

@@ -62,8 +62,13 @@ def test_corrupt_vector_tracking_and_overwrite(temp_env):
     conn = get_db_connection(db.db_path)
     with conn:
         conn.execute(
-            "INSERT INTO document_vectors (base_dir, filepath, vector) VALUES (?, ?, ?)",
-            (base_dir, "corrupt_doc.txt", "this is completely invalid ciphertext"),
+            "INSERT INTO document_vectors (base_dir, filepath, vector, model_signature) VALUES (?, ?, ?, ?)",
+            (
+                base_dir,
+                "corrupt_doc.txt",
+                "this is completely invalid ciphertext",
+                "default_onnx_sig",
+            ),
         )
 
     # 3. Assert the tracking set starts empty

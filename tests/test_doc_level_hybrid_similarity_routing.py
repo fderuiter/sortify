@@ -65,6 +65,7 @@ def test_per_comparison_hybrid_routing(mocker, session_db: Database):
     )
     analyzer.embedding_manager.is_model_valid = True
     analyzer.embedding_manager.dimensions = 384
+    analyzer.embedding_manager.signature = "active_sig"
 
     # Simulate an unembeddable document whose vector cannot be generated without
     # triggering ONNX model degradation (since model_path is a dummy identifier).

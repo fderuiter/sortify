@@ -215,8 +215,13 @@ def test_generative_naming_corrupted_snippet_falls_back_to_basename_without_ciph
             (raw_ciphertext_marker, base_dir, "sub/annual_budget_summary.txt"),
         )
         conn.execute(
-            "INSERT INTO document_vectors (base_dir, filepath, vector) VALUES (?, ?, ?)",
-            (base_dir, "sub/broken_vector.txt", "invalid-vector-blob"),
+            "INSERT INTO document_vectors (base_dir, filepath, vector, model_signature) VALUES (?, ?, ?, ?)",
+            (
+                base_dir,
+                "sub/broken_vector.txt",
+                "invalid-vector-blob",
+                "sig_corrupt_check",
+            ),
         )
     db.invalidate_cache()
 

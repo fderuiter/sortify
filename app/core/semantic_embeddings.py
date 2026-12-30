@@ -983,7 +983,12 @@ class SemanticEmbeddingManager:
         chunk_size = 50
         for i in range(0, len(filepaths_norm), chunk_size):
             chunk = filepaths_norm[i : i + chunk_size]
-            batch_result = self.db.get_document_vectors_batch(base_dir, chunk)
+            try:
+                batch_result = self.db.get_document_vectors_batch(
+                    base_dir, chunk, active_model_signature=self.signature
+                )
+            except TypeError:
+                batch_result = self.db.get_document_vectors_batch(base_dir, chunk)
             retrieved_vectors.update(batch_result)
 
         # 2. Identify missing or invalid vectors
