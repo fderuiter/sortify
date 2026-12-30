@@ -611,7 +611,21 @@ def test_stage_verified_onnx_model_delegates_to_uv_on_import_error(tmp_path):
             "python",
         ]
         assert "_allow_uv_delegate=False" in cmd[7]
+        assert "accept_ai_consent=(sys.argv[5] == '1')" in cmd[7]
+        assert cmd[12] == "0"
         assert mock_run.call_args.kwargs["cwd"] == str(REPO_ROOT)
+
+    # 1b. Delegation plumbs accept_ai_consent=True as argv flag "1"
+    with (
+        patch("builtins.__import__", side_effect=fake_import),
+        patch("scripts.prepare_offline.subprocess.run") as mock_run,
+    ):
+        mock_run.return_value = MagicMock(returncode=0)
+        result = stage_verified_onnx_model(bundle_dir, accept_ai_consent=True)
+        assert result == bundle_dir / "model"
+        mock_run.assert_called_once()
+        cmd = mock_run.call_args[0][0]
+        assert cmd[12] == "1"
 
     # 2. Subprocess failure fails closed with RuntimeError
     with (
@@ -630,6 +644,113 @@ def test_stage_verified_onnx_model_delegates_to_uv_on_import_error(tmp_path):
         with pytest.raises(ModuleNotFoundError, match="pydantic"):
             stage_verified_onnx_model(bundle_dir, _allow_uv_delegate=False)
         mock_run.assert_not_called()
+
+
+def test_stage_verified_onnx_model_cold_cache_requires_ai_consent(tmp_path):
+    """Cold-cache ONNX provisioning fails closed without accept_ai_consent and succeeds when granted."""
+    from app.core.consent import is_ai_consent_granted
+    from app.core.downloader import DownloadError
+    from scripts.prepare_offline import stage_verified_onnx_model
+
+    bundle_dir = tmp_path / "offline_bundle"
+    bundle_dir.mkdir(parents=True)
+    empty_default_cache = tmp_path / "empty_default_model_cache"
+
+    # 1. Without accept_ai_consent: real provision_model_cli blocks with DownloadError
+    with (
+        patch(
+            "app.core.downloader.resolve_default_model_dir",
+            return_value=str(empty_default_cache),
+        ),
+        patch("app.core.downloader.run_background_download") as mock_bg,
+        pytest.raises(DownloadError, match="--accept-ai-consent"),
+    ):
+        stage_verified_onnx_model(bundle_dir)
+
+    mock_bg.assert_not_called()
+
+    # 2. With accept_ai_consent=True: real provision_model_cli passes is_ai_consent_granted and runs download
+    download_calls: list[object] = []
+
+    def _fake_bg_download(*, url, model_dir, on_success=None, settings=None, **_kwargs):
+        download_calls.append(settings)
+        assert is_ai_consent_granted(settings) is True
+        Path(model_dir).mkdir(parents=True, exist_ok=True)
+        if on_success is not None:
+            on_success()
+        worker = MagicMock()
+        worker.join.return_value = None
+        return worker
+
+    def _verify_after_download(path_str: str) -> bool:
+        return bool(download_calls) and Path(path_str).is_dir()
+
+    with (
+        patch(
+            "app.core.downloader.resolve_default_model_dir",
+            return_value=str(empty_default_cache),
+        ),
+        patch(
+            "app.core.downloader.verify_downloaded_model",
+            side_effect=_verify_after_download,
+        ),
+        patch(
+            "app.core.downloader.run_background_download",
+            side_effect=_fake_bg_download,
+        ) as mock_bg,
+    ):
+        result = stage_verified_onnx_model(bundle_dir, accept_ai_consent=True)
+
+    assert result == bundle_dir / "model"
+    mock_bg.assert_called_once()
+    assert len(download_calls) == 1
+    assert is_ai_consent_granted(download_calls[0]) is True
+
+
+@patch(
+    "scripts.prepare_offline.stage_verified_onnx_model",
+    return_value=Path("offline_bundle/model"),
+)
+@patch("scripts.prepare_offline.subprocess.run")
+@patch("scripts.prepare_offline.shutil.rmtree")
+@patch("scripts.prepare_offline._create_deterministic_zip")
+@patch("scripts.prepare_offline.Path.mkdir")
+@patch("builtins.print")
+def test_prepare_offline_cli_accept_ai_consent_flag_plumbed(
+    mock_print, mock_mkdir, mock_archive, mock_rmtree, mock_run, mock_stage_model
+):
+    """CLI --accept-ai-consent flag is forwarded to stage_verified_onnx_model."""
+    mock_requirements = _build_mock_requirements()
+
+    for argv, expected_consent in (
+        (["prepare_offline.py", "--cpu"], False),
+        (["prepare_offline.py", "--cpu", "--accept-ai-consent"], True),
+    ):
+        mock_stage_model.reset_mock()
+        with (
+            patch("sys.argv", argv),
+            patch("sys.exit", side_effect=SystemExit) as mock_exit,
+            patch("pathlib.Path.exists", return_value=True),
+            patch("builtins.open", create=True) as mock_open,
+            patch("pathlib.Path.glob") as mock_glob,
+        ):
+            mock_file = MagicMock()
+            mock_file.__enter__.return_value.read.return_value = mock_requirements
+            mock_open.return_value = mock_file
+            mock_glob.return_value = [
+                _default_cpu_torch_wheel(),
+                _default_app_wheel(),
+            ]
+
+            main()
+
+            mock_exit.assert_not_called()
+            mock_stage_model.assert_called_once_with(
+                Path("offline_bundle"),
+                model_source_dir=None,
+                model_url=None,
+                accept_ai_consent=expected_consent,
+            )
 
 
 def test_create_deterministic_zip_single_pass_sorted_and_atomic(tmp_path):

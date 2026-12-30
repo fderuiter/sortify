@@ -856,7 +856,7 @@ def test_verify_offline_bundle_frozen_and_ml_verification():
     prepare_step = next(s for s in steps if s.get("name") == "Prepare Offline Bundle")
     assert (
         prepare_step.get("run", "").strip()
-        == "uv run --frozen --no-dev python scripts/prepare_offline.py --cpu"
+        == "uv run --frozen --no-dev python scripts/prepare_offline.py --cpu --accept-ai-consent"
     )
     install_step = next(s for s in steps if s.get("name") == "Install Offline Bundle")
     assert (
