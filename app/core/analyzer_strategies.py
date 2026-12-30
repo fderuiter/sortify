@@ -8,9 +8,12 @@ import logging
 import math
 import multiprocessing
 import os
+import queue
 import re
 import sys
 import threading
+import time
+import uuid
 import weakref
 from collections import Counter, defaultdict
 from collections.abc import Callable
@@ -2644,6 +2647,120 @@ def _build_gguf_logit_biases(llm) -> dict[int, float]:
     return token_biases
 
 
+_GGUF_DEFAULT_N_CTX = 2048
+_MAX_FEW_SHOT_FOLDER_NAME_CHARS = 120
+_FEW_SHOT_TASK_MARKER = (
+    "Now, generate a short, descriptive natural language folder name"
+)
+
+
+class _CorruptedWorkerFrameError(RuntimeError):
+    """Raised when the GGUF worker returns a malformed or undecryptable IPC frame."""
+
+
+def _estimate_prompt_tokens(prompt: str) -> int:
+    """Estimate prompt token count using UTF-8 byte length for multi-byte safety.
+
+    Pure ASCII prompts map 4 bytes per token (matching ``len(prompt) // 4``),
+    while non-ASCII / multi-byte UTF-8 bytes are counted conservatively at
+    1 token per byte so CJK and multilingual inputs do not under-estimate
+    inference latency or context-window usage.
+    """
+    if not prompt:
+        return 0
+    utf8_bytes = len(prompt.encode("utf-8"))
+    ascii_bytes = len(prompt.encode("ascii", "ignore"))
+    non_ascii_bytes = utf8_bytes - ascii_bytes
+    return (ascii_bytes // 4) + non_ascii_bytes
+
+
+def _count_gguf_prompt_tokens(prompt: str, llm: Any) -> int:
+    """Count prompt tokens via ``llm.tokenize`` with a deterministic UTF-8 fallback."""
+    tokenize_fn = getattr(llm, "tokenize", None)
+    if callable(tokenize_fn):
+        try:
+            tokens = tokenize_fn(prompt.encode("utf-8"))
+            if isinstance(tokens, (list, tuple)) and (
+                not tokens or isinstance(tokens[0], int)
+            ):
+                return len(tokens)
+        except (TypeError, ValueError, RuntimeError, AttributeError):
+            pass
+    return _estimate_prompt_tokens(prompt)
+
+
+def _binary_search_prefix_fit(
+    text: str, suffix: str, llm: Any, token_budget: int
+) -> str:
+    """Return the longest prefix of ``text`` such that ``prefix + suffix`` fits in ``token_budget``."""
+    lo = 0
+    hi = len(text)
+    best = 0
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        if _count_gguf_prompt_tokens(text[:mid] + suffix, llm) <= token_budget:
+            best = mid
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return text[:best] + suffix
+
+
+def _truncate_prompt_to_token_budget(
+    prompt: str, llm: Any, n_ctx: int, max_tokens: int
+) -> str:
+    """Truncate excess prompt content so ``prompt`` fits inside ``n_ctx - max_tokens``."""
+    safe_max_tokens = max(1, int(max_tokens or 15))
+    token_budget = max(1, int(n_ctx) - safe_max_tokens)
+    original_tokens = _count_gguf_prompt_tokens(prompt, llm)
+    if original_tokens <= token_budget:
+        return prompt
+
+    candidate = prompt
+    if _FEW_SHOT_TASK_MARKER in prompt:
+        few_shot_part, main_tail = prompt.split(_FEW_SHOT_TASK_MARKER, 1)
+        main_prompt = _FEW_SHOT_TASK_MARKER + main_tail
+        if few_shot_part.strip():
+            blocks = [b for b in few_shot_part.strip().split("\n\n") if b]
+            header = blocks[0] if blocks else ""
+            examples = blocks[1:] if len(blocks) > 1 else []
+            fitted_few_shot: str | None = None
+            for keep_count in range(len(examples) - 1, 0, -1):
+                trial = (
+                    "\n\n".join([header, *examples[:keep_count]]) + "\n\n" + main_prompt
+                )
+                if _count_gguf_prompt_tokens(trial, llm) <= token_budget:
+                    fitted_few_shot = trial
+                    break
+            if fitted_few_shot is not None:
+                candidate = fitted_few_shot
+            else:
+                candidate = main_prompt
+
+    if _count_gguf_prompt_tokens(candidate, llm) > token_budget:
+        suffix_marker = "\nFolder Name:"
+        suffix_idx = candidate.rfind(suffix_marker)
+        if suffix_idx != -1:
+            body = candidate[:suffix_idx]
+            suffix = candidate[suffix_idx:]
+            if _count_gguf_prompt_tokens(suffix, llm) <= token_budget:
+                candidate = _binary_search_prefix_fit(body, suffix, llm, token_budget)
+            else:
+                candidate = _binary_search_prefix_fit(candidate, "", llm, token_budget)
+        else:
+            candidate = _binary_search_prefix_fit(candidate, "", llm, token_budget)
+
+    final_tokens = _count_gguf_prompt_tokens(candidate, llm)
+    logging.warning(
+        "Truncated GGUF prompt from %d to %d tokens to fit n_ctx=%d (max_tokens=%d)",
+        original_tokens,
+        final_tokens,
+        n_ctx,
+        safe_max_tokens,
+    )
+    return candidate
+
+
 def gguf_worker_main(
     model_path,
     input_queue,
@@ -2719,7 +2836,10 @@ def gguf_worker_main(
                 n_threads = os.cpu_count() or multiprocessing.cpu_count() or 2
 
         llm = Llama(
-            model_path=gguf_file, n_ctx=2048, verbose=False, n_threads=n_threads
+            model_path=gguf_file,
+            n_ctx=_GGUF_DEFAULT_N_CTX,
+            verbose=False,
+            n_threads=n_threads,
         )
         worker_token_biases = _build_gguf_logit_biases(llm)
         output_queue.put({"status": "ready"})
@@ -2729,6 +2849,20 @@ def gguf_worker_main(
 
     while True:
         raw_task = None
+        request_id: Any = None
+
+        def _emit_response(
+            payload: dict[str, Any],
+            _raw_task: Any = None,
+            _request_id: Any = None,
+        ) -> None:
+            if _request_id is not None:
+                payload["request_id"] = _request_id
+            if session_key is not None and isinstance(_raw_task, bytes):
+                output_queue.put(encrypt_ipc_payload(payload, session_key))
+            else:
+                output_queue.put(payload)
+
         try:
             raw_task = input_queue.get()
             if raw_task is None:
@@ -2741,6 +2875,7 @@ def gguf_worker_main(
             else:
                 task = {}
 
+            request_id = task.get("request_id") if isinstance(task, dict) else None
             prompt = task.get("prompt", "")
             max_tokens = task.get("max_tokens", 15)
             grammar_str = task.get("grammar")
@@ -2759,17 +2894,20 @@ def gguf_worker_main(
                         grammar = LlamaGrammar.from_string(grammar_str)
                         grammar_cache.set(grammar_hash, grammar)
                     except _MODEL_LOAD_ERRORS as e:
-                        import logging
-
                         logging.error(
                             f"Failed to compile grammar constraint in worker: {e}"
                         )
-                        err_obj = {"error": f"Grammar compilation failed: {e}"}
-                        if session_key is not None and isinstance(raw_task, bytes):
-                            output_queue.put(encrypt_ipc_payload(err_obj, session_key))
-                        else:
-                            output_queue.put(err_obj)
+                        _emit_response(
+                            {"error": f"Grammar compilation failed: {e}"},
+                            raw_task,
+                            request_id,
+                        )
                         continue
+
+            if isinstance(prompt, str):
+                prompt = _truncate_prompt_to_token_budget(
+                    prompt, llm, _GGUF_DEFAULT_N_CTX, max_tokens
+                )
 
             gen_kwargs: dict[str, Any] = {"max_tokens": max_tokens, "echo": False}
             if stop_seqs is not None:
@@ -2783,28 +2921,18 @@ def gguf_worker_main(
                 else:
                     res = llm(prompt, **gen_kwargs)
             except _WORKER_TASK_ERRORS as e:
-                import logging
-
                 logging.error(f"Generation with model failed in worker: {e}")
-                err_obj = {"error": f"Generation failed: {e}"}
-                if session_key is not None and isinstance(raw_task, bytes):
-                    output_queue.put(encrypt_ipc_payload(err_obj, session_key))
-                else:
-                    output_queue.put(err_obj)
+                _emit_response(
+                    {"error": f"Generation failed: {e}"},
+                    raw_task,
+                    request_id,
+                )
                 continue
 
             generated_text = cast(dict[str, Any], res)["choices"][0]["text"].strip()
-            res_obj = {"text": generated_text}
-            if session_key is not None and isinstance(raw_task, bytes):
-                output_queue.put(encrypt_ipc_payload(res_obj, session_key))
-            else:
-                output_queue.put(res_obj)
+            _emit_response({"text": generated_text}, raw_task, request_id)
         except _WORKER_TASK_ERRORS as e:
-            err_obj = {"error": str(e)}
-            if session_key is not None and isinstance(raw_task, bytes):
-                output_queue.put(encrypt_ipc_payload(err_obj, session_key))
-            else:
-                output_queue.put(err_obj)
+            _emit_response({"error": str(e)}, raw_task, request_id)
 
 
 class _LogitsProcessor:
@@ -2849,6 +2977,8 @@ def cooperative_queue_get(q, timeout=8.0):
 
 class GenerativeNamingStrategy(RecursiveKMeansStrategy):
     """Strategy that uses a generative model to create descriptive folder names."""
+
+    _MAX_GGUF_WORKER_RESTARTS: int = 2
 
     @thread_isolated_execution
     def generate_plan(
@@ -3161,6 +3291,8 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
         self._gguf_process = None
         self._gguf_input_queue = None
         self._gguf_output_queue = None
+        self._gguf_restart_count = 0
+        self._max_gguf_restarts = self._MAX_GGUF_WORKER_RESTARTS
         self.degradation_state = "HEALTHY"
         self.is_degraded = False
         self.degradation_reason = None
@@ -3268,6 +3400,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
 
     def _reset_degradation_state(self) -> None:
         """Reset cached degradation state to HEALTHY prior to runtime validation."""
+        self._gguf_restart_count = 0
         self.is_degraded = False
         self.degradation_state = "HEALTHY"
         self.degradation_reason = None
@@ -3393,6 +3526,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
         """Unload generative naming strategy model references and worker processes."""
         super().unload()
         self._gguf_failed = False
+        self._gguf_restart_count = 0
         self._teardown_gguf_worker(
             clear_session_keys=True,
             suppressed_exceptions=(OSError, RuntimeError, ValueError, AttributeError),
@@ -3400,6 +3534,36 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
         )
         self._generator = None
         self._model_initialized = False
+
+    def _handle_gguf_worker_failure(self, reason: str) -> None:
+        """Tear down a timed-out or corrupted GGUF worker and apply bounded respawn."""
+        self._teardown_gguf_worker(
+            clear_session_keys=True,
+            suppressed_exceptions=(OSError, RuntimeError, ValueError, AttributeError),
+            log_failures=True,
+        )
+        restart_count = getattr(self, "_gguf_restart_count", 0) + 1
+        self._gguf_restart_count = restart_count
+        max_restarts = getattr(
+            self, "_max_gguf_restarts", self._MAX_GGUF_WORKER_RESTARTS
+        )
+        if restart_count <= max_restarts:
+            logging.warning(
+                "Recycled GGUF worker after failure (%s); allowing respawn %d/%d on next cluster.",
+                reason,
+                restart_count,
+                max_restarts,
+            )
+            self._model_initialized = False
+            return
+
+        degrade_reason = (
+            f"GGUF worker failed repeatedly ({reason}); "
+            f"degrading to fallback after {max_restarts} restarts."
+        )
+        logging.error(degrade_reason)
+        self._record_degraded_fallback(degrade_reason, "CONFIGURE_GENERATIVE_MODEL")
+        self._fallback_to_pytorch()
 
     def _is_custom_generative_path(self) -> bool:
         """Return True when ``self.model_path`` points to a user-supplied custom GGUF location."""
@@ -4089,7 +4253,10 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
             if fallback_to_basename and not snippet:
                 snippet = os.path.basename(ex["filepath"])
 
-            folder_name = ex[folder_key]
+            raw_folder_name = str(ex[folder_key] or "")
+            folder_name = " ".join(raw_folder_name.split())[
+                :_MAX_FEW_SHOT_FOLDER_NAME_CHARS
+            ].strip()
             few_shot_lines.append(
                 f"Example {ex_idx + 1}:\nDocument: {snippet}\nFolder Name: {folder_name}"
             )
@@ -4216,8 +4383,10 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                 logging.error("GGUF process died unexpectedly")
                 self._fallback_to_pytorch()
             else:
+                request_id = uuid.uuid4().hex
                 try:
-                    task_data = {
+                    task_data: dict[str, Any] | bytes = {
+                        "request_id": request_id,
                         "prompt": prompt,
                         "max_tokens": max_tokens,
                         "grammar": grammar,
@@ -4229,25 +4398,67 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                         task_data = encrypt_ipc_payload(task_data, gguf_key)
                     # _init_model created the queue when it set _gguf_active.
                     cast("multiprocessing.Queue", self._gguf_input_queue).put(task_data)
-                    estimated_tokens = len(prompt) // 4
+                    estimated_tokens = _estimate_prompt_tokens(prompt)
                     timeout = max(8.0, min(60.0, 8.0 + (estimated_tokens / 20.0)))
-                    raw_res = cooperative_queue_get(
-                        self._gguf_output_queue, timeout=timeout
-                    )
-                    if isinstance(raw_res, bytes) and gguf_key:
-                        res = decrypt_ipc_payload(raw_res, gguf_key)
-                    else:
-                        res = raw_res
-                    if not isinstance(res, dict) or "error" in res or "text" not in res:
-                        err_msg = (
-                            res.get("error")
-                            if isinstance(res, dict)
-                            else "Null or incomplete response"
+                    deadline = time.monotonic() + timeout
+                    remaining = timeout
+                    while True:
+                        raw_res = cooperative_queue_get(
+                            self._gguf_output_queue, timeout=remaining
                         )
+                        if isinstance(raw_res, bytes) and gguf_key:
+                            try:
+                                res = decrypt_ipc_payload(raw_res, gguf_key)
+                            except (CryptoError, ValueError, TypeError) as dec_err:
+                                raise _CorruptedWorkerFrameError(
+                                    f"Failed to decrypt GGUF IPC response: {dec_err}"
+                                ) from dec_err
+                        else:
+                            res = raw_res
+                        if not isinstance(res, dict):
+                            raise _CorruptedWorkerFrameError(
+                                "Corrupted non-dict GGUF IPC response"
+                            )
+                        if "request_id" in res and res["request_id"] != request_id:
+                            logging.warning(
+                                "Discarding stale GGUF IPC response (expected=%s, got=%s)",
+                                request_id,
+                                res.get("request_id"),
+                            )
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0:
+                                raise queue.Empty
+                            continue
+                        break
+
+                    if "error" in res:
+                        err_msg = res.get("error") or "Unknown worker error"
                         raise RuntimeError(f"Worker constraint failure: {err_msg}")
+                    if "text" not in res or not isinstance(res["text"], str):
+                        raise _CorruptedWorkerFrameError(
+                            "Null or incomplete GGUF IPC response"
+                        )
                     return res["text"]
-                except Exception as e:
-                    logging.error(f"GGUF worker failed: {e}")
+                except queue.Empty as e:
+                    logging.error("GGUF worker timed out waiting for response")
+                    self._handle_gguf_worker_failure("timeout waiting for GGUF worker")
+                    raise RuntimeError(
+                        "Generative naming worker failure: GGUF worker timed out"
+                    ) from e
+                except _CorruptedWorkerFrameError as e:
+                    logging.error(f"GGUF worker returned corrupted IPC frame: {e}")
+                    self._handle_gguf_worker_failure(str(e))
+                    raise RuntimeError(f"Generative naming worker failure: {e}") from e
+                except _IPC_IO_ERRORS as e:
+                    if isinstance(e, RuntimeError) and str(e).startswith(
+                        "Worker constraint failure:"
+                    ):
+                        logging.error(f"GGUF worker failed: {e}")
+                        raise RuntimeError(
+                            f"Generative naming worker failure: {e}"
+                        ) from e
+                    logging.error(f"GGUF worker IPC error: {e}")
+                    self._handle_gguf_worker_failure(str(e))
                     raise RuntimeError(f"Generative naming worker failure: {e}") from e
 
         if self.generator is None:
