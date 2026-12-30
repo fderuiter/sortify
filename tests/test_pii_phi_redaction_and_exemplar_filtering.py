@@ -585,3 +585,367 @@ def test_generative_naming_excludes_sensitive_exemplars_across_all_paths(
     ):
         strategy_pf._get_cluster_keywords(target_docs)
     _assert_prompt_excludes_sensitive_and_keeps_eligible(prefetch_prompts)
+
+
+def test_exemplar_exclusion_explain_query_plan_has_no_correlated_subqueries(
+    session_db: Database,
+):
+    """Verify EXPLAIN QUERY PLAN contains zero CORRELATED SCALAR SUBQUERY nodes."""
+    base_dir = "/tmp/sortify_eqp_ws"
+    fps = _seed_exemplar_corpus(
+        session_db, base_dir, use_windows_slashes_in_records=False
+    )
+
+    # Ensure cold document cache so metadata/document SQL queries execute
+    session_db.invalidate_cache()
+
+    captured_plans: list[tuple[str, list[str]]] = []
+    real_get_db_connection = get_db_connection
+
+    class _ExplainProxyConnection:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __enter__(self):
+            self._inner.__enter__()
+            return self
+
+        def __exit__(self, exc_type, exc_val, exc_tb):
+            return self._inner.__exit__(exc_type, exc_val, exc_tb)
+
+        def execute(self, sql, params=()):
+            stripped = sql.lstrip()
+            if stripped.upper().startswith("SELECT"):
+                plan_rows = self._inner.execute(
+                    f"EXPLAIN QUERY PLAN {sql}", params
+                ).fetchall()
+                details = [str(row[-1]) for row in plan_rows]
+                captured_plans.append((stripped, details))
+            return self._inner.execute(sql, params)
+
+        def executemany(self, sql, seq_of_params):
+            return self._inner.executemany(sql, seq_of_params)
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    with patch(
+        "app.core.db.get_db_connection",
+        side_effect=lambda path: _ExplainProxyConnection(real_get_db_connection(path)),
+    ):
+        session_db.get_tfidf_stats(base_dir, exclude_sensitive=True)
+        session_db.get_all_document_metadata(
+            base_dir, verified_only=True, exclude_sensitive=True
+        )
+        session_db.get_verified_historical_vectors(base_dir, exclude_sensitive=True)
+        session_db.get_documents_by_filepaths(
+            base_dir, list(fps.values()), exclude_sensitive=True
+        )
+        session_db.get_document(
+            base_dir, fps["safe_released_low"], exclude_sensitive=True
+        )
+        session_db.get_all_documents(
+            base_dir, verified_only=True, exclude_sensitive=True
+        )
+
+    assert captured_plans, (
+        "Expected SELECT queries to be captured for EXPLAIN QUERY PLAN"
+    )
+    assert any("tfidf_doc_terms" in sql for sql, _ in captured_plans)
+    assert any("document_vectors" in sql for sql, _ in captured_plans)
+    assert any("FROM documents" in sql for sql, _ in captured_plans)
+
+    for sql, details in captured_plans:
+        for line in details:
+            assert "CORRELATED SCALAR SUBQUERY" not in line.upper(), (
+                f"Correlated scalar subquery detected in query:\n{sql}\nPlan: {details}"
+            )
+
+
+def test_exemplar_exclusion_reflects_direct_sql_mutations_with_warm_cache(
+    session_db: Database,
+):
+    """Direct SQL mutations to quarantine_records and jev_classification_cache take effect immediately with warm cache."""
+    base_dir = "/tmp/sortify_warm_cache_mutations"
+    fps = _seed_exemplar_corpus(
+        session_db, base_dir, use_windows_slashes_in_records=False
+    )
+
+    # Warm _cached_documents
+    all_docs = session_db.get_all_documents(base_dir)
+    assert len(all_docs) == len(fps)
+    assert session_db._cached_base_dir == base_dir
+    assert session_db._cached_documents is not None
+
+    eligible_before = {fps["safe_released_low"], fps["safe_medium"]}
+    assert {
+        r[0]
+        for r in session_db.get_all_document_metadata(
+            base_dir, verified_only=True, exclude_sensitive=True
+        )
+    } == eligible_before
+
+    # Verify warm single-root get_all_document_metadata serves from _cached_documents without scanning documents table
+    real_get_db_connection = get_db_connection
+    executed_sql: list[str] = []
+
+    class _SqlSpyConnection:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __enter__(self):
+            self._inner.__enter__()
+            return self
+
+        def __exit__(self, exc_type, exc_val, exc_tb):
+            return self._inner.__exit__(exc_type, exc_val, exc_tb)
+
+        def execute(self, sql, params=()):
+            executed_sql.append(sql)
+            return self._inner.execute(sql, params)
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    with patch(
+        "app.core.db.get_db_connection",
+        side_effect=lambda path: _SqlSpyConnection(real_get_db_connection(path)),
+    ):
+        warm_meta = session_db.get_all_document_metadata(
+            base_dir, verified_only=True, exclude_sensitive=True
+        )
+    assert {r[0] for r in warm_meta} == eligible_before
+    assert not any("FROM documents" in sql for sql in executed_sql)
+
+    # Direct SQL mutations WITHOUT calling session_db.invalidate_cache():
+    # 1. Quarantine safe_released_low
+    # 2. Escalate safe_medium to lowercase 'critical' (verifying case-insensitive matching)
+    now = time.time()
+    conn = get_db_connection(session_db.db_path)
+    with conn:
+        conn.execute(
+            """
+            INSERT INTO quarantine_records (
+                job_id, base_dir, original_filepath, staged_filepath,
+                file_hash, status, policy_action, audit_log, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, 'QUARANTINED', 'quarantine', '[]', ?, ?)
+            """,
+            (
+                "job-direct-quarantine",
+                base_dir,
+                fps["safe_released_low"],
+                f"{base_dir}/.quarantine/job-direct-quarantine",
+                "hash_direct",
+                now,
+                now,
+            ),
+        )
+        conn.execute(
+            "UPDATE jev_classification_cache SET sensitivity_rating = 'critical' WHERE file_path = ?",
+            (fps["safe_medium"],),
+        )
+
+    # Cache is still warm, yet all six read methods immediately exclude both mutated docs
+    assert session_db._cached_documents is not None
+    assert (
+        session_db.get_document(
+            base_dir, fps["safe_released_low"], exclude_sensitive=True
+        )
+        is None
+    )
+    assert (
+        session_db.get_document(base_dir, fps["safe_medium"], exclude_sensitive=True)
+        is None
+    )
+    assert (
+        session_db.get_all_document_metadata(
+            base_dir, verified_only=True, exclude_sensitive=True
+        )
+        == []
+    )
+    assert (
+        session_db.get_all_documents(
+            base_dir, verified_only=True, exclude_sensitive=True
+        )
+        == []
+    )
+    assert (
+        session_db.get_documents_by_filepaths(
+            base_dir, list(fps.values()), exclude_sensitive=True
+        )
+        == []
+    )
+    assert (
+        session_db.get_verified_historical_vectors(base_dir, exclude_sensitive=True)
+        == []
+    )
+    n_filt, top_filt, terms_filt, meta_filt = session_db.get_tfidf_stats(
+        base_dir, exclude_sensitive=True
+    )
+    assert n_filt == 0
+    assert top_filt == []
+    assert terms_filt == []
+    assert meta_filt == {}
+
+    # Release safe_released_low via direct SQL and verify immediate re-inclusion while cache stays warm
+    with conn:
+        conn.execute(
+            "UPDATE quarantine_records SET status = 'RELEASED' WHERE job_id = 'job-direct-quarantine'"
+        )
+    assert (
+        session_db.get_document(
+            base_dir, fps["safe_released_low"], exclude_sensitive=True
+        )
+        is not None
+    )
+    assert {
+        r[0]
+        for r in session_db.get_all_document_metadata(
+            base_dir, verified_only=True, exclude_sensitive=True
+        )
+    } == {fps["safe_released_low"]}
+    assert {
+        r[0]
+        for r in session_db.get_all_documents(
+            base_dir, verified_only=True, exclude_sensitive=True
+        )
+    } == {fps["safe_released_low"]}
+
+
+def test_exemplar_exclusion_handles_over_1000_excluded_filepaths(
+    session_db: Database,
+):
+    """Verify workspaces with >1,000 excluded filepaths succeed without SQLite parameter-limit errors."""
+    base_dir = "/tmp/sortify_many_exclusions"
+    eligible_fps = {"docs/eligible_0.txt", "docs/eligible_1.txt", "docs/eligible_2.txt"}
+    excluded_doc_fp = "docs/excluded_0.txt"
+
+    vectors_batch: list[tuple[str, list[float]]] = []
+    for i, fp in enumerate(sorted(eligible_fps)):
+        session_db.upsert_document(
+            base_dir, fp, f"hash_el_{i}", f"annual budget invoice summary token_{i}"
+        )
+        session_db.set_user_verified_target_path(base_dir, fp, "Finance")
+        vectors_batch.append((fp, [0.9, 0.1, 0.0, 0.0]))
+
+    session_db.upsert_document(
+        base_dir, excluded_doc_fp, "hash_ex_0", "annual budget secret_marker"
+    )
+    session_db.set_user_verified_target_path(base_dir, excluded_doc_fp, "Restricted")
+    vectors_batch.append((excluded_doc_fp, [0.95, 0.05, 0.0, 0.0]))
+
+    session_db.upsert_document_vectors(base_dir, vectors_batch, model_signature="sig")
+    session_db.worker.q.join()
+
+    now = time.time()
+    conn = get_db_connection(session_db.db_path)
+    with conn:
+        qr_batch = [
+            (
+                f"job-bulk-{i}",
+                base_dir,
+                f"docs/excluded_{i}.txt",
+                f"{base_dir}/.quarantine/job-bulk-{i}",
+                f"h_{i}",
+                "QUARANTINED",
+                now,
+                now,
+            )
+            for i in range(600)
+        ]
+        conn.executemany(
+            """
+            INSERT INTO quarantine_records (
+                job_id, base_dir, original_filepath, staged_filepath,
+                file_hash, status, policy_action, audit_log, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 'quarantine', '[]', ?, ?)
+            """,
+            qr_batch,
+        )
+        jev_batch = [
+            (f"{base_dir}/docs/sensitive_{i}.txt", now, 64, "HIGH", now)
+            for i in range(600)
+        ]
+        conn.executemany(
+            """
+            INSERT INTO jev_classification_cache (
+                file_path, mtime, size, category, sensitivity_rating,
+                sensitivity_score, archival_priority, archival_priority_score,
+                confidence, is_classified, metadata, updated_at
+            ) VALUES (?, ?, ?, 'Clinical', ?, 0.9, 1, 0.9, 0.95, 1, '{}', ?)
+            """,
+            jev_batch,
+        )
+
+    assert len(session_db.get_excluded_exemplar_filepaths(base_dir)) > 1000
+
+    n_filt, _top, terms_filt, meta_filt = session_db.get_tfidf_stats(
+        base_dir, exclude_sensitive=True
+    )
+    assert n_filt == len(eligible_fps)
+    assert set(meta_filt.keys()) == eligible_fps
+    assert {row[0] for row in terms_filt} == eligible_fps
+
+    assert {
+        r[0]
+        for r in session_db.get_all_document_metadata(
+            base_dir, verified_only=True, exclude_sensitive=True
+        )
+    } == eligible_fps
+    assert {
+        r[0]
+        for r in session_db.get_all_documents(
+            base_dir, verified_only=True, exclude_sensitive=True
+        )
+    } == eligible_fps
+    assert {
+        r[0]
+        for r in session_db.get_documents_by_filepaths(
+            base_dir, list(eligible_fps | {excluded_doc_fp}), exclude_sensitive=True
+        )
+    } == eligible_fps
+    assert {
+        r[0]
+        for r in session_db.get_verified_historical_vectors(
+            base_dir, exclude_sensitive=True
+        )
+    } == eligible_fps
+    assert (
+        session_db.get_document(base_dir, excluded_doc_fp, exclude_sensitive=True)
+        is None
+    )
+
+
+def test_exemplar_exclusion_multi_root_applies_per_root(session_db: Database):
+    """Multi-root source_dirs queries materialize and apply exclusions independently per doc_base root."""
+    root_a = "/tmp/sortify_multi_a"
+    root_b = "/tmp/sortify_multi_b"
+    shared_fp = "shared/report.txt"
+
+    for root, suffix in ((root_a, "a"), (root_b, "b")):
+        session_db.upsert_document(root, shared_fp, f"h_{suffix}", f"report {suffix}")
+        session_db.set_user_verified_target_path(root, shared_fp, f"Folder_{suffix}")
+    session_db.worker.q.join()
+
+    now = time.time()
+    conn = get_db_connection(session_db.db_path)
+    with conn:
+        conn.execute(
+            """
+            INSERT INTO quarantine_records (
+                job_id, base_dir, original_filepath, staged_filepath,
+                file_hash, status, policy_action, audit_log, created_at, updated_at
+            ) VALUES ('job-root-a', ?, ?, ?, 'h_a', 'QUARANTINED', 'quarantine', '[]', ?, ?)
+            """,
+            (root_a, shared_fp, f"{root_a}/.quarantine/job-root-a", now, now),
+        )
+
+    meta = session_db.get_all_document_metadata(
+        root_a, source_dirs=[root_a, root_b], verified_only=True, exclude_sensitive=True
+    )
+    assert {r[0] for r in meta} == {f"{root_b}::{shared_fp}"}
+
+    docs = session_db.get_all_documents(
+        root_a, source_dirs=[root_a, root_b], verified_only=True, exclude_sensitive=True
+    )
+    assert {r[0] for r in docs} == {f"{root_b}::{shared_fp}"}
