@@ -12,6 +12,7 @@ from typing import Any
 from app.core.exceptions import AuditExportError
 from app.core.path_utils import RunScopedPathResolver
 from app.core.recovery_errors import classify_move_error, get_classification_for_code
+from app.log_filter import scrub_diagnostic_text
 
 logger = logging.getLogger(__name__)
 
@@ -231,7 +232,6 @@ def build_persisted_failed_audit_report(
         or ``None`` when no unresolved failed entries exist.
     """
     from app.core.moves import get_unresolved_failed_entries
-    from app.core.path_utils import scrub_user_home_paths
 
     unresolved = get_unresolved_failed_entries(
         ledger=ledger,
@@ -266,7 +266,7 @@ def build_persisted_failed_audit_report(
             session_ids.append(entry_sid)
         raw_reason = str(entry.get("failure_reason") or "").strip()
         scrubbed_reason = (
-            scrub_user_home_paths(raw_reason)
+            scrub_diagnostic_text(raw_reason)
             if raw_reason
             else "File relocation operation failed"
         )
@@ -319,7 +319,7 @@ def build_persisted_failed_audit_report(
             session_ids.append(entry_sid)
         raw_reason = str(entry.get("failure_reason") or "").strip()
         scrubbed_reason = (
-            scrub_user_home_paths(raw_reason)
+            scrub_diagnostic_text(raw_reason)
             if raw_reason
             else "File relocation operation failed"
         )
@@ -328,23 +328,29 @@ def build_persisted_failed_audit_report(
             if entry.get("failure_code")
             else classify_move_error(raw_reason)
         )
+        raw_remediation = str(entry.get("remediation") or classification.remediation)
+        raw_steps = list(
+            entry.get("remediation_steps") or classification.remediation_steps
+        )
         dead_letter_items.append(
             {
                 "entry_id": str(entry.get("entry_id") or ""),
                 "session_id": entry_sid,
-                "filename": os.path.basename(dst or src),
-                "source_path": scrub_user_home_paths(src) if src else "",
-                "destination_path": scrub_user_home_paths(dst) if dst else "",
+                "filename": (
+                    scrub_diagnostic_text(os.path.basename(dst or src))
+                    if (dst or src)
+                    else ""
+                ),
+                "source_path": scrub_diagnostic_text(src) if src else "",
+                "destination_path": scrub_diagnostic_text(dst) if dst else "",
                 "error": scrubbed_reason,
                 "failure_code": classification.code,
                 "failure_category": classification.category,
                 "retryable": classification.retryable,
-                "remediation": str(
-                    entry.get("remediation") or classification.remediation
-                ),
-                "remediation_steps": list(
-                    entry.get("remediation_steps") or classification.remediation_steps
-                ),
+                "remediation": scrub_diagnostic_text(raw_remediation),
+                "remediation_steps": [
+                    scrub_diagnostic_text(str(step)) for step in raw_steps
+                ],
                 "retry_count": int(entry.get("retry_count") or 0),
                 "dead_lettered_at": entry.get("dead_lettered_at"),
                 "is_dead_letter": True,
@@ -511,6 +517,21 @@ def _open_secure_export_file(
         raise AuditExportError(msg) from err
 
 
+def _sanitize_export_value(value: Any) -> Any:
+    """Recursively scrub all string fields on a deep copy for external audit export."""
+    if isinstance(value, str):
+        return scrub_diagnostic_text(value)
+    if isinstance(value, Path):
+        return scrub_diagnostic_text(str(value))
+    if isinstance(value, dict):
+        return {k: _sanitize_export_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_sanitize_export_value(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_sanitize_export_value(item) for item in value)
+    return value
+
+
 def export_audit_report_json(
     report_data: dict[str, Any],
     output_path: str,
@@ -534,9 +555,10 @@ def export_audit_report_json(
     abs_path = _validate_and_resolve_export_path(
         output_path, base_dir=base_dir, report_data=report_data
     )
+    sanitized_report = _sanitize_export_value(report_data)
     try:
         with _open_secure_export_file(abs_path, "w") as f:
-            json.dump(report_data, f, indent=2, ensure_ascii=False)
+            json.dump(sanitized_report, f, indent=2, ensure_ascii=False)
         logger.info(f"Audit report successfully exported to JSON: {abs_path}")
         return abs_path
     except AuditExportError:
@@ -570,8 +592,9 @@ def export_audit_report_csv(
     abs_path = _validate_and_resolve_export_path(
         output_path, base_dir=base_dir, report_data=report_data
     )
+    sanitized_report = _sanitize_export_value(report_data)
     try:
-        records = report_data.get("records", [])
+        records = sanitized_report.get("records", [])
         fieldnames = [
             "Filename",
             "Status",

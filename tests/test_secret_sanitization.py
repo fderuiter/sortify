@@ -458,7 +458,7 @@ def test_url_userinfo_secret_detection_sanitization_and_log_scrubbing():
     diag = scrub_diagnostic_text(f"Proxy changed to {proxy_with_creds}")
     assert "alice" not in diag
     assert "proxy-pass" not in diag
-    assert "http://[REDACTED]@proxy.example.com:8080" in diag
+    assert "http://[REDACTED_SECRET]@proxy.example.com:8080" in diag
 
     log_filter = LogScrubbingFilter(home_dir="/home/tester")
     record = logging.LogRecord(
@@ -474,4 +474,4 @@ def test_url_userinfo_secret_detection_sanitization_and_log_scrubbing():
     formatted = record.getMessage()
     assert "alice" not in formatted
     assert "proxy-pass" not in formatted
-    assert "http://[REDACTED]@proxy.example.com:8080" in formatted
+    assert "http://[REDACTED_SECRET]@proxy.example.com:8080" in formatted

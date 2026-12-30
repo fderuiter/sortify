@@ -297,3 +297,205 @@ def test_export_audit_report_explicit_base_dir_override(tmp_path):
     # Without overriding base_dir, writing inside report["base_dir"] (base_1) fails
     with pytest.raises(AuditExportError):
         export_audit_report(report, str(base_1 / "other.json"), format_type="json")
+
+
+def test_build_persisted_failed_audit_report_scrubs_errors_and_dead_letter_preserves_raw_paths(
+    tmp_path, monkeypatch
+):
+    """Persisted failed audit report scrubs errors and dead-letter fields while keeping raw record paths in memory."""
+    from app.core import moves as moves_mod
+    from app.core.audit_reporter import build_persisted_failed_audit_report
+    from tests.synthetic_secrets import make_stripe_key
+
+    fake_home = tmp_path / "jdoe_home"
+    sorted_dir = fake_home / "sorted_docs"
+    sorted_dir.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(fake_home))
+
+    stripe_secret = make_stripe_key()
+    raw_src = str(sorted_dir / "Patient-Jane-Doe-123-45-6789.pdf")
+    raw_dst = str(sorted_dir / "Medical" / "Patient-Jane-Doe-123-45-6789.pdf")
+    dl_src = str(sorted_dir / "MRN-98765432-jane.doe@clinic.org.pdf")
+    dl_dst = str(sorted_dir / "Archive" / "MRN-98765432-jane.doe@clinic.org.pdf")
+
+    pii_reason = (
+        f"Permission denied moving {raw_src} for Patient Name: Jane Doe "
+        f"email jane.doe@clinic.org phone (555) 234-5678 SSN 123-45-6789 "
+        f"token={stripe_secret} MRN: 98765432 DOB: 04/12/1985 "
+        f"Diagnosis: Type 2 diabetes mellitus"
+    )
+
+    def _fake_get_unresolved(
+        *,
+        ledger=None,
+        db_path=None,
+        session_id=None,
+        include_dead_letter=False,
+        dead_letter_only=False,
+    ):
+        if dead_letter_only:
+            return [
+                {
+                    "entry_id": "dl-1",
+                    "session_id": "sess-1",
+                    "source_path": dl_src,
+                    "dest_path": dl_dst,
+                    "base_dir": str(sorted_dir),
+                    "failure_reason": pii_reason,
+                    "retry_count": 3,
+                    "dead_lettered_at": "2026-05-01T00:00:00Z",
+                    "is_dead_letter": True,
+                }
+            ]
+        return [
+            {
+                "entry_id": "rec-1",
+                "session_id": "sess-1",
+                "source_path": raw_src,
+                "dest_path": raw_dst,
+                "base_dir": str(sorted_dir),
+                "file_hash": "abc123",
+                "failure_reason": pii_reason,
+                "retry_count": 1,
+                "is_dead_letter": False,
+            }
+        ]
+
+    monkeypatch.setattr(
+        moves_mod, "get_unresolved_failed_entries", _fake_get_unresolved
+    )
+
+    report = build_persisted_failed_audit_report(base_dir=str(sorted_dir))
+    assert report is not None
+
+    # In-memory record paths remain unredacted so TUI failed-move retry can match raw source_path
+    assert report["records"][0]["source_path"] == raw_src
+    assert report["records"][0]["destination_path"] == raw_dst
+    assert report["base_dir"] == os.path.normpath(str(sorted_dir))
+
+    sensitive_tokens = (
+        str(fake_home),
+        "jane.doe@clinic.org",
+        "234-5678",
+        "123-45-6789",
+        "Jane Doe",
+        "98765432",
+        "04/12/1985",
+        "diabetes",
+        stripe_secret,
+    )
+
+    # Record error and dead_letter_items are scrubbed through scrub_diagnostic_text
+    err_text = report["records"][0]["error"]
+    dl_serialized = json.dumps(report["dead_letter_items"])
+    for token in sensitive_tokens:
+        assert token not in err_text
+        assert token not in dl_serialized
+    assert "[REDACTED_EMAIL]" in err_text
+    assert "[REDACTED_PHONE]" in err_text
+    assert "[REDACTED_SSN]" in err_text
+    assert "[REDACTED_PHI]" in err_text
+    assert "[REDACTED_SECRET]" in err_text
+
+
+def test_export_audit_report_json_and_csv_scrub_pii_phi_without_mutating_input(
+    tmp_path, monkeypatch
+):
+    """JSON and CSV audit exports scrub all PII/PHI, secrets, and home paths without mutating in-memory report_data."""
+    import copy
+    import stat
+
+    from tests.synthetic_secrets import make_github_pat
+
+    fake_home = tmp_path / "jdoe_home"
+    sorted_dir = fake_home / "sorted_clinic"
+    sorted_dir.mkdir(parents=True)
+    exports_dir = tmp_path / "external_exports"
+    monkeypatch.setenv("HOME", str(fake_home))
+
+    gh_pat = make_github_pat()
+    pii_filename = "MRN-98765432 SSN 123-45-6789 jane.doe@clinic.org.pdf"
+    raw_src = str(sorted_dir / pii_filename)
+    raw_dst = str(sorted_dir / "Records" / pii_filename)
+    pii_error = (
+        f"Move failed at {fake_home}/sorted_clinic for Patient Name: Jane Doe "
+        f"email jane.doe@clinic.org phone (555) 234-5678 SSN 123-45-6789 "
+        f"token={gh_pat} MRN: 98765432 DOB: 04/12/1985 "
+        f"Diagnosis: Type 2 diabetes mellitus"
+    )
+
+    report = generate_audit_report(
+        str(sorted_dir),
+        [
+            {
+                "source_path": raw_src,
+                "destination_path": raw_dst,
+                "pre_hash": "a1b2c3d4e5f6",
+                "post_hash": "",
+                "error": pii_error,
+            }
+        ],
+        session_id="sess-pii-1",
+    )
+    report["dead_letter_items"] = [
+        {
+            "entry_id": "dl-1",
+            "filename": pii_filename,
+            "source_path": raw_src,
+            "destination_path": raw_dst,
+            "error": pii_error,
+        }
+    ]
+    original_snapshot = copy.deepcopy(report)
+
+    # Containment check still uses unredacted base_dir and rejects exports inside sorted_dir
+    with pytest.raises(AuditExportError):
+        export_audit_report_json(report, str(sorted_dir / "blocked.json"))
+    with pytest.raises(AuditExportError):
+        export_audit_report_csv(report, str(sorted_dir / "blocked.csv"))
+
+    json_out = export_audit_report_json(report, str(exports_dir / "audit.json"))
+    csv_out = export_audit_report_csv(report, str(exports_dir / "audit.csv"))
+
+    # Caller's in-memory report_data is completely unmutated
+    assert report == original_snapshot
+    assert report["records"][0]["source_path"] == raw_src
+    assert report["records"][0]["destination_path"] == raw_dst
+
+    # Exported files preserve 0o600 permissions on POSIX
+    if os.name != "nt":
+        assert stat.S_IMODE(os.stat(json_out).st_mode) == 0o600
+        assert stat.S_IMODE(os.stat(csv_out).st_mode) == 0o600
+
+    json_text = open(json_out, encoding="utf-8").read()
+    csv_text = open(csv_out, encoding="utf-8").read()
+
+    for token in (
+        str(fake_home),
+        "jane.doe@clinic.org",
+        "234-5678",
+        "123-45-6789",
+        "Jane Doe",
+        "98765432",
+        "04/12/1985",
+        "diabetes",
+        gh_pat,
+    ):
+        assert token not in json_text
+
+    for token in (
+        str(fake_home),
+        "jane.doe@clinic.org",
+        "123-45-6789",
+        "98765432",
+    ):
+        assert token not in csv_text
+
+    assert "<USER_HOME>" in json_text
+    assert "[REDACTED_EMAIL]" in json_text
+    assert "[REDACTED_PHONE]" in json_text
+    assert "[REDACTED_SSN]" in json_text
+    assert "[REDACTED_PHI]" in json_text
+    assert "[REDACTED_SECRET]" in json_text
+    assert "<USER_HOME>" in csv_text
+    assert "[REDACTED_SSN]" in csv_text
