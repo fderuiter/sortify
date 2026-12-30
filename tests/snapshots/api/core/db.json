@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "114853edbf92f699642b4a53e48895670bcad99ca8ec638eab6dafcaffd5e073"
+    "checksum": "a4ae4125b40a5bef7037c38e929f573b8cb827c94ee4ba0cc203e757c054c8e4"
   },
   "classes": [
     {
@@ -361,6 +361,11 @@
               "annotation": "str",
               "default": null,
               "name": "filepath"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "active_model_signature"
             }
           ],
           "returns": "list[float] | None"
@@ -384,6 +389,11 @@
               "annotation": "list[str]",
               "default": null,
               "name": "filepaths"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "active_model_signature"
             }
           ],
           "returns": "dict[str, list[float]]"
@@ -724,6 +734,11 @@
               "annotation": "bool",
               "default": "False",
               "name": "exclude_sensitive"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "active_model_signature"
             }
           ],
           "returns": "list[tuple[str, str, list[float] | None]]"

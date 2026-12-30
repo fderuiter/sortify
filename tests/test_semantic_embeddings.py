@@ -114,10 +114,14 @@ def test_swapping_model_triggers_purge_and_reconstruction(db, temp_dir):
         # Initialize new manager, which triggers verify_active_model on startup
         new_manager = SemanticEmbeddingManager(db, model_path=None)
 
-        # Outdated vector records must NOT be purged immediately! They must remain searchable during migration
-        purged_vector = db.get_document_vector(str(temp_dir), "doc1.txt")
-        assert purged_vector is not None
-        assert purged_vector == [0.5] * manager.dimensions
+        # Outdated vector records must NOT be purged immediately on startup,
+        # but default reads for the new active model signature must exclude them.
+        assert db.get_document_vectors_count() == 1
+        assert db.get_document_vector(str(temp_dir), "doc1.txt") is None
+        legacy_vector = db.get_document_vector(
+            str(temp_dir), "doc1.txt", active_model_signature=manager.signature
+        )
+        assert legacy_vector == [0.5] * manager.dimensions
 
         # Verify new active metadata is updated
         assert db.get_model_metadata("active_model_signature") == "new_onnx_sig_hash"

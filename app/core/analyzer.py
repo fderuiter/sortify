@@ -426,16 +426,27 @@ def pre_fetch_historical_corpus(
                         include_unvectorized=True,
                         track_corrupted=True,
                         exclude_sensitive=True,
+                        active_model_signature=stored_signature,
                     )
                 )
             except TypeError:
-                rows = list(
-                    db.get_verified_historical_vectors(
-                        base_dir,
-                        include_unvectorized=True,
-                        track_corrupted=True,
+                try:
+                    rows = list(
+                        db.get_verified_historical_vectors(
+                            base_dir,
+                            include_unvectorized=True,
+                            track_corrupted=True,
+                            exclude_sensitive=True,
+                        )
                     )
-                )
+                except TypeError:
+                    rows = list(
+                        db.get_verified_historical_vectors(
+                            base_dir,
+                            include_unvectorized=True,
+                            track_corrupted=True,
+                        )
+                    )
         except Exception as e:
             logging.error(
                 f"Failed to query historical documents from DB: {e}", exc_info=True
@@ -1168,10 +1179,11 @@ class IncrementalAnalyzer:
                         anchor_vec_cache = {}
                         self._folder_anchor_vec_cache = anchor_vec_cache
                     em_id = id(em)
+                    em_sig = getattr(em, "signature", None)
                     folder_vecs = []
                     degraded_during_folders = False
                     for fp in folder_profiles:
-                        cache_key = (em_id, fp)
+                        cache_key = (em_id, em_sig, fp)
                         cached_vec = anchor_vec_cache.get(cache_key)
                         if cached_vec is None:
                             cached_vec = em.generate_embedding(fp)
@@ -3424,6 +3436,17 @@ class IncrementalAnalyzer:
                                 pre_fetched_corpus = validate_corpus_prefetch_batch(
                                     raw_corpus
                                 )
+                                if (
+                                    use_semantic
+                                    and any(
+                                        ex.get("vector") is None
+                                        for ex in pre_fetched_corpus.get("examples", [])
+                                    )
+                                    and not self.embedding_manager.is_reconstruction_active()
+                                ):
+                                    self.embedding_manager.trigger_reconstruction(
+                                        base_dir
+                                    )
                         except Exception as e:
                             logging.error(
                                 f"Failed to pre-fetch historical corpus: {e}",

@@ -102,7 +102,7 @@ def test_in_place_vector_caching_during_similarity(temp_env):
         ("historical_doc1.txt", [0.1] * 384),
         ("historical_doc2.txt", [0.2] * 384),
     ]
-    db.upsert_document_vectors(base_dir, hist_vectors)
+    db.upsert_document_vectors(base_dir, hist_vectors, model_signature="valid_sig")
 
     # Set up mocks for transformers and get_active_model_properties
     import sys
