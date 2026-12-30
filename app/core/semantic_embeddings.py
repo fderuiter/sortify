@@ -857,6 +857,21 @@ class SemanticEmbeddingManager:
         # If model_path is None, we run standard deterministic dummy generator (mock/test mode)
         return self._generate_fallback_embedding(text)
 
+    @staticmethod
+    def _is_static_batch_error(error: Exception) -> bool:
+        """Return True when an ONNX error indicates batch_size > 1 shape incompatibility."""
+        msg = str(error).lower()
+        return any(
+            token in msg
+            for token in (
+                "invalid dimensions",
+                "batch output size mismatch",
+                "expected 1",
+                "broadcast",
+                "shape",
+            )
+        )
+
     def generate_embeddings_batch(
         self, texts: Sequence[str | None], batch_size: int = 32
     ) -> list[list[float]]:
@@ -879,6 +894,10 @@ class SemanticEmbeddingManager:
                 non_empty_texts.append(cleaned)
 
         if not non_empty_texts:
+            return results
+
+        if len(non_empty_texts) == 1:
+            results[non_empty_indices[0]] = self.generate_embedding(non_empty_texts[0])
             return results
 
         if self.model_path is None:
@@ -926,12 +945,12 @@ class SemanticEmbeddingManager:
                             f"got {token_embeddings.shape[0]}"
                         )
                 except Exception as batch_err:
-                    if len(chunk_texts) > 1:
+                    if len(chunk_texts) > 1 and self._is_static_batch_error(batch_err):
                         logging.warning(
                             "ONNX batched inference (batch_size=%d) failed (%s); "
                             "falling back to single-string generate_embedding().",
                             len(chunk_texts),
-                            batch_err,
+                            type(batch_err).__name__,
                         )
                         for rem_idx, rem_text in zip(
                             non_empty_indices[start:],
@@ -971,7 +990,7 @@ class SemanticEmbeddingManager:
         """Retrieve decoupled vectors for a list of document filepaths in batched format.
 
         Handles missing vectors or invalid dimensions by reconstructing them on-the-fly,
-        prioritizing the local thread-locked decrypted document cache.
+        prioritizing O(M) lookups in the local thread-locked decrypted document cache.
         """
         if not base_dir or not filepaths:
             return {}
@@ -991,43 +1010,55 @@ class SemanticEmbeddingManager:
                 batch_result = self.db.get_document_vectors_batch(base_dir, chunk)
             retrieved_vectors.update(batch_result)
 
-        # 2. Identify missing or invalid vectors
-        missing_or_invalid = []
+        # 2. Identify missing or invalid vectors (deduplicated, preserving order)
+        missing_or_invalid: list[str] = []
+        seen_missing: set[str] = set()
         for fp in filepaths_norm:
             vec = retrieved_vectors.get(fp)
-            if not self.validate_vector_dimension(vec):
+            if not self.validate_vector_dimension(vec) and fp not in seen_missing:
+                seen_missing.add(fp)
                 missing_or_invalid.append(fp)
 
         if not missing_or_invalid:
             return retrieved_vectors
 
-        if not regenerate:
+        if not regenerate or getattr(self, "is_degraded", False):
             for fp in missing_or_invalid:
                 retrieved_vectors.pop(fp, None)
             return retrieved_vectors
 
-        # 3. For missing/invalid, prioritize reading from the local thread-locked decrypted cache in self.db
-        # Call _populate_cache_if_needed beforehand to warm the cache if needed
-        self.db._populate_cache_if_needed(base_dir)
-
-        cache_texts = {}
+        # 3. Targeted O(M) lookup in the local thread-locked decrypted cache without hydrating it
+        resolved_texts: dict[str, str | None] = {}
+        still_missing: list[str] = []
         with self.db._cache_lock:
-            if (
-                self.db._cached_base_dir == base_dir
-                and self.db._cached_documents is not None
-            ):
-                # Cache contains tuples: (filepath, decrypted_text, file_hash, user_verified_target_path)
-                # Let's map filepath to decrypted_text
-                for row in self.db._cached_documents:
-                    cache_texts[row[0]] = row[1]
-
-        still_missing = []
-        resolved_texts = {}
-        for fp in missing_or_invalid:
-            if fp in cache_texts:
-                resolved_texts[fp] = cache_texts[fp]
+            cached_docs = (
+                self.db._cached_documents
+                if self.db._cached_base_dir == base_dir
+                else None
+            )
+            if cached_docs is not None:
+                cache_get = getattr(cached_docs, "get", None)
+                if callable(cache_get) and not isinstance(cached_docs, list):
+                    for fp in missing_or_invalid:
+                        row = cache_get(fp)
+                        if row is not None:
+                            resolved_texts[fp] = row[1]
+                        else:
+                            still_missing.append(fp)
+                else:
+                    missing_set = set(missing_or_invalid)
+                    found_in_list: dict[str, str | None] = {}
+                    for row in cached_docs:
+                        row_fp = row[0].replace("\\", "/")
+                        if row_fp in missing_set:
+                            found_in_list[row_fp] = row[1]
+                    for fp in missing_or_invalid:
+                        if fp in found_in_list:
+                            resolved_texts[fp] = found_in_list[fp]
+                        else:
+                            still_missing.append(fp)
             else:
-                still_missing.append(fp)
+                still_missing = list(missing_or_invalid)
 
         # 4. For any files still missing from cache, load them from disk in chunks of 50
         if still_missing:
@@ -1037,25 +1068,36 @@ class SemanticEmbeddingManager:
                 for dfp, text in disk_docs:
                     resolved_texts[dfp.replace("\\", "/")] = text
 
-        # 5. Generate vector embeddings locally on-the-fly
+        # 5. Generate vector embeddings locally in batches (batch_size=32)
         # 6. Securely upsert newly generated embeddings back to the database in chunks of 50
-        new_vectors_to_upsert = []
-        for fp, text in resolved_texts.items():
-            if getattr(self, "is_degraded", False):
-                break
+        new_vectors_to_upsert: list[tuple[str, list[float]]] = []
+        if resolved_texts:
+            fps_to_embed = list(resolved_texts.keys())
+            texts_to_embed = [resolved_texts[fp] for fp in fps_to_embed]
             try:
-                vec = self.generate_embedding(text)
-                if (
-                    vec
-                    and self.validate_vector_dimension(vec)
-                    and not getattr(self, "is_degraded", False)
-                ):
-                    retrieved_vectors[fp] = vec
-                    new_vectors_to_upsert.append((fp, vec))
+                generated_vectors = self.generate_embeddings_batch(
+                    texts_to_embed, batch_size=32
+                )
             except Exception as e:
                 logging.error(
-                    f"Failed to generate embedding for {fp}: {e}", exc_info=True
+                    "Failed to generate embeddings batch (%s)",
+                    type(e).__name__,
+                    exc_info=True,
                 )
+                generated_vectors = []
+
+            if not getattr(self, "is_degraded", False) and len(
+                generated_vectors
+            ) == len(fps_to_embed):
+                for fp, vec in zip(fps_to_embed, generated_vectors, strict=True):
+                    if vec and self.validate_vector_dimension(vec):
+                        retrieved_vectors[fp] = vec
+                        new_vectors_to_upsert.append((fp, vec))
+
+        # Remove any invalid-dimension entries that could not be regenerated
+        for fp in missing_or_invalid:
+            if not self.validate_vector_dimension(retrieved_vectors.get(fp)):
+                retrieved_vectors.pop(fp, None)
 
         if new_vectors_to_upsert:
             for i in range(0, len(new_vectors_to_upsert), chunk_size):

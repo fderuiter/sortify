@@ -1979,3 +1979,258 @@ def test_generate_embeddings_batch_enforces_fail_closed_ai_consent_before_tokeni
     finally:
         registry.unload_all_models()
         registry.clear_cached_settings()
+
+
+def test_get_vectors_batch_cold_cache_performs_single_targeted_decryption(
+    db, temp_dir, monkeypatch
+):
+    """Cold-cache get_vectors_batch with M=1 executes 1 targeted decryption and never populates full cache."""
+    base_dir = str(temp_dir)
+    docs = [
+        (base_dir, f"doc_{i:04d}.txt", f"hash_{i}", f"Body {i}") for i in range(250)
+    ]
+    db.upsert_documents(docs)
+    db.invalidate_cache()
+    assert db._cached_documents is None
+
+    manager = SemanticEmbeddingManager(db, model_path=None)
+
+    def _forbid_full_populate(_base_dir):
+        raise AssertionError("_populate_cache_if_needed must not be called")
+
+    monkeypatch.setattr(db, "_populate_cache_if_needed", _forbid_full_populate)
+
+    decrypt_calls = 0
+    real_decrypt = db.crypto.decrypt_text
+
+    def _counting_decrypt(token):
+        nonlocal decrypt_calls
+        decrypt_calls += 1
+        return real_decrypt(token)
+
+    monkeypatch.setattr(db.crypto, "decrypt_text", _counting_decrypt)
+
+    vectors = manager.get_vectors_batch(base_dir, ["doc_0042.txt"], regenerate=True)
+
+    assert "doc_0042.txt" in vectors
+    assert manager.validate_vector_dimension(vectors["doc_0042.txt"])
+    assert decrypt_calls == 1
+    assert db._cached_documents is None
+
+    persisted = db.get_document_vectors_batch(
+        base_dir, ["doc_0042.txt"], active_model_signature=manager.signature
+    )
+    assert "doc_0042.txt" in persisted
+
+
+def test_get_vectors_batch_warm_cache_uses_targeted_get_without_iter_or_values(
+    db, temp_dir, monkeypatch
+):
+    """Warm-cache get_vectors_batch reads only M missing keys via .get() without __iter__ or .values()."""
+    from app.core.cache import BoundedMemoryCache
+
+    base_dir = str(temp_dir)
+    docs = [
+        (base_dir, f"doc_{i:04d}.txt", f"hash_{i}", f"Warm {i}") for i in range(200)
+    ]
+    db.upsert_documents(docs)
+    db._populate_cache_if_needed(base_dir)
+    assert isinstance(db._cached_documents, BoundedMemoryCache)
+
+    get_keys: list[str] = []
+    real_get = db._cached_documents.get
+
+    def _tracking_get(key, default=None):
+        get_keys.append(key)
+        return real_get(key, default)
+
+    def _forbid_iter(_self=None):
+        raise AssertionError("BoundedMemoryCache.__iter__ must not be called")
+
+    def _forbid_values():
+        raise AssertionError("BoundedMemoryCache.values must not be called")
+
+    monkeypatch.setattr(db._cached_documents, "get", _tracking_get)
+    monkeypatch.setattr(db._cached_documents, "values", _forbid_values)
+    monkeypatch.setattr(BoundedMemoryCache, "__iter__", _forbid_iter)
+
+    disk_calls: list[list[str]] = []
+    real_get_by_fps = db.get_documents_by_filepaths
+
+    def _spy_get_by_fps(bdir, fps):
+        disk_calls.append(list(fps))
+        return real_get_by_fps(bdir, fps)
+
+    monkeypatch.setattr(db, "get_documents_by_filepaths", _spy_get_by_fps)
+
+    manager = SemanticEmbeddingManager(db, model_path=None)
+    requested = ["doc_0007.txt", "doc_0123.txt"]
+    vectors = manager.get_vectors_batch(base_dir, requested, regenerate=True)
+
+    assert set(vectors.keys()) == set(requested)
+    assert get_keys == requested
+    assert disk_calls == []
+
+
+def test_get_vectors_batch_batches_50_missing_vectors_in_two_onnx_calls(
+    db, temp_dir, monkeypatch
+):
+    """M=50 missing vectors invoke ONNX inference in 2 batched calls (batch_size=32) and upsert all 50."""
+    from unittest.mock import MagicMock, patch
+
+    import numpy as np
+
+    from app.core.shared_registry import SharedModelRegistry
+
+    base_dir = str(temp_dir)
+    filepaths = [f"doc_{i:03d}.txt" for i in range(50)]
+    db.upsert_documents(
+        [
+            (base_dir, fp, f"hash_{i}", f"Quarterly financial report {i}")
+            for i, fp in enumerate(filepaths)
+        ]
+    )
+    db.invalidate_cache()
+
+    model_dir = temp_dir / "batched_50_model"
+    model_dir.mkdir()
+    (model_dir / "model.onnx").write_bytes(b"batched-50-onnx")
+
+    registry = SharedModelRegistry.get_instance()
+    registry.unload_all_models()
+
+    batch_sizes_seen: list[int] = []
+
+    def _tokenize(text_or_texts, padding=True, truncation=True, return_tensors="np"):
+        items = (
+            [text_or_texts] if isinstance(text_or_texts, str) else list(text_or_texts)
+        )
+        ids = np.ones((len(items), 3), dtype=np.int64)
+        mask = np.ones((len(items), 3), dtype=np.int64)
+        return {"input_ids": ids, "attention_mask": mask}
+
+    def _session_run(_outputs, feed_dict):
+        batch_sz, seq_len = feed_dict["input_ids"].shape
+        batch_sizes_seen.append(batch_sz)
+        out = np.ones((batch_sz, seq_len, 4), dtype=np.float32)
+        return [out]
+
+    input_ids_node = MagicMock()
+    input_ids_node.name = "input_ids"
+    input_ids_node.type = "tensor(int64)"
+    mask_node = MagicMock()
+    mask_node.name = "attention_mask"
+    mask_node.type = "tensor(int64)"
+
+    mock_session = MagicMock()
+    mock_session.get_inputs.return_value = [input_ids_node, mask_node]
+    mock_session.run.side_effect = _session_run
+
+    registry._models[f"tokenizer_{model_dir}"] = _tokenize
+
+    upsert_calls: list[tuple[int, str | None]] = []
+    real_upsert = db.upsert_document_vectors
+
+    def _spy_upsert(bdir, items, model_signature=None):
+        upsert_calls.append((len(items), model_signature))
+        return real_upsert(bdir, items, model_signature=model_signature)
+
+    monkeypatch.setattr(db, "upsert_document_vectors", _spy_upsert)
+
+    try:
+        with (
+            patch(
+                "app.core.semantic_embeddings.get_active_model_properties",
+                return_value=("sig_batch_50", 4, "1.0.0"),
+            ),
+            patch.object(registry, "get_onnx_session", return_value=mock_session),
+        ):
+            manager = SemanticEmbeddingManager(
+                db, model_path=str(model_dir), bypass_validation=True
+            )
+            manager.is_model_valid = True
+            manager.is_degraded = False
+
+            vectors = manager.get_vectors_batch(base_dir, filepaths, regenerate=True)
+
+        assert len(vectors) == 50
+        assert all(manager.validate_vector_dimension(v) for v in vectors.values())
+        assert mock_session.run.call_count == 2
+        assert batch_sizes_seen == [32, 18]
+        assert upsert_calls == [(50, "sig_batch_50")]
+        stored = db.get_document_vectors_batch(
+            base_dir, filepaths, active_model_signature="sig_batch_50"
+        )
+        assert len(stored) == 50
+    finally:
+        registry.unload_all_models()
+
+
+def test_get_vectors_batch_onnx_runtime_error_persists_nothing_and_skips_when_degraded(
+    db, temp_dir, monkeypatch
+):
+    """ONNX runtime failure marks degraded with no retries, persists no fallback vectors, and skips later calls."""
+    from unittest.mock import MagicMock, patch
+
+    import numpy as np
+
+    from app.core.shared_registry import SharedModelRegistry
+
+    base_dir = str(temp_dir)
+    filepaths = [f"doc_{i:02d}.txt" for i in range(10)]
+    db.upsert_documents(
+        [(base_dir, fp, f"hash_{i}", f"Content {i}") for i, fp in enumerate(filepaths)]
+    )
+    db.invalidate_cache()
+
+    model_dir = temp_dir / "degrade_no_persist_model"
+    model_dir.mkdir()
+    (model_dir / "model.onnx").write_bytes(b"degrade-onnx")
+
+    registry = SharedModelRegistry.get_instance()
+    registry.unload_all_models()
+    registry._models[f"tokenizer_{model_dir}"] = lambda texts, **kw: {
+        "input_ids": np.ones((len(texts), 3), dtype=np.int64),
+        "attention_mask": np.ones((len(texts), 3), dtype=np.int64),
+    }
+
+    mock_session = MagicMock()
+    mock_session.get_inputs.return_value = []
+    mock_session.run.side_effect = RuntimeError("ONNX runtime execution error")
+
+    try:
+        with (
+            patch(
+                "app.core.semantic_embeddings.get_active_model_properties",
+                return_value=("sig_degrade", 4, "1.0.0"),
+            ),
+            patch.object(registry, "get_onnx_session", return_value=mock_session),
+        ):
+            manager = SemanticEmbeddingManager(
+                db, model_path=str(model_dir), bypass_validation=True
+            )
+            manager.is_model_valid = True
+            manager.is_degraded = False
+
+            vectors = manager.get_vectors_batch(base_dir, filepaths, regenerate=True)
+
+            assert vectors == {}
+            assert manager.is_degraded is True
+            assert manager.is_model_valid is False
+            assert mock_session.run.call_count == 1
+            assert db.get_document_vectors_count() == 0
+
+            # Subsequent call while already degraded must skip text fetching and ONNX inference
+            def _forbid_disk_fetch(_bdir, _fps):
+                raise AssertionError(
+                    "get_documents_by_filepaths must be skipped when degraded"
+                )
+
+            monkeypatch.setattr(db, "get_documents_by_filepaths", _forbid_disk_fetch)
+            vectors_again = manager.get_vectors_batch(
+                base_dir, filepaths, regenerate=True
+            )
+            assert vectors_again == {}
+            assert mock_session.run.call_count == 1
+    finally:
+        registry.unload_all_models()
