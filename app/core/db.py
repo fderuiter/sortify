@@ -548,42 +548,20 @@ _ACTIVE_QUARANTINE_STATUSES = (
 _SENSITIVE_EXEMPLAR_RATINGS = ("HIGH", "CRITICAL")
 
 
-def _build_exemplar_exclusion_sql(
-    base_dir_col: str = "base_dir", filepath_col: str = "filepath"
-) -> str:
-    """Build SQLite WHERE predicate excluding active quarantined and HIGH/CRITICAL documents.
+def _is_exemplar_path_excluded(
+    filepath: str, norm_base: str, excluded: set[str]
+) -> bool:
+    """Return True if ``filepath`` matches any path in the materialized excluded set.
 
-    Normalizes forward slashes and backslashes across ``documents.filepath``,
-    ``quarantine_records.original_filepath``, and ``jev_classification_cache.file_path``
-    so both relative and absolute POSIX/Windows paths match reliably.
+    Normalizes backslashes to forward slashes and checks both the normalized
+    filepath and its joined ``norm_base`` absolute form so relative and absolute
+    POSIX/Windows paths match identically to the legacy SQL predicate.
     """
-    norm_fp = f"REPLACE({filepath_col}, '\\', '/')"
-    norm_base = f"RTRIM(REPLACE({base_dir_col}, '\\', '/'), '/')"
-    norm_abs = f"({norm_base} || '/' || LTRIM({norm_fp}, '/'))"
-    statuses_sql = ", ".join(f"'{s}'" for s in _ACTIVE_QUARANTINE_STATUSES)
-    ratings_sql = ", ".join(f"'{r}'" for r in _SENSITIVE_EXEMPLAR_RATINGS)
-    return (
-        "NOT EXISTS ("
-        "SELECT 1 FROM quarantine_records qr "
-        f"WHERE qr.status IN ({statuses_sql}) "
-        "AND ("
-        "("
-        f"(qr.base_dir = {base_dir_col} "
-        f"OR RTRIM(REPLACE(qr.base_dir, '\\', '/'), '/') = {norm_base}) "
-        f"AND REPLACE(qr.original_filepath, '\\', '/') = {norm_fp}"
-        ") "
-        f"OR REPLACE(qr.original_filepath, '\\', '/') = {norm_abs}"
-        ")"
-        ") "
-        "AND NOT EXISTS ("
-        "SELECT 1 FROM jev_classification_cache j "
-        f"WHERE UPPER(j.sensitivity_rating) IN ({ratings_sql}) "
-        "AND ("
-        f"REPLACE(j.file_path, '\\', '/') = {norm_fp} "
-        f"OR REPLACE(j.file_path, '\\', '/') = {norm_abs}"
-        ")"
-        ")"
-    )
+    norm_fp = filepath.replace("\\", "/")
+    if norm_fp in excluded:
+        return True
+    norm_abs = f"{norm_base}/{norm_fp.lstrip('/')}"
+    return norm_abs in excluded
 
 
 def migrate_add_user_verified_target_name(conn) -> None:
@@ -1157,40 +1135,37 @@ class Database:
             filepath = rel_p
 
         filepath = filepath.replace("\\", "/")
-        if not exclude_sensitive:
-            with self._cache_lock:
-                if (
-                    self._cached_base_dir == base_dir
-                    and self._cached_documents is not None
+        if exclude_sensitive:
+            excluded = self.get_excluded_exemplar_filepaths(base_dir)
+            if excluded:
+                norm_base = base_dir.replace("\\", "/").rstrip("/")
+                if _is_exemplar_path_excluded(filepath, norm_base, excluded):
+                    return None
+
+        with self._cache_lock:
+            if self._cached_base_dir == base_dir and self._cached_documents is not None:
+                if hasattr(self._cached_documents, "get") and not isinstance(
+                    self._cached_documents, list
                 ):
-                    if hasattr(self._cached_documents, "get") and not isinstance(
-                        self._cached_documents, list
-                    ):
-                        row = self._cached_documents.get(filepath)
-                        if row is not None:
+                    row = self._cached_documents.get(filepath)
+                    if row is not None:
+                        return {
+                            "file_hash": row[2],
+                            "extracted_text": row[1],
+                        }
+                else:
+                    for row in self._cached_documents:
+                        if row[0] == filepath:
                             return {
                                 "file_hash": row[2],
                                 "extracted_text": row[1],
                             }
-                    else:
-                        for row in self._cached_documents:
-                            if row[0] == filepath:
-                                return {
-                                    "file_hash": row[2],
-                                    "extracted_text": row[1],
-                                }
-
-        exclusion_clause = (
-            f" AND {_build_exemplar_exclusion_sql('base_dir', 'filepath')}"
-            if exclude_sensitive
-            else ""
-        )
 
         # Fallback to DB
         conn = get_db_connection(self.db_path)
         with conn:
             cursor = conn.execute(
-                f"SELECT file_hash, extracted_text, user_verified_target_path FROM documents WHERE base_dir = ? AND filepath = ?{exclusion_clause}",
+                "SELECT file_hash, extracted_text, user_verified_target_path FROM documents WHERE base_dir = ? AND filepath = ?",
                 (base_dir, filepath),
             )
             row = cursor.fetchone()
@@ -1760,42 +1735,53 @@ class Database:
             return []
 
         if (
-            not exclude_sensitive
-            and not multi_root
+            not multi_root
             and base_dir
             and (not source_dirs or source_dirs[0] == base_dir)
         ):
             with self._cache_lock:
-                if (
+                cache_warm = (
                     self._cached_base_dir == base_dir
                     and self._cached_documents is not None
-                ):
-                    cached = (
-                        self._cached_documents.values()
-                        if hasattr(self._cached_documents, "values")
-                        else self._cached_documents
-                    )
-                    results = []
-                    for d in cached:
-                        if norm_targets is not None and not (
-                            d[0] in norm_targets
-                            or os.path.normpath(d[0]).replace("\\", "/") in norm_targets
-                        ):
-                            continue
-                        if verified_only and not d[3]:
-                            continue
-                        results.append((d[0], d[2], d[3], base_dir))
-                    return results
+                )
+            if cache_warm:
+                excluded = (
+                    self.get_excluded_exemplar_filepaths(base_dir)
+                    if exclude_sensitive
+                    else set()
+                )
+                norm_base = base_dir.replace("\\", "/").rstrip("/") if excluded else ""
+                with self._cache_lock:
+                    if (
+                        self._cached_base_dir == base_dir
+                        and self._cached_documents is not None
+                    ):
+                        cached = (
+                            self._cached_documents.values()
+                            if hasattr(self._cached_documents, "values")
+                            else self._cached_documents
+                        )
+                        results = []
+                        for d in cached:
+                            if norm_targets is not None and not (
+                                d[0] in norm_targets
+                                or os.path.normpath(d[0]).replace("\\", "/")
+                                in norm_targets
+                            ):
+                                continue
+                            if verified_only and not d[3]:
+                                continue
+                            if excluded and _is_exemplar_path_excluded(
+                                d[0], norm_base, excluded
+                            ):
+                                continue
+                            results.append((d[0], d[2], d[3], base_dir))
+                        return results
 
         verified_clause = (
             " AND user_verified_target_path IS NOT NULL"
             " AND user_verified_target_path != ''"
             if verified_only
-            else ""
-        )
-        exclusion_clause = (
-            f" AND {_build_exemplar_exclusion_sql('base_dir', 'filepath')}"
-            if exclude_sensitive
             else ""
         )
 
@@ -1813,7 +1799,7 @@ class Database:
                         "SELECT base_dir, filepath, file_hash, user_verified_target_path "
                         "FROM documents "
                         f"WHERE base_dir IN ({placeholders_sources}) "
-                        f"AND filepath IN ({placeholders_fps}){verified_clause}{exclusion_clause}"
+                        f"AND filepath IN ({placeholders_fps}){verified_clause}"
                     )
                     cursor = conn.execute(query, tuple(sources) + tuple(chunk))
                     for r in cursor.fetchall():
@@ -1826,13 +1812,29 @@ class Database:
                 query = (
                     "SELECT base_dir, filepath, file_hash, user_verified_target_path "
                     "FROM documents "
-                    f"WHERE base_dir IN ({placeholders}){verified_clause}{exclusion_clause}"
+                    f"WHERE base_dir IN ({placeholders}){verified_clause}"
                 )
                 cursor = conn.execute(query, tuple(sources))
                 rows = cursor.fetchall()
 
+        excluded_by_root: dict[str, tuple[str, set[str]]] = {}
+        if exclude_sensitive and rows:
+            for doc_base in {r[0] for r in rows if r[0]}:
+                excl = self.get_excluded_exemplar_filepaths(doc_base)
+                if excl:
+                    excluded_by_root[doc_base] = (
+                        doc_base.replace("\\", "/").rstrip("/"),
+                        excl,
+                    )
+
         results = []
         for doc_base, fp, f_hash, verified_target in rows:
+            if excluded_by_root:
+                root_excl = excluded_by_root.get(doc_base)
+                if root_excl is not None and _is_exemplar_path_excluded(
+                    fp, root_excl[0], root_excl[1]
+                ):
+                    continue
             if not self._row_matches_target_guard(
                 doc_base, fp, norm_targets, multi_root
             ):
@@ -1867,38 +1869,22 @@ class Database:
             return []
 
         if (
-            not exclude_sensitive
-            and not multi_root
+            not multi_root
             and base_dir
             and (not source_dirs or source_dirs[0] == base_dir)
         ):
             with self._cache_lock:
-                if (
+                cache_warm = (
                     self._cached_base_dir == base_dir
                     and self._cached_documents is not None
-                ):
-                    cached = (
-                        self._cached_documents.values()
-                        if hasattr(self._cached_documents, "values")
-                        else self._cached_documents
-                    )
-                    if norm_targets is not None or verified_only:
-                        results = []
-                        for d in cached:
-                            if norm_targets is not None and not (
-                                d[0] in norm_targets
-                                or os.path.normpath(d[0]).replace("\\", "/")
-                                in norm_targets
-                            ):
-                                continue
-                            if verified_only and not d[3]:
-                                continue
-                            results.append(d)
-                        return results
-                    return list(cached)
-
-            if norm_targets is None and not verified_only:
-                self._populate_cache_if_needed(base_dir)
+                )
+            if cache_warm:
+                excluded = (
+                    self.get_excluded_exemplar_filepaths(base_dir)
+                    if exclude_sensitive
+                    else set()
+                )
+                norm_base = base_dir.replace("\\", "/").rstrip("/") if excluded else ""
                 with self._cache_lock:
                     if (
                         self._cached_base_dir == base_dir
@@ -1909,17 +1895,57 @@ class Database:
                             if hasattr(self._cached_documents, "values")
                             else self._cached_documents
                         )
+                        if norm_targets is not None or verified_only or excluded:
+                            results = []
+                            for d in cached:
+                                if norm_targets is not None and not (
+                                    d[0] in norm_targets
+                                    or os.path.normpath(d[0]).replace("\\", "/")
+                                    in norm_targets
+                                ):
+                                    continue
+                                if verified_only and not d[3]:
+                                    continue
+                                if excluded and _is_exemplar_path_excluded(
+                                    d[0], norm_base, excluded
+                                ):
+                                    continue
+                                results.append(d)
+                            return results
+                        return list(cached)
+
+            if norm_targets is None and not verified_only:
+                self._populate_cache_if_needed(base_dir)
+                excluded = (
+                    self.get_excluded_exemplar_filepaths(base_dir)
+                    if exclude_sensitive
+                    else set()
+                )
+                norm_base = base_dir.replace("\\", "/").rstrip("/") if excluded else ""
+                with self._cache_lock:
+                    if (
+                        self._cached_base_dir == base_dir
+                        and self._cached_documents is not None
+                    ):
+                        cached = (
+                            self._cached_documents.values()
+                            if hasattr(self._cached_documents, "values")
+                            else self._cached_documents
+                        )
+                        if excluded:
+                            return [
+                                d
+                                for d in cached
+                                if not _is_exemplar_path_excluded(
+                                    d[0], norm_base, excluded
+                                )
+                            ]
                         return list(cached)
 
         verified_clause = (
             " AND user_verified_target_path IS NOT NULL"
             " AND user_verified_target_path != ''"
             if verified_only
-            else ""
-        )
-        exclusion_clause = (
-            f" AND {_build_exemplar_exclusion_sql('base_dir', 'filepath')}"
-            if exclude_sensitive
             else ""
         )
 
@@ -1937,7 +1963,7 @@ class Database:
                         f"SELECT base_dir, filepath, extracted_text, file_hash, user_verified_target_path "
                         f"FROM documents "
                         f"WHERE base_dir IN ({placeholders_sources}) "
-                        f"AND filepath IN ({placeholders_fps}){verified_clause}{exclusion_clause}"
+                        f"AND filepath IN ({placeholders_fps}){verified_clause}"
                     )
                     cursor = conn.execute(query, tuple(sources) + tuple(chunk))
                     for r in cursor.fetchall():
@@ -1949,16 +1975,31 @@ class Database:
                 placeholders = ",".join(["?"] * len(sources))
                 query = (
                     f"SELECT base_dir, filepath, extracted_text, file_hash, user_verified_target_path "
-                    f"FROM documents WHERE base_dir IN ({placeholders}){verified_clause}{exclusion_clause}"
+                    f"FROM documents WHERE base_dir IN ({placeholders}){verified_clause}"
                 )
                 cursor = conn.execute(query, tuple(sources))
                 rows = cursor.fetchall()
+
+        excluded_by_root = {}
+        if exclude_sensitive and rows:
+            for doc_base in {r[0] for r in rows if r[0]}:
+                excl = self.get_excluded_exemplar_filepaths(doc_base)
+                if excl:
+                    excluded_by_root[doc_base] = (
+                        doc_base.replace("\\", "/").rstrip("/"),
+                        excl,
+                    )
 
         # In-memory pre-decryption guard: decrypt only rows confirmed to match target criteria
         confirmed_rows = [
             row
             for row in rows
             if self._row_matches_target_guard(row[0], row[1], norm_targets, multi_root)
+            and not (
+                excluded_by_root
+                and (root_excl := excluded_by_root.get(row[0])) is not None
+                and _is_exemplar_path_excluded(row[1], root_excl[0], root_excl[1])
+            )
         ]
 
         from app.core.shared_registry import SharedWorkerPool
@@ -3625,58 +3666,80 @@ class Database:
         exclude_sensitive: bool = False,
     ):
         """Retrieve TF-IDF statistics while optionally skipping doc-term or metadata full scans."""
-        tfidf_exclusion = (
-            f" AND {_build_exemplar_exclusion_sql('base_dir', 'filepath')}"
+        excluded = (
+            self.get_excluded_exemplar_filepaths(base_dir)
             if exclude_sensitive
+            else set()
+        )
+        has_excluded = bool(excluded)
+        norm_base = base_dir.replace("\\", "/").rstrip("/") if has_excluded else ""
+        exclusion_sql = (
+            " AND REPLACE(filepath, '\\', '/') NOT IN "
+            "(SELECT filepath FROM temp._excluded_exemplar_paths)"
+            " AND (? || '/' || LTRIM(REPLACE(filepath, '\\', '/'), '/')) NOT IN "
+            "(SELECT filepath FROM temp._excluded_exemplar_paths)"
+            if has_excluded
             else ""
         )
-        doc_exclusion = (
-            f" AND {_build_exemplar_exclusion_sql('base_dir', 'filepath')}"
-            if exclude_sensitive
-            else ""
+        base_params: tuple[str, ...] = (
+            (base_dir, norm_base) if has_excluded else (base_dir,)
         )
         conn = get_db_connection(self.db_path)
         with conn:
-            cursor = conn.execute(
-                f"SELECT COUNT(DISTINCT filepath) FROM tfidf_doc_terms WHERE base_dir = ?{tfidf_exclusion}",
-                (base_dir,),
-            )
-            N = cursor.fetchone()[0] or 0
-
-            if N == 0:
-                return 0, [], [], {}
-
-            cursor = conn.execute(
-                f"""
-                SELECT t.term, v.df FROM (
-                    SELECT term, SUM(tf) as total_tf FROM tfidf_doc_terms WHERE base_dir = ?{tfidf_exclusion} GROUP BY term
-                ) t INNER JOIN tfidf_vocab v ON t.term = v.term WHERE v.base_dir = ? ORDER BY t.total_tf DESC LIMIT 1000
-                """,
-                (base_dir, base_dir),
-            )
-            top_terms = cursor.fetchall()
-
-            if include_doc_terms:
-                cursor = conn.execute(
-                    f"SELECT filepath, term, tf FROM tfidf_doc_terms WHERE base_dir = ?{tfidf_exclusion}",
-                    (base_dir,),
+            if has_excluded:
+                conn.execute(
+                    "CREATE TEMP TABLE IF NOT EXISTS _excluded_exemplar_paths "
+                    "(filepath TEXT PRIMARY KEY)"
                 )
-                doc_terms = cursor.fetchall()
-            else:
-                doc_terms = []
-
-            if include_metadata:
-                cursor = conn.execute(
-                    f"SELECT filepath, user_verified_target_path FROM documents WHERE base_dir = ? AND user_verified_target_path IS NOT NULL AND user_verified_target_path != ''{doc_exclusion}",
-                    (base_dir,),
+                conn.execute("DELETE FROM temp._excluded_exemplar_paths")
+                conn.executemany(
+                    "INSERT OR IGNORE INTO temp._excluded_exemplar_paths (filepath) VALUES (?)",
+                    [(p,) for p in excluded],
                 )
-                doc_metadata = {
-                    row[0].replace("\\", "/"): row[1] for row in cursor.fetchall()
-                }
-            else:
-                doc_metadata = {}
+            try:
+                cursor = conn.execute(
+                    f"SELECT COUNT(DISTINCT filepath) FROM tfidf_doc_terms WHERE base_dir = ?{exclusion_sql}",
+                    base_params,
+                )
+                N = cursor.fetchone()[0] or 0
 
-            return N, top_terms, doc_terms, doc_metadata
+                if N == 0:
+                    return 0, [], [], {}
+
+                cursor = conn.execute(
+                    f"""
+                    SELECT t.term, v.df FROM (
+                        SELECT term, SUM(tf) as total_tf FROM tfidf_doc_terms WHERE base_dir = ?{exclusion_sql} GROUP BY term
+                    ) t INNER JOIN tfidf_vocab v ON t.term = v.term WHERE v.base_dir = ? ORDER BY t.total_tf DESC LIMIT 1000
+                    """,
+                    (*base_params, base_dir),
+                )
+                top_terms = cursor.fetchall()
+
+                if include_doc_terms:
+                    cursor = conn.execute(
+                        f"SELECT filepath, term, tf FROM tfidf_doc_terms WHERE base_dir = ?{exclusion_sql}",
+                        base_params,
+                    )
+                    doc_terms = cursor.fetchall()
+                else:
+                    doc_terms = []
+
+                if include_metadata:
+                    cursor = conn.execute(
+                        f"SELECT filepath, user_verified_target_path FROM documents WHERE base_dir = ? AND user_verified_target_path IS NOT NULL AND user_verified_target_path != ''{exclusion_sql}",
+                        base_params,
+                    )
+                    doc_metadata = {
+                        row[0].replace("\\", "/"): row[1] for row in cursor.fetchall()
+                    }
+                else:
+                    doc_metadata = {}
+
+                return N, top_terms, doc_terms, doc_metadata
+            finally:
+                if has_excluded:
+                    conn.execute("DELETE FROM temp._excluded_exemplar_paths")
 
     def get_tfidf_matrix_cache(self, base_dir: str):
         """Retrieve pre-computed TF-IDF term weights directly from the in-memory LRU cache or cache table in under 5ms."""
@@ -3887,10 +3950,19 @@ class Database:
         if not base_dir or not filepaths:
             return []
 
+        excluded = (
+            self.get_excluded_exemplar_filepaths(base_dir)
+            if exclude_sensitive
+            else set()
+        )
+        norm_base = base_dir.replace("\\", "/").rstrip("/") if excluded else ""
+
         query_fps: list[str] = []
         seen_fps: set[str] = set()
         for fp in filepaths:
             if not fp:
+                continue
+            if excluded and _is_exemplar_path_excluded(fp, norm_base, excluded):
                 continue
             if fp not in seen_fps:
                 seen_fps.add(fp)
@@ -3902,12 +3974,6 @@ class Database:
 
         if not query_fps:
             return []
-
-        exclusion_clause = (
-            f"\n                    AND {_build_exemplar_exclusion_sql('base_dir', 'filepath')}"
-            if exclude_sensitive
-            else ""
-        )
 
         conn = get_db_connection(self.db_path)
         results: list[tuple[str, str]] = []
@@ -3921,7 +3987,7 @@ class Database:
                     f"""
                     SELECT filepath, extracted_text
                     FROM documents
-                    WHERE base_dir = ? AND filepath IN ({placeholders}){exclusion_clause}
+                    WHERE base_dir = ? AND filepath IN ({placeholders})
                     """,
                     (base_dir, *chunk),
                 )
@@ -4028,15 +4094,17 @@ class Database:
         if not base_dir:
             return []
 
+        excluded = (
+            self.get_excluded_exemplar_filepaths(base_dir)
+            if exclude_sensitive
+            else set()
+        )
+        norm_base = base_dir.replace("\\", "/").rstrip("/") if excluded else ""
+
         vector_presence_filter = (
             ""
             if include_unvectorized
             else "\n                    AND COALESCE(v1.filepath, v2.filepath) IS NOT NULL"
-        )
-        exclusion_filter = (
-            f"\n                    AND {_build_exemplar_exclusion_sql('d.base_dir', 'd.filepath')}"
-            if exclude_sensitive
-            else ""
         )
         conn = get_db_connection(self.db_path)
         with conn:
@@ -4053,7 +4121,7 @@ class Database:
                     AND v2.filepath = REPLACE(d.filepath, '/', '\\')
                 WHERE d.base_dir = ?
                     AND d.user_verified_target_path IS NOT NULL
-                    AND d.user_verified_target_path != ''{vector_presence_filter}{exclusion_filter}
+                    AND d.user_verified_target_path != ''{vector_presence_filter}
                 """,
                 (base_dir,),
             )
@@ -4068,14 +4136,23 @@ class Database:
             for filepath, folder, vector_str in rows:
                 if not filepath or not folder:
                     continue
+                if excluded and _is_exemplar_path_excluded(
+                    filepath, norm_base, excluded
+                ):
+                    continue
                 dot_idx = filepath.rfind(".")
                 ext = filepath[dot_idx:].lower() if dot_idx != -1 else ""
                 if ext in norm_exts:
                     filtered_rows.append((filepath, folder, vector_str))
         else:
             for filepath, folder, vector_str in rows:
-                if filepath and folder:
-                    filtered_rows.append((filepath, folder, vector_str))
+                if not filepath or not folder:
+                    continue
+                if excluded and _is_exemplar_path_excluded(
+                    filepath, norm_base, excluded
+                ):
+                    continue
+                filtered_rows.append((filepath, folder, vector_str))
 
         if not filtered_rows:
             return []
