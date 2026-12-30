@@ -6,10 +6,11 @@ name: PR Automation
 # auto-merge runs.
 on:
   pull_request_review:
-    types: [submitted, dismissed]
+    types: [submitted]
   workflow_run:
     workflows: ["CI Pipeline"]
     types: [completed]
+    branches-ignore: [main]
   schedule:
     - cron: '0 */6 * * *'
   workflow_dispatch:

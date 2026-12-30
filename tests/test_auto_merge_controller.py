@@ -1226,6 +1226,9 @@ def test_auto_merge_controller_workflow_uses_job_level_concurrency_and_permissio
     workflow_run_cfg = triggers.get("workflow_run") or {}
     assert workflow_run_cfg.get("workflows") == ["CI Pipeline"]
     assert workflow_run_cfg.get("types") == ["completed"]
+    assert workflow_run_cfg.get("branches-ignore") == ["main"]
+    review_cfg = triggers.get("pull_request_review") or {}
+    assert review_cfg.get("types") == ["submitted"]
     assert triggers.get("schedule") == [{"cron": "0 */6 * * *"}]
 
     assert "classify" not in workflow["jobs"], (
