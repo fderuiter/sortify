@@ -53,7 +53,7 @@ jobs:
 
       - name: Prepare Offline Bundle
         run: |
-          uv run --frozen --no-dev python scripts/prepare_offline.py --cpu
+          uv run --frozen --no-dev python scripts/prepare_offline.py --cpu --accept-ai-consent
 
       - name: Verify Tracked Manifest Unmodified
         run: |

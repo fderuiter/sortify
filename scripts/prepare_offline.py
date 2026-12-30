@@ -22,6 +22,7 @@ import sys
 import tarfile
 import tempfile
 import tomllib
+import types
 import zipfile
 from pathlib import Path
 
@@ -674,6 +675,7 @@ def stage_verified_onnx_model(
     *,
     model_source_dir: Path | None = None,
     model_url: str | None = None,
+    accept_ai_consent: bool = False,
     _allow_uv_delegate: bool = True,
 ) -> Path:
     """Stage and cryptographically verify the 7-file ONNX bundle into ``bundle_dir / 'model'``."""
@@ -717,10 +719,16 @@ def stage_verified_onnx_model(
                     return model_dest
 
         print(f"Provisioning verified ONNX model weights into {model_dest}...")
+        provision_settings = (
+            types.SimpleNamespace(AI_CONSENT_GRANTED=True)
+            if accept_ai_consent
+            else None
+        )
         provision_model_cli(
             model_dir=str(model_dest),
             url=model_url or DEFAULT_MODEL_URL,
             force=False,
+            settings=provision_settings,
         )
         if not verify_downloaded_model(str(model_dest)):
             raise RuntimeError(
@@ -741,6 +749,7 @@ def stage_verified_onnx_model(
             "pathlib.Path(sys.argv[2]), "
             "model_source_dir=pathlib.Path(sys.argv[3]) if sys.argv[3] else None, "
             "model_url=sys.argv[4] or None, "
+            "accept_ai_consent=(sys.argv[5] == '1'), "
             "_allow_uv_delegate=False)"
         )
         result = subprocess.run(
@@ -759,6 +768,7 @@ def stage_verified_onnx_model(
                 if model_source_dir is not None
                 else "",
                 model_url or "",
+                "1" if accept_ai_consent else "0",
             ],
             cwd=str(REPO_ROOT),
             check=False,
@@ -802,6 +812,11 @@ def main():
         type=str,
         default=None,
         help="Optional HTTPS allowlisted mirror URL for ONNX model weights.",
+    )
+    parser.add_argument(
+        "--accept-ai-consent",
+        action="store_true",
+        help="Explicitly grant AI consent to download ONNX model weights on a cold cache miss.",
     )
     args = parser.parse_args()
     is_cpu = args.cpu
@@ -937,6 +952,7 @@ def main():
         bundle_dir,
         model_source_dir=model_dir_arg,
         model_url=args.model_url,
+        accept_ai_consent=args.accept_ai_consent,
     )
 
     # 6. Normalize archive timestamps and package bundle in a single deterministic pass
