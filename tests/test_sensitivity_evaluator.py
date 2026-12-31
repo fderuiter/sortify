@@ -24,6 +24,12 @@ from app.core.sensitivity_evaluator import (
     SENSITIVITY_RULE_VERSION,
     SensitivityEvaluationResult,
     SensitivityEvaluator,
+    _extract_docx_snippet,
+    _extract_pdf_snippet,
+    _extract_pptx_snippet,
+    _extract_xls_snippet,
+    _extract_xlsx_snippet,
+    _run_strategy_snippet,
     can_scan_file_on_disk,
     clear_shared_snippet_cache,
     extract_fast_snippet,
@@ -1098,3 +1104,45 @@ def test_non_disk_scannable_ocr_audio_and_archive_member_truncation(
     )
     res_phi_zip = service.process_quarantine_job(staged_phi_zip["job_id"])
     assert res_phi_zip["status"] == "QUARANTINED"
+
+
+@pytest.mark.parametrize(
+    ("filename", "payload", "helper"),
+    [
+        (
+            "corrupt_stream.pdf",
+            b"%PDF-1.4\ncorrupt stream payload without xref or eof",
+            _extract_pdf_snippet,
+        ),
+        (
+            "corrupt_header.pdf",
+            b"NOT A REAL PDF FILE CONTENT",
+            _extract_pdf_snippet,
+        ),
+        ("corrupt.docx", b"NOT A ZIP DOCX PAYLOAD", _extract_docx_snippet),
+        ("corrupt.pptx", b"NOT A ZIP PPTX PAYLOAD", _extract_pptx_snippet),
+        (
+            "corrupt.odt",
+            b"NOT A ZIP ODT PAYLOAD",
+            lambda path: _run_strategy_snippet("odt", path),
+        ),
+        ("corrupt.xlsx", b"NOT A ZIP XLSX PAYLOAD", _extract_xlsx_snippet),
+        ("corrupt.xls", b"NOT A VALID XLS BIFF STREAM", _extract_xls_snippet),
+    ],
+)
+def test_corrupt_files_fast_snippet_returns_empty_and_evaluator_returns_error(
+    tmp_path: Path, filename: str, payload: bytes, helper
+):
+    """Corrupt PDF/DOCX/PPTX/ODT/XLSX/XLS return '' in fast snippet helpers and ERROR in SensitivityEvaluator."""
+    clear_shared_snippet_cache()
+    corrupt_file = tmp_path / filename
+    corrupt_file.write_bytes(payload)
+
+    assert helper(str(corrupt_file)) == ""
+    assert extract_fast_snippet(str(corrupt_file)) == ""
+
+    evaluator = SensitivityEvaluator()
+    res = evaluator.evaluate(str(corrupt_file))
+    assert res.evaluation_status == "ERROR"
+    assert res.sensitivity_rating == "UNVERIFIED"
+    assert "error" in res.metadata

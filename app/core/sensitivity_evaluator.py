@@ -218,38 +218,6 @@ def clear_shared_snippet_cache() -> None:
     _SHARED_SNIPPET_CACHE.clear()
 
 
-def _extract_pdf_snippet(file_path: str, *, deadline: float | None = None) -> str:
-    """Extract page 0 text snippet from a PDF file up to 4096 characters."""
-    if deadline is not None and time.perf_counter() >= deadline:
-        return ""
-    try:
-        with open(file_path, "rb") as f:
-            header = f.read(1024)
-            if b"%PDF" not in header:
-                return ""
-            if deadline is not None and time.perf_counter() >= deadline:
-                return ""
-            try:
-                import pypdf
-            except ImportError:  # pragma: no cover
-                return ""
-            if deadline is not None and time.perf_counter() >= deadline:
-                return ""
-            f.seek(0)
-            with pypdf.PdfReader(f) as reader:
-                if deadline is not None and time.perf_counter() >= deadline:
-                    return ""
-                if reader.pages:
-                    text = reader.pages[0].extract_text() or ""
-                    return text[:4096].lower()
-    except (OSError, ValueError, RuntimeError, KeyError, IndexError) as e:
-        logger.debug(
-            f"Fast PDF snippet extraction failed for {file_path}: {e}",
-            exc_info=True,
-        )
-    return ""
-
-
 _STRATEGY_SNIPPET_SPECS: dict[str, tuple[str, str, str, str | None]] = {
     "docx": ("DOCX", "_extract_docx_text", "binary_stream", None),
     "pptx": ("PPTX", "_extract_pptx_text", "binary_stream", None),
@@ -260,39 +228,344 @@ _STRATEGY_SNIPPET_SPECS: dict[str, tuple[str, str, str, str | None]] = {
 }
 
 
-def _run_strategy_snippet(
-    kind: str, file_path: str, *, deadline: float | None = None
-) -> str:
-    """Extract a normalized 4096-character lowercase snippet via a shared strategy spec."""
+def _extract_pdf_text(
+    file_path: str,
+    *,
+    max_chars: int = DEFAULT_SENSITIVITY_MAX_CHARS,
+    max_pages: int = DEFAULT_SENSITIVITY_MAX_PDF_PAGES,
+    deadline: float | None = None,
+) -> tuple[str, SensitivityEvaluationStatus, dict[str, Any]]:
+    """Extract PDF text up to ``max_chars`` and ``max_pages`` with optional cooperative ``deadline``."""
     if deadline is not None and time.perf_counter() >= deadline:
-        return ""
+        return "", "OK", {"pages_scanned": 0}
+    try:
+        import pypdf
+        import pypdf.errors
+    except ImportError as exc:  # pragma: no cover
+        return "", "ERROR", {"error": f"pypdf unavailable: {exc}"}
+
+    if deadline is not None and time.perf_counter() >= deadline:
+        return "", "OK", {"pages_scanned": 0}
+
+    try:
+        with open(file_path, "rb") as f:
+            header = f.read(1024)
+            if b"%PDF" not in header:
+                return "", "ERROR", {"error": "Invalid or corrupt PDF header"}
+            if deadline is not None and time.perf_counter() >= deadline:
+                return "", "OK", {"pages_scanned": 0}
+            f.seek(0)
+            with pypdf.PdfReader(f) as reader:
+                if deadline is not None and time.perf_counter() >= deadline:
+                    return "", "OK", {"pages_scanned": 0}
+                total_pages = len(reader.pages)
+                parts: list[str] = []
+                collected = 0
+                truncated = False
+                budget_exceeded = False
+                truncation_reason: str | None = None
+                pages_limit = min(total_pages, max_pages)
+                pages_scanned = 0
+                for page_idx in range(pages_limit):
+                    if deadline is not None and time.perf_counter() >= deadline:
+                        budget_exceeded = True
+                        break
+                    pages_scanned += 1
+                    page_text = reader.pages[page_idx].extract_text() or ""
+                    if not page_text:
+                        continue
+                    remaining = (max_chars + 1) - collected
+                    if len(page_text) > remaining:
+                        parts.append(page_text[:remaining])
+                        collected += remaining
+                        truncated = True
+                        truncation_reason = "MAX_CHARACTERS_EXCEEDED"
+                        break
+                    parts.append(page_text)
+                    collected += len(page_text) + 1
+                    if collected > max_chars:
+                        truncated = True
+                        truncation_reason = "MAX_CHARACTERS_EXCEEDED"
+                        break
+                if not truncated and not budget_exceeded and total_pages > max_pages:
+                    truncated = True
+                    truncation_reason = "MAX_PAGES_EXCEEDED"
+                combined = "\n".join(parts)
+                if len(combined) > max_chars:
+                    combined = combined[:max_chars]
+                    truncated = True
+                    truncation_reason = truncation_reason or "MAX_CHARACTERS_EXCEEDED"
+                meta: dict[str, Any] = {"pages_scanned": pages_scanned}
+                if truncated:
+                    meta["truncated"] = True
+                    meta["truncation_reason"] = truncation_reason
+                    return combined.lower(), "TRUNCATED", meta
+                return combined.lower(), "OK", meta
+    except (
+        OSError,
+        ValueError,
+        RuntimeError,
+        KeyError,
+        IndexError,
+        pypdf.errors.PyPdfError,
+    ) as e:
+        logger.debug(
+            f"PDF text extraction failed for {file_path}: {e}",
+            exc_info=True,
+        )
+        return "", "ERROR", {"error": str(e)}
+
+
+def _run_strategy_text(
+    kind: str,
+    file_path: str,
+    *,
+    max_chars: int = DEFAULT_SENSITIVITY_MAX_CHARS,
+    max_rows: int = DEFAULT_SENSITIVITY_MAX_XLSX_ROWS_PER_SHEET,
+    prefix_cap: int | None = None,
+    deadline: float | None = None,
+) -> tuple[str, SensitivityEvaluationStatus, dict[str, Any]]:
+    """Extract normalized lowercase text up to ``max_chars`` via a shared extractor strategy."""
+    if deadline is not None and time.perf_counter() >= deadline:
+        return "", "OK", {}
     label, fn_name, mode, encoding = _STRATEGY_SNIPPET_SPECS[kind]
     try:
         from app.core import extractor_strategies as strategies
 
         if deadline is not None and time.perf_counter() >= deadline:
-            return ""
+            return "", "OK", {}
         extractor_fn = getattr(strategies, fn_name)
+        truncated = False
+        truncation_reason: str | None = None
         if mode == "binary_stream":
             with open(file_path, "rb") as f:
                 if kind == "docx":
-                    raw_text = extractor_fn(f, max_chars=4096, deadline=deadline)
+                    raw_text = extractor_fn(
+                        f, max_chars=max_chars + 1, deadline=deadline
+                    )
                 else:
-                    raw_text = extractor_fn(f, max_chars=4096)
+                    raw_text = extractor_fn(f, max_chars=max_chars + 1)
+            if len(raw_text) > max_chars:
+                raw_text = raw_text[:max_chars]
+                truncated = True
+                truncation_reason = "MAX_CHARACTERS_EXCEEDED"
         elif mode == "prefix":
-            raw_prefix, _ = strategies._read_bounded_text_prefix(
-                file_path, 65536, encoding=encoding or "utf-8"
+            effective_prefix_cap = (
+                prefix_cap if prefix_cap is not None else max(max_chars * 2, 262_144)
             )
-            raw_text, _ = extractor_fn(raw_prefix, max_rows=200, max_chars=4096)
+            raw_prefix, over_cap = strategies._read_bounded_text_prefix(
+                file_path, effective_prefix_cap, encoding=encoding or "utf-8"
+            )
+            raw_text, acc = extractor_fn(
+                raw_prefix,
+                max_rows=max_rows,
+                max_chars=max_chars,
+            )
+            if over_cap or getattr(acc, "truncated", False):
+                truncated = True
+                truncation_reason = (
+                    getattr(acc, "truncation_reason", None) or "MAX_CHARACTERS_EXCEEDED"
+                )
         else:
-            raw_text = extractor_fn(file_path, max_rows=200, max_chars=4096)[0]
-        return " ".join(raw_text.split())[:4096].lower()
-    except (OSError, ValueError, RuntimeError, KeyError, AttributeError) as e:
+            result = extractor_fn(
+                file_path,
+                max_rows=max_rows,
+                max_chars=max_chars,
+            )
+            raw_text, acc = result[0], result[-1]
+            if getattr(acc, "truncated", False):
+                truncated = True
+                truncation_reason = (
+                    getattr(acc, "truncation_reason", None) or "MAX_CHARACTERS_EXCEEDED"
+                )
+
+        normalized = " ".join(raw_text.split())
+        if len(normalized) > max_chars:
+            normalized = normalized[:max_chars]
+            truncated = True
+            truncation_reason = truncation_reason or "MAX_CHARACTERS_EXCEEDED"
+        meta: dict[str, Any] = {}
+        if truncated:
+            meta["truncated"] = True
+            meta["truncation_reason"] = truncation_reason
+            return normalized.lower(), "TRUNCATED", meta
+        return normalized.lower(), "OK", meta
+    except (
+        OSError,
+        ValueError,
+        RuntimeError,
+        KeyError,
+        AttributeError,
+        zipfile.BadZipFile,
+        ET.ParseError,
+    ) as e:
         logger.debug(
-            f"Fast {label} snippet extraction failed for {file_path}: {e}",
+            f"{label} text extraction failed for {file_path}: {e}",
             exc_info=True,
         )
-    return ""
+        return "", "ERROR", {"error": str(e)}
+
+
+def _extract_xlsx_text(
+    file_path: str,
+    *,
+    max_chars: int = DEFAULT_SENSITIVITY_MAX_CHARS,
+    max_sheets: int = DEFAULT_SENSITIVITY_MAX_XLSX_SHEETS,
+    max_rows: int = DEFAULT_SENSITIVITY_MAX_XLSX_ROWS_PER_SHEET,
+    deadline: float | None = None,
+) -> tuple[str, SensitivityEvaluationStatus, dict[str, Any]]:
+    """Extract XLSX text up to ``max_chars`` with optional cooperative ``deadline``."""
+    if deadline is not None and time.perf_counter() >= deadline:
+        return "", "OK", {}
+    try:
+        from openpyxl.utils.exceptions import InvalidFileException
+
+        from app.core.extractor_strategies import _stream_openpyxl_workbook
+    except ImportError as exc:  # pragma: no cover
+        return "", "ERROR", {"error": f"openpyxl unavailable: {exc}"}
+
+    if deadline is not None and time.perf_counter() >= deadline:
+        return "", "OK", {}
+
+    try:
+        text, acc = _stream_openpyxl_workbook(
+            file_path,
+            max_sheets=max_sheets,
+            max_rows=max_rows,
+            max_chars=max_chars,
+            skip_empty_rows=True,
+            separator=" ",
+            max_scanned_rows=max_rows,
+            deadline=deadline,
+        )
+        meta: dict[str, Any] = {}
+        if acc.truncated:
+            meta["truncated"] = True
+            meta["truncation_reason"] = acc.truncation_reason
+            return text.lower(), "TRUNCATED", meta
+        return text.lower(), "OK", meta
+    except (
+        OSError,
+        ValueError,
+        RuntimeError,
+        KeyError,
+        zipfile.BadZipFile,
+        ET.ParseError,
+        InvalidFileException,
+    ) as e:
+        logger.debug(
+            f"XLSX text extraction failed for {file_path}: {e}",
+            exc_info=True,
+        )
+        return "", "ERROR", {"error": str(e)}
+
+
+def _extract_xls_text(
+    file_path: str,
+    *,
+    max_chars: int = DEFAULT_SENSITIVITY_MAX_CHARS,
+    max_sheets: int = DEFAULT_SENSITIVITY_MAX_XLSX_SHEETS,
+    max_rows: int = DEFAULT_SENSITIVITY_MAX_XLSX_ROWS_PER_SHEET,
+    deadline: float | None = None,
+) -> tuple[str, SensitivityEvaluationStatus, dict[str, Any]]:
+    """Extract XLS text up to ``max_chars`` with optional cooperative ``deadline``."""
+    if deadline is not None and time.perf_counter() >= deadline:
+        return "", "OK", {}
+    try:
+        import xlrd  # type: ignore[import-untyped]
+    except ImportError as exc:  # pragma: no cover
+        return "", "ERROR", {"error": f"xlrd unavailable: {exc}"}
+
+    try:
+        with open(file_path, "rb") as f:
+            wb = xlrd.open_workbook(file_contents=f.read())
+        total_sheets = wb.nsheets
+        sheets_limit = min(total_sheets, max_sheets)
+        text_parts: list[str] = []
+        curr_len = 0
+        truncated = False
+        budget_exceeded = False
+        truncation_reason: str | None = None
+        for sheet_idx in range(sheets_limit):
+            sheet = wb.sheet_by_index(sheet_idx)
+            rows_limit = min(sheet.nrows, max_rows)
+            for row_idx in range(rows_limit):
+                if (
+                    deadline is not None
+                    and (row_idx & 15) == 0
+                    and time.perf_counter() >= deadline
+                ):
+                    budget_exceeded = True
+                    break
+                row_vals = [
+                    str(cell.value)
+                    for cell in sheet.row(row_idx)
+                    if cell.value is not None
+                ]
+                row_str = " ".join(row_vals).strip()
+                if not row_str:
+                    continue
+                text_parts.append(row_str)
+                curr_len += len(row_str) + 1
+                if curr_len > max_chars:
+                    truncated = True
+                    truncation_reason = "MAX_CHARACTERS_EXCEEDED"
+                    break
+            if truncated or budget_exceeded:
+                break
+            if sheet.nrows > max_rows:
+                truncated = True
+                truncation_reason = "MAX_ROWS_EXCEEDED"
+        if not truncated and not budget_exceeded and total_sheets > max_sheets:
+            truncated = True
+            truncation_reason = "MAX_SHEETS_EXCEEDED"
+        combined = " ".join(text_parts)
+        if len(combined) > max_chars:
+            combined = combined[:max_chars]
+            truncated = True
+            truncation_reason = truncation_reason or "MAX_CHARACTERS_EXCEEDED"
+        meta: dict[str, Any] = {}
+        if truncated:
+            meta["truncated"] = True
+            meta["truncation_reason"] = truncation_reason
+            return combined.lower(), "TRUNCATED", meta
+        return combined.lower(), "OK", meta
+    except (
+        OSError,
+        ValueError,
+        RuntimeError,
+        KeyError,
+        IndexError,
+        xlrd.XLRDError,
+    ) as e:
+        logger.debug(
+            f"XLS text extraction failed for {file_path}: {e}",
+            exc_info=True,
+        )
+        return "", "ERROR", {"error": str(e)}
+
+
+def _extract_pdf_snippet(file_path: str, *, deadline: float | None = None) -> str:
+    """Extract page 0 text snippet from a PDF file up to 4096 characters."""
+    text, status, _ = _extract_pdf_text(
+        file_path, max_chars=4096, max_pages=1, deadline=deadline
+    )
+    return "" if status == "ERROR" else text
+
+
+def _run_strategy_snippet(
+    kind: str, file_path: str, *, deadline: float | None = None
+) -> str:
+    """Extract a normalized 4096-character lowercase snippet via a shared strategy spec."""
+    text, status, _ = _run_strategy_text(
+        kind,
+        file_path,
+        max_chars=4096,
+        max_rows=200,
+        prefix_cap=65536,
+        deadline=deadline,
+    )
+    return "" if status == "ERROR" else text
 
 
 _extract_docx_snippet = functools.partial(_run_strategy_snippet, "docx")
@@ -301,71 +574,26 @@ _extract_pptx_snippet = functools.partial(_run_strategy_snippet, "pptx")
 
 def _extract_xlsx_snippet(file_path: str, *, deadline: float | None = None) -> str:
     """Extract first sheet text snippet from an XLSX file up to 4096 characters."""
-    if deadline is not None and time.perf_counter() >= deadline:
-        return ""
-    try:
-        from app.core.extractor_strategies import _stream_openpyxl_workbook
-
-        if deadline is not None and time.perf_counter() >= deadline:
-            return ""
-        text, _ = _stream_openpyxl_workbook(
-            file_path,
-            max_sheets=1,
-            max_rows=_FAST_SNIPPET_XLSX_MAX_SCANNED_ROWS,
-            max_chars=4096,
-            skip_empty_rows=True,
-            separator=" ",
-            max_scanned_rows=_FAST_SNIPPET_XLSX_MAX_SCANNED_ROWS,
-            deadline=deadline,
-        )
-        return text.lower()
-    except (OSError, ValueError, RuntimeError, KeyError) as e:
-        logger.debug(
-            f"Fast XLSX snippet extraction failed for {file_path}: {e}",
-            exc_info=True,
-        )
-    return ""
+    text, status, _ = _extract_xlsx_text(
+        file_path,
+        max_chars=4096,
+        max_sheets=1,
+        max_rows=_FAST_SNIPPET_XLSX_MAX_SCANNED_ROWS,
+        deadline=deadline,
+    )
+    return "" if status == "ERROR" else text
 
 
 def _extract_xls_snippet(file_path: str, *, deadline: float | None = None) -> str:
     """Extract first sheet text snippet from an XLS file up to 4096 characters."""
-    if deadline is not None and time.perf_counter() >= deadline:
-        return ""
-    try:
-        import xlrd  # type: ignore[import-untyped]
-
-        with open(file_path, "rb") as f:
-            wb = xlrd.open_workbook(file_contents=f.read())
-            if wb.nsheets > 0:
-                sheet = wb.sheet_by_index(0)
-                text_parts = []
-                curr_len = 0
-                for row_idx in range(min(sheet.nrows, 100)):
-                    if (
-                        deadline is not None
-                        and (row_idx & 15) == 0
-                        and time.perf_counter() >= deadline
-                    ):
-                        break
-                    row_vals = [
-                        str(cell.value)
-                        for cell in sheet.row(row_idx)
-                        if cell.value is not None
-                    ]
-                    row_str = " ".join(row_vals).strip()
-                    if not row_str:
-                        continue
-                    text_parts.append(row_str)
-                    curr_len += len(row_str) + 1
-                    if curr_len >= 4096:
-                        break
-                return " ".join(text_parts)[:4096].lower()
-    except (OSError, ValueError, RuntimeError, ImportError) as e:
-        logger.debug(
-            f"Fast XLS snippet extraction failed for {file_path}: {e}",
-            exc_info=True,
-        )
-    return ""
+    text, status, _ = _extract_xls_text(
+        file_path,
+        max_chars=4096,
+        max_sheets=1,
+        max_rows=100,
+        deadline=deadline,
+    )
+    return "" if status == "ERROR" else text
 
 
 _PLAIN_SNIPPET_EXTENSIONS = frozenset(
@@ -458,288 +686,19 @@ def extract_fast_snippet(
 # Bounded Full-Text Sensitivity Extraction (Decoupled from 4 KB Fast Snippet)
 # ---------------------------------------------------------------------------
 
-
-def _extract_pdf_sensitivity_text(
-    file_path: str,
-    *,
-    max_chars: int = DEFAULT_SENSITIVITY_MAX_CHARS,
-    max_pages: int = DEFAULT_SENSITIVITY_MAX_PDF_PAGES,
-) -> tuple[str, SensitivityEvaluationStatus, dict[str, Any]]:
-    """Extract multi-page PDF text up to ``max_chars`` and ``max_pages`` for compliance scanning."""
-    try:
-        import pypdf
-        import pypdf.errors
-    except ImportError as exc:  # pragma: no cover
-        return "", "ERROR", {"error": f"pypdf unavailable: {exc}"}
-
-    try:
-        with open(file_path, "rb") as f:
-            header = f.read(1024)
-            if b"%PDF" not in header:
-                return "", "ERROR", {"error": "Invalid or corrupt PDF header"}
-            f.seek(0)
-            with pypdf.PdfReader(f) as reader:
-                total_pages = len(reader.pages)
-                parts: list[str] = []
-                collected = 0
-                truncated = False
-                truncation_reason: str | None = None
-                pages_limit = min(total_pages, max_pages)
-                for page_idx in range(pages_limit):
-                    page_text = reader.pages[page_idx].extract_text() or ""
-                    if not page_text:
-                        continue
-                    remaining = (max_chars + 1) - collected
-                    if len(page_text) > remaining:
-                        parts.append(page_text[:remaining])
-                        collected += remaining
-                        truncated = True
-                        truncation_reason = "MAX_CHARACTERS_EXCEEDED"
-                        break
-                    parts.append(page_text)
-                    collected += len(page_text) + 1
-                    if collected > max_chars:
-                        truncated = True
-                        truncation_reason = "MAX_CHARACTERS_EXCEEDED"
-                        break
-                if not truncated and total_pages > max_pages:
-                    truncated = True
-                    truncation_reason = "MAX_PAGES_EXCEEDED"
-                combined = "\n".join(parts)
-                if len(combined) > max_chars:
-                    combined = combined[:max_chars]
-                    truncated = True
-                    truncation_reason = truncation_reason or "MAX_CHARACTERS_EXCEEDED"
-                meta: dict[str, Any] = {"pages_scanned": min(pages_limit, total_pages)}
-                if truncated:
-                    meta["truncated"] = True
-                    meta["truncation_reason"] = truncation_reason
-                    return combined.lower(), "TRUNCATED", meta
-                return combined.lower(), "OK", meta
-    except (
-        OSError,
-        ValueError,
-        RuntimeError,
-        KeyError,
-        IndexError,
-        pypdf.errors.PyPdfError,
-    ) as e:
-        logger.debug(
-            f"Bounded PDF sensitivity extraction failed for {file_path}: {e}",
-            exc_info=True,
-        )
-        return "", "ERROR", {"error": str(e)}
-
-
-def _extract_xlsx_sensitivity_text(
-    file_path: str,
-    *,
-    max_chars: int = DEFAULT_SENSITIVITY_MAX_CHARS,
-    max_sheets: int = DEFAULT_SENSITIVITY_MAX_XLSX_SHEETS,
-    max_rows: int = DEFAULT_SENSITIVITY_MAX_XLSX_ROWS_PER_SHEET,
-) -> tuple[str, SensitivityEvaluationStatus, dict[str, Any]]:
-    """Extract multi-sheet XLSX text up to ``max_chars`` for compliance scanning."""
-    try:
-        from openpyxl.utils.exceptions import InvalidFileException
-
-        from app.core.extractor_strategies import _stream_openpyxl_workbook
-    except ImportError as exc:  # pragma: no cover
-        return "", "ERROR", {"error": f"openpyxl unavailable: {exc}"}
-
-    try:
-        text, acc = _stream_openpyxl_workbook(
-            file_path,
-            max_sheets=max_sheets,
-            max_rows=max_rows,
-            max_chars=max_chars,
-            skip_empty_rows=True,
-            separator=" ",
-            max_scanned_rows=max_rows,
-        )
-        meta: dict[str, Any] = {}
-        if acc.truncated:
-            meta["truncated"] = True
-            meta["truncation_reason"] = acc.truncation_reason
-            return text.lower(), "TRUNCATED", meta
-        return text.lower(), "OK", meta
-    except (
-        OSError,
-        ValueError,
-        RuntimeError,
-        KeyError,
-        zipfile.BadZipFile,
-        ET.ParseError,
-        InvalidFileException,
-    ) as e:
-        logger.debug(
-            f"Bounded XLSX sensitivity extraction failed for {file_path}: {e}",
-            exc_info=True,
-        )
-        return "", "ERROR", {"error": str(e)}
-
-
-def _extract_xls_sensitivity_text(
-    file_path: str,
-    *,
-    max_chars: int = DEFAULT_SENSITIVITY_MAX_CHARS,
-    max_sheets: int = DEFAULT_SENSITIVITY_MAX_XLSX_SHEETS,
-    max_rows: int = DEFAULT_SENSITIVITY_MAX_XLSX_ROWS_PER_SHEET,
-) -> tuple[str, SensitivityEvaluationStatus, dict[str, Any]]:
-    """Extract multi-sheet XLS text up to ``max_chars`` for compliance scanning."""
-    try:
-        import xlrd  # type: ignore[import-untyped]
-    except ImportError as exc:  # pragma: no cover
-        return "", "ERROR", {"error": f"xlrd unavailable: {exc}"}
-
-    try:
-        with open(file_path, "rb") as f:
-            wb = xlrd.open_workbook(file_contents=f.read())
-        total_sheets = wb.nsheets
-        sheets_limit = min(total_sheets, max_sheets)
-        text_parts: list[str] = []
-        curr_len = 0
-        truncated = False
-        truncation_reason: str | None = None
-        for sheet_idx in range(sheets_limit):
-            sheet = wb.sheet_by_index(sheet_idx)
-            rows_limit = min(sheet.nrows, max_rows)
-            for row_idx in range(rows_limit):
-                row_vals = [
-                    str(cell.value)
-                    for cell in sheet.row(row_idx)
-                    if cell.value is not None
-                ]
-                row_str = " ".join(row_vals).strip()
-                if not row_str:
-                    continue
-                text_parts.append(row_str)
-                curr_len += len(row_str) + 1
-                if curr_len > max_chars:
-                    truncated = True
-                    truncation_reason = "MAX_CHARACTERS_EXCEEDED"
-                    break
-            if truncated:
-                break
-            if sheet.nrows > max_rows:
-                truncated = True
-                truncation_reason = "MAX_ROWS_EXCEEDED"
-        if not truncated and total_sheets > max_sheets:
-            truncated = True
-            truncation_reason = "MAX_SHEETS_EXCEEDED"
-        combined = " ".join(text_parts)
-        if len(combined) > max_chars:
-            combined = combined[:max_chars]
-            truncated = True
-            truncation_reason = truncation_reason or "MAX_CHARACTERS_EXCEEDED"
-        meta: dict[str, Any] = {}
-        if truncated:
-            meta["truncated"] = True
-            meta["truncation_reason"] = truncation_reason
-            return combined.lower(), "TRUNCATED", meta
-        return combined.lower(), "OK", meta
-    except (
-        OSError,
-        ValueError,
-        RuntimeError,
-        KeyError,
-        IndexError,
-        xlrd.XLRDError,
-    ) as e:
-        logger.debug(
-            f"Bounded XLS sensitivity extraction failed for {file_path}: {e}",
-            exc_info=True,
-        )
-        return "", "ERROR", {"error": str(e)}
-
-
-def _run_strategy_sensitivity_text(
-    kind: str,
-    file_path: str,
-    *,
-    max_chars: int = DEFAULT_SENSITIVITY_MAX_CHARS,
-) -> tuple[str, SensitivityEvaluationStatus, dict[str, Any]]:
-    """Extract bounded text up to ``max_chars`` via a shared extractor strategy."""
-    label, fn_name, mode, encoding = _STRATEGY_SNIPPET_SPECS[kind]
-    try:
-        from app.core import extractor_strategies as strategies
-
-        extractor_fn = getattr(strategies, fn_name)
-        truncated = False
-        truncation_reason: str | None = None
-        if mode == "binary_stream":
-            with open(file_path, "rb") as f:
-                raw_text = extractor_fn(f, max_chars=max_chars + 1)
-            if len(raw_text) > max_chars:
-                raw_text = raw_text[:max_chars]
-                truncated = True
-                truncation_reason = "MAX_CHARACTERS_EXCEEDED"
-        elif mode == "prefix":
-            prefix_cap = max(max_chars * 2, 262_144)
-            raw_prefix, over_cap = strategies._read_bounded_text_prefix(
-                file_path, prefix_cap, encoding=encoding or "utf-8"
-            )
-            raw_text, acc = extractor_fn(
-                raw_prefix,
-                max_rows=DEFAULT_SENSITIVITY_MAX_XLSX_ROWS_PER_SHEET,
-                max_chars=max_chars,
-            )
-            if over_cap or getattr(acc, "truncated", False):
-                truncated = True
-                truncation_reason = (
-                    getattr(acc, "truncation_reason", None) or "MAX_CHARACTERS_EXCEEDED"
-                )
-        else:
-            raw_text, acc = extractor_fn(
-                file_path,
-                max_rows=DEFAULT_SENSITIVITY_MAX_XLSX_ROWS_PER_SHEET,
-                max_chars=max_chars,
-            )
-            if getattr(acc, "truncated", False):
-                truncated = True
-                truncation_reason = (
-                    getattr(acc, "truncation_reason", None) or "MAX_CHARACTERS_EXCEEDED"
-                )
-
-        normalized = " ".join(raw_text.split())
-        if len(normalized) > max_chars:
-            normalized = normalized[:max_chars]
-            truncated = True
-            truncation_reason = truncation_reason or "MAX_CHARACTERS_EXCEEDED"
-        meta: dict[str, Any] = {}
-        if truncated:
-            meta["truncated"] = True
-            meta["truncation_reason"] = truncation_reason
-            return normalized.lower(), "TRUNCATED", meta
-        return normalized.lower(), "OK", meta
-    except (
-        OSError,
-        ValueError,
-        RuntimeError,
-        KeyError,
-        AttributeError,
-        zipfile.BadZipFile,
-        ET.ParseError,
-    ) as e:
-        logger.debug(
-            f"Bounded {label} sensitivity extraction failed for {file_path}: {e}",
-            exc_info=True,
-        )
-        return "", "ERROR", {"error": str(e)}
-
-
 _SENSITIVITY_EXTRACTORS: dict[
     str, Callable[..., tuple[str, SensitivityEvaluationStatus, dict[str, Any]]]
 ] = {
-    ".html": functools.partial(_run_strategy_sensitivity_text, "html"),
-    ".htm": functools.partial(_run_strategy_sensitivity_text, "html"),
-    ".pdf": _extract_pdf_sensitivity_text,
-    ".docx": functools.partial(_run_strategy_sensitivity_text, "docx"),
-    ".xlsx": _extract_xlsx_sensitivity_text,
-    ".xls": _extract_xls_sensitivity_text,
-    ".pptx": functools.partial(_run_strategy_sensitivity_text, "pptx"),
-    ".eml": functools.partial(_run_strategy_sensitivity_text, "eml"),
-    ".rtf": functools.partial(_run_strategy_sensitivity_text, "rtf"),
-    ".odt": functools.partial(_run_strategy_sensitivity_text, "odt"),
+    ".html": functools.partial(_run_strategy_text, "html"),
+    ".htm": functools.partial(_run_strategy_text, "html"),
+    ".pdf": _extract_pdf_text,
+    ".docx": functools.partial(_run_strategy_text, "docx"),
+    ".xlsx": _extract_xlsx_text,
+    ".xls": _extract_xls_text,
+    ".pptx": functools.partial(_run_strategy_text, "pptx"),
+    ".eml": functools.partial(_run_strategy_text, "eml"),
+    ".rtf": functools.partial(_run_strategy_text, "rtf"),
+    ".odt": functools.partial(_run_strategy_text, "odt"),
 }
 
 
