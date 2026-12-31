@@ -545,7 +545,7 @@ _ACTIVE_QUARANTINE_STATUSES = (
     "QUARANTINED",
     "MANUAL_REVIEW_REQUIRED",
 )
-_SENSITIVE_EXEMPLAR_RATINGS = ("HIGH", "CRITICAL")
+_SENSITIVE_EXEMPLAR_RATINGS = ("HIGH", "CRITICAL", "RESTRICTED")
 
 
 def _is_exemplar_path_excluded(
@@ -672,6 +672,94 @@ def _migrate_purge_legacy_index_and_plaintext_vectors(conn) -> None:
             conn.executemany(
                 "DELETE FROM document_vectors WHERE base_dir = ? AND filepath = ?",
                 unencrypted_keys,
+            )
+
+
+def _migrate_purge_sensitive_document_vectors(conn) -> None:
+    """Idempotently delete pre-existing ``document_vectors`` rows for quarantined or sensitive files."""
+    if not table_columns(conn, "document_vectors"):
+        return
+    has_qr = bool(table_columns(conn, "quarantine_records"))
+    has_jev = bool(table_columns(conn, "jev_classification_cache"))
+    if not has_qr and not has_jev:
+        return
+
+    base_dirs = [
+        row[0]
+        for row in conn.execute(
+            "SELECT DISTINCT base_dir FROM document_vectors"
+        ).fetchall()
+        if row[0]
+    ]
+    if not base_dirs:
+        return
+
+    statuses_sql = ", ".join(f"'{s}'" for s in _ACTIVE_QUARANTINE_STATUSES)
+    ratings_sql = ", ".join(f"'{r}'" for r in _SENSITIVE_EXEMPLAR_RATINGS)
+    jev_paths: list[str] = (
+        [
+            row[0]
+            for row in conn.execute(
+                f"""
+                SELECT file_path
+                FROM jev_classification_cache
+                WHERE UPPER(sensitivity_rating) IN ({ratings_sql})
+                """
+            ).fetchall()
+            if row[0]
+        ]
+        if has_jev
+        else []
+    )
+
+    for b_dir in base_dirs:
+        norm_base = str(b_dir).replace("\\", "/").rstrip("/")
+        if has_qr and has_jev:
+            excluded = Database._get_excluded_exemplar_filepaths_conn(conn, str(b_dir))
+        else:
+            excluded = set()
+            prefix = f"{norm_base}/" if norm_base else ""
+            raw_paths: list[str] = list(jev_paths)
+            if has_qr:
+                qr_rows = conn.execute(
+                    f"""
+                    SELECT original_filepath
+                    FROM quarantine_records
+                    WHERE status IN ({statuses_sql})
+                      AND (
+                          base_dir = ?
+                          OR RTRIM(REPLACE(base_dir, '\\', '/'), '/') = ?
+                          OR REPLACE(original_filepath, '\\', '/') LIKE ?
+                      )
+                    """,
+                    (b_dir, norm_base, f"{norm_base}/%"),
+                ).fetchall()
+                raw_paths.extend(row[0] for row in qr_rows if row[0])
+            for raw_path in raw_paths:
+                norm_path = str(raw_path).replace("\\", "/")
+                excluded.add(norm_path)
+                if prefix and norm_path.startswith(prefix):
+                    excluded.add(norm_path[len(prefix) :])
+                elif prefix and not norm_path.startswith("/"):
+                    excluded.add(f"{prefix}{norm_path}")
+
+        if not excluded:
+            continue
+
+        vec_rows = conn.execute(
+            "SELECT filepath FROM document_vectors WHERE base_dir = ?",
+            (b_dir,),
+        ).fetchall()
+        tainted_keys = [
+            (b_dir, fp)
+            for (fp,) in vec_rows
+            if fp is not None
+            and _is_exemplar_path_excluded(str(fp), norm_base, excluded)
+        ]
+        if tainted_keys:
+            conn.executemany(
+                "DELETE FROM document_vectors WHERE base_dir = ? AND filepath = ?",
+                tainted_keys,
             )
 
 
@@ -939,6 +1027,11 @@ MAIN_DB_MIGRATIONS = (
         13,
         "review_queue_provenance_columns",
         _migrate_review_queue_provenance_columns,
+    ),
+    Migration(
+        14,
+        "purge_sensitive_document_vectors",
+        _migrate_purge_sensitive_document_vectors,
     ),
 )
 
@@ -3976,6 +4069,195 @@ class Database:
             conn, (base_dir,), db_path=self.db_path
         )
 
+    @classmethod
+    def _clear_corrupted_vectors_for_db_path(
+        cls,
+        db_path: str | None,
+        base_dir: str | None = None,
+        filepaths: Iterable[str] | None = None,
+        *,
+        abs_filepath: str | None = None,
+    ) -> None:
+        """Clear in-memory corrupted-vector tracking on active Database instances matching ``db_path``."""
+        norm_db_path = (
+            os.path.normcase(os.path.abspath(str(db_path)))
+            if db_path and str(db_path) != ":memory:"
+            else None
+        )
+        norm_base = str(base_dir).replace("\\", "/").rstrip("/") if base_dir else ""
+        norm_abs = abs_filepath.replace("\\", "/") if abs_filepath else None
+        excluded_targets: set[str] = set()
+        if filepaths is not None:
+            prefix = f"{norm_base}/" if norm_base else ""
+            for fp in filepaths:
+                if not fp:
+                    continue
+                norm_fp = str(fp).replace("\\", "/")
+                excluded_targets.add(norm_fp)
+                if prefix and norm_fp.startswith(prefix):
+                    excluded_targets.add(norm_fp[len(prefix) :])
+                elif prefix and not norm_fp.startswith("/"):
+                    excluded_targets.add(f"{prefix}{norm_fp}")
+        if norm_abs:
+            excluded_targets.add(norm_abs)
+            if norm_base and norm_abs.startswith(f"{norm_base}/"):
+                excluded_targets.add(norm_abs[len(norm_base) + 1 :])
+
+        if not excluded_targets:
+            return
+
+        for instance in list(cls._active_instances):
+            inst_path = getattr(instance, "db_path", None)
+            if norm_db_path is not None:
+                if not inst_path or str(inst_path) == ":memory:":
+                    continue
+                if os.path.normcase(os.path.abspath(str(inst_path))) != norm_db_path:
+                    continue
+            lock = getattr(instance, "_corrupted_vectors_lock", None)
+            corrupted = getattr(instance, "corrupted_vectors", None)
+            if lock is None or corrupted is None:
+                continue
+            with lock:
+                remaining = set()
+                for b_dir, fp in instance.corrupted_vectors:
+                    inst_norm_base = str(b_dir).replace("\\", "/").rstrip("/")
+                    if norm_base and inst_norm_base.lower() == norm_base.lower():
+                        if _is_exemplar_path_excluded(
+                            str(fp), inst_norm_base, excluded_targets
+                        ):
+                            continue
+                    elif norm_abs is not None:
+                        if _is_exemplar_path_excluded(
+                            str(fp), inst_norm_base, {norm_abs}
+                        ):
+                            continue
+                    remaining.add((b_dir, fp))
+                instance.corrupted_vectors = remaining
+
+    @classmethod
+    def _evict_document_vectors_for_base_dir_paths_conn(
+        cls,
+        conn: Any,
+        base_dir: str,
+        filepaths: Iterable[str],
+        *,
+        db_path: str | None = None,
+    ) -> int:
+        """Delete ``document_vectors`` rows for ``filepaths`` under ``base_dir`` inside an active transaction."""
+        cleaned_fps = [str(fp) for fp in filepaths if fp]
+        if not base_dir or not cleaned_fps:
+            return 0
+        norm_base = str(base_dir).replace("\\", "/").rstrip("/")
+        prefix = f"{norm_base}/" if norm_base else ""
+        excluded_paths: set[str] = set()
+        for fp in cleaned_fps:
+            norm_fp = fp.replace("\\", "/")
+            excluded_paths.add(norm_fp)
+            if prefix and norm_fp.startswith(prefix):
+                excluded_paths.add(norm_fp[len(prefix) :])
+            elif prefix and not norm_fp.startswith("/"):
+                excluded_paths.add(f"{prefix}{norm_fp}")
+
+        deleted = 0
+        resolved_db_path = db_path or cls._resolve_conn_db_path(conn)
+        try:
+            if table_columns(conn, "document_vectors"):
+                matching_base_dirs = [
+                    row[0]
+                    for row in conn.execute(
+                        """
+                        SELECT DISTINCT base_dir
+                        FROM document_vectors
+                        WHERE base_dir = ?
+                           OR RTRIM(REPLACE(base_dir, '\\', '/'), '/') = ?
+                        """,
+                        (base_dir, norm_base),
+                    ).fetchall()
+                    if row[0] is not None
+                ]
+                excluded_list = sorted(excluded_paths)
+                chunk_size = max(1, _SQLITE_IN_CHUNK_SIZE // 2)
+                for stored_bd in matching_base_dirs:
+                    stored_norm_base = str(stored_bd).replace("\\", "/").rstrip("/")
+                    for idx in range(0, len(excluded_list), chunk_size):
+                        chunk = excluded_list[idx : idx + chunk_size]
+                        placeholders = ",".join("?" for _ in chunk)
+                        cursor = conn.execute(
+                            f"""
+                            DELETE FROM document_vectors
+                            WHERE base_dir = ?
+                              AND (
+                                  REPLACE(filepath, '\\', '/') IN ({placeholders})
+                                  OR (
+                                      ? != ''
+                                      AND (? || '/' || LTRIM(REPLACE(filepath, '\\', '/'), '/')) IN ({placeholders})
+                                  )
+                              )
+                            """,
+                            (
+                                stored_bd,
+                                *chunk,
+                                stored_norm_base,
+                                stored_norm_base,
+                                *chunk,
+                            ),
+                        )
+                        if cursor.rowcount and cursor.rowcount > 0:
+                            deleted += cursor.rowcount
+        except DB_ERRORS as exc:
+            if "no such table" not in str(exc).lower():
+                raise
+        cls._clear_corrupted_vectors_for_db_path(
+            resolved_db_path, base_dir=base_dir, filepaths=excluded_paths
+        )
+        return deleted
+
+    @classmethod
+    def _evict_document_vectors_for_filepath_conn(
+        cls,
+        conn: Any,
+        db_path: str | None,
+        abs_path: str,
+    ) -> int:
+        """Delete ``document_vectors`` rows matching ``abs_path`` across workspaces inside an active transaction."""
+        if not abs_path:
+            return 0
+        norm_abs = str(abs_path).replace("\\", "/")
+        deleted = 0
+        resolved_db_path = db_path or cls._resolve_conn_db_path(conn)
+        try:
+            if table_columns(conn, "document_vectors"):
+                rows = conn.execute(
+                    "SELECT DISTINCT base_dir FROM document_vectors"
+                ).fetchall()
+                for (bd,) in rows:
+                    if bd is None:
+                        continue
+                    norm_bd = str(bd).replace("\\", "/").rstrip("/")
+                    cursor = conn.execute(
+                        """
+                        DELETE FROM document_vectors
+                        WHERE base_dir = ?
+                          AND (
+                              REPLACE(filepath, '\\', '/') = ?
+                              OR (
+                                  ? != ''
+                                  AND (? || '/' || LTRIM(REPLACE(filepath, '\\', '/'), '/')) = ?
+                              )
+                          )
+                        """,
+                        (bd, norm_abs, norm_bd, norm_bd, norm_abs),
+                    )
+                    if cursor.rowcount and cursor.rowcount > 0:
+                        deleted += cursor.rowcount
+        except DB_ERRORS as exc:
+            if "no such table" not in str(exc).lower():
+                raise
+        cls._clear_corrupted_vectors_for_db_path(
+            resolved_db_path, abs_filepath=norm_abs
+        )
+        return deleted
+
     def _update_tfidf_matrix_cache_conn(self, conn, base_dir: str):
         if not base_dir:
             return
@@ -4261,11 +4543,18 @@ class Database:
         base_dir: str,
         filepath: str,
         active_model_signature: str | None = None,
+        exclude_sensitive: bool = True,
     ) -> list[float] | None:
         """Retrieve decoupled vector for a document matching the active model signature."""
         filepath = filepath.replace("\\", "/")
         conn = get_db_connection(self.db_path)
         with conn:
+            if exclude_sensitive and base_dir:
+                excluded = self._get_excluded_exemplar_filepaths_conn(conn, base_dir)
+                if excluded:
+                    norm_base = base_dir.replace("\\", "/").rstrip("/")
+                    if _is_exemplar_path_excluded(filepath, norm_base, excluded):
+                        return None
             sig = self._resolve_active_model_signature_conn(
                 conn, active_model_signature
             )
@@ -4309,6 +4598,7 @@ class Database:
         base_dir: str,
         filepaths: list[str],
         active_model_signature: str | None = None,
+        exclude_sensitive: bool = True,
     ) -> dict[str, list[float]]:
         """Retrieve decoupled vectors for a list of document filepaths matching the active model signature."""
         if not base_dir or not filepaths:
@@ -4319,6 +4609,18 @@ class Database:
         results = {}
         with conn:
             import json
+
+            if exclude_sensitive:
+                excluded = self._get_excluded_exemplar_filepaths_conn(conn, base_dir)
+                if excluded:
+                    norm_base = base_dir.replace("\\", "/").rstrip("/")
+                    filepaths_norm = [
+                        fp
+                        for fp in filepaths_norm
+                        if not _is_exemplar_path_excluded(fp, norm_base, excluded)
+                    ]
+                    if not filepaths_norm:
+                        return {}
 
             sig = self._resolve_active_model_signature_conn(
                 conn, active_model_signature
@@ -4535,6 +4837,8 @@ class Database:
 
             conn = get_db_connection(self.db_path)
             with conn:
+                excluded = self._get_excluded_exemplar_filepaths_conn(conn, base_dir)
+                norm_base = base_dir.replace("\\", "/").rstrip("/") if excluded else ""
                 sig = model_signature
                 if sig is None:
                     cursor = conn.execute(
@@ -4548,19 +4852,24 @@ class Database:
                 rows_to_insert = []
                 for filepath, vector in vectors_data:
                     filepath = filepath.replace("\\", "/")
+                    if excluded and _is_exemplar_path_excluded(
+                        filepath, norm_base, excluded
+                    ):
+                        continue
                     vector_str = json.dumps(vector)
                     enc_vector = self.crypto.encrypt_vector(vector_str).decode("utf-8")
                     rows_to_insert.append((base_dir, filepath, enc_vector, sig))
-                conn.executemany(
-                    """
-                    INSERT INTO document_vectors (base_dir, filepath, vector, model_signature)
-                    VALUES (?, ?, ?, ?)
-                    ON CONFLICT(base_dir, filepath) DO UPDATE SET
-                        vector = excluded.vector,
-                        model_signature = excluded.model_signature
-                    """,
-                    rows_to_insert,
-                )
+                if rows_to_insert:
+                    conn.executemany(
+                        """
+                        INSERT INTO document_vectors (base_dir, filepath, vector, model_signature)
+                        VALUES (?, ?, ?, ?)
+                        ON CONFLICT(base_dir, filepath) DO UPDATE SET
+                            vector = excluded.vector,
+                            model_signature = excluded.model_signature
+                        """,
+                        rows_to_insert,
+                    )
             filepaths_to_clear = [filepath for filepath, _ in vectors_data]
             self.clear_corrupted_vectors(base_dir, filepaths_to_clear)
 
@@ -4572,7 +4881,9 @@ class Database:
             return
         norm_fp = filepath.replace("\\", "/")
         try:
-            existing_vec = self.get_document_vector(base_dir, norm_fp)
+            existing_vec = self.get_document_vector(
+                base_dir, norm_fp, exclude_sensitive=False
+            )
             if existing_vec is not None:
                 from app.core.crypto import zero_vector_buffer
 
@@ -4699,8 +5010,13 @@ class Database:
 
         When ``after_filepath`` is not ``None``, applies keyset pagination
         (``d.filepath > ?``) ordered by ``d.filepath ASC`` so SQLite seeks
-        directly on the ``(base_dir, filepath)`` primary key index.
+        directly on the ``(base_dir, filepath)`` primary key index. Quarantined
+        and sensitive documents are excluded without decrypting their text, and
+        keyset pagination advances past skipped rows so callers never stall on
+        a page of excluded files.
         """
+        if limit <= 0:
+            return []
         conn = get_db_connection(self.db_path)
         with conn:
             sig = active_model_signature
@@ -4713,39 +5029,97 @@ class Database:
                 if row:
                     sig = row[0]
 
-            if after_filepath is not None:
-                cursor = conn.execute(
-                    """
-                    SELECT d.filepath, d.extracted_text
-                    FROM documents d
-                    LEFT JOIN document_vectors v ON d.base_dir = v.base_dir AND d.filepath = v.filepath
-                    WHERE d.base_dir = ? AND d.filepath > ?
-                      AND (v.vector IS NULL OR v.model_signature IS NULL OR v.model_signature != ?)
-                    ORDER BY d.filepath ASC
-                    LIMIT ? OFFSET ?
-                    """,
-                    (base_dir, after_filepath, sig, limit, offset),
-                )
-            else:
-                cursor = conn.execute(
-                    """
-                    SELECT d.filepath, d.extracted_text
-                    FROM documents d
-                    LEFT JOIN document_vectors v ON d.base_dir = v.base_dir AND d.filepath = v.filepath
-                    WHERE d.base_dir = ?
-                      AND (v.vector IS NULL OR v.model_signature IS NULL OR v.model_signature != ?)
-                    ORDER BY d.filepath ASC
-                    LIMIT ? OFFSET ?
-                    """,
-                    (base_dir, sig, limit, offset),
-                )
-            rows = cursor.fetchall()
-            results: list[tuple[str, str]] = []
-            for filepath, enc_text in rows:
-                dec_text = (
-                    self.crypto.decrypt_text(enc_text) if enc_text is not None else ""
-                )
-                results.append((filepath, dec_text))
+            excluded = self._get_excluded_exemplar_filepaths_conn(conn, base_dir)
+            if not excluded:
+                if after_filepath is not None:
+                    cursor = conn.execute(
+                        """
+                        SELECT d.filepath, d.extracted_text
+                        FROM documents d
+                        LEFT JOIN document_vectors v ON d.base_dir = v.base_dir AND d.filepath = v.filepath
+                        WHERE d.base_dir = ? AND d.filepath > ?
+                          AND (v.vector IS NULL OR v.model_signature IS NULL OR v.model_signature != ?)
+                        ORDER BY d.filepath ASC
+                        LIMIT ? OFFSET ?
+                        """,
+                        (base_dir, after_filepath, sig, limit, offset),
+                    )
+                else:
+                    cursor = conn.execute(
+                        """
+                        SELECT d.filepath, d.extracted_text
+                        FROM documents d
+                        LEFT JOIN document_vectors v ON d.base_dir = v.base_dir AND d.filepath = v.filepath
+                        WHERE d.base_dir = ?
+                          AND (v.vector IS NULL OR v.model_signature IS NULL OR v.model_signature != ?)
+                        ORDER BY d.filepath ASC
+                        LIMIT ? OFFSET ?
+                        """,
+                        (base_dir, sig, limit, offset),
+                    )
+                rows = cursor.fetchall()
+                results: list[tuple[str, str]] = []
+                for filepath, enc_text in rows:
+                    dec_text = (
+                        self.crypto.decrypt_text(enc_text)
+                        if enc_text is not None
+                        else ""
+                    )
+                    results.append((filepath, dec_text))
+                return results
+
+            norm_base = base_dir.replace("\\", "/").rstrip("/")
+            cursor_fp = after_filepath
+            remaining_offset = max(0, offset)
+            fetch_limit = max(limit, 50)
+            results = []
+            while len(results) < limit:
+                if cursor_fp is not None:
+                    cursor = conn.execute(
+                        """
+                        SELECT d.filepath, d.extracted_text
+                        FROM documents d
+                        LEFT JOIN document_vectors v ON d.base_dir = v.base_dir AND d.filepath = v.filepath
+                        WHERE d.base_dir = ? AND d.filepath > ?
+                          AND (v.vector IS NULL OR v.model_signature IS NULL OR v.model_signature != ?)
+                        ORDER BY d.filepath ASC
+                        LIMIT ?
+                        """,
+                        (base_dir, cursor_fp, sig, fetch_limit),
+                    )
+                else:
+                    cursor = conn.execute(
+                        """
+                        SELECT d.filepath, d.extracted_text
+                        FROM documents d
+                        LEFT JOIN document_vectors v ON d.base_dir = v.base_dir AND d.filepath = v.filepath
+                        WHERE d.base_dir = ?
+                          AND (v.vector IS NULL OR v.model_signature IS NULL OR v.model_signature != ?)
+                        ORDER BY d.filepath ASC
+                        LIMIT ?
+                        """,
+                        (base_dir, sig, fetch_limit),
+                    )
+                rows = cursor.fetchall()
+                if not rows:
+                    break
+                for filepath, enc_text in rows:
+                    if _is_exemplar_path_excluded(filepath, norm_base, excluded):
+                        continue
+                    if remaining_offset > 0:
+                        remaining_offset -= 1
+                        continue
+                    dec_text = (
+                        self.crypto.decrypt_text(enc_text)
+                        if enc_text is not None
+                        else ""
+                    )
+                    results.append((filepath, dec_text))
+                    if len(results) >= limit:
+                        break
+                cursor_fp = rows[-1][0]
+                if len(rows) < fetch_limit:
+                    break
             return results
 
     def stage_quarantine_record(
@@ -4803,6 +5177,12 @@ class Database:
                     ),
                 )
                 self._invalidate_tfidf_matrix_cache_conn(conn, base_dir)
+                self._evict_document_vectors_for_base_dir_paths_conn(
+                    conn,
+                    base_dir,
+                    (original_filepath,),
+                    db_path=self.db_path,
+                )
 
         return self.worker.execute_write(_write)
 
@@ -4830,7 +5210,7 @@ class Database:
             fetched = conn.execute(
                 f"""
                 SELECT job_id, status, audit_log, policy_action, file_hash,
-                       base_dir, base_dir_norm, approved_file_hash
+                       base_dir, base_dir_norm, approved_file_hash, original_filepath
                 FROM quarantine_records
                 WHERE job_id IN ({placeholders})
                 """,
@@ -4841,6 +5221,8 @@ class Database:
 
         default_now = time.time()
         affected_base_dirs: set[str] = set()
+        evict_by_base_dir: dict[str, set[str]] = {}
+        evict_orphan_filepaths: set[str] = set()
         for update in updates:
             job_id = str(update["job_id"])
             status = str(update["status"])
@@ -4874,6 +5256,7 @@ class Database:
             existing_base_dir = row[4]
             existing_base_dir_norm = row[5]
             existing_approved_hash = row[6]
+            existing_original_filepath = row[7]
             act_to_save = (
                 policy_action if policy_action is not None else existing_action
             )
@@ -4947,16 +5330,33 @@ class Database:
                 existing_base_dir,
                 next_base_dir_norm,
                 next_approved_hash,
+                existing_original_filepath,
             )
             if existing_base_dir:
                 affected_base_dirs.add(str(existing_base_dir))
             if next_base_dir_norm:
                 affected_base_dirs.add(str(next_base_dir_norm))
+            if (
+                status.upper() in _ACTIVE_QUARANTINE_STATUSES
+                and existing_original_filepath
+            ):
+                if existing_base_dir:
+                    evict_by_base_dir.setdefault(str(existing_base_dir), set()).add(
+                        str(existing_original_filepath)
+                    )
+                else:
+                    evict_orphan_filepaths.add(str(existing_original_filepath))
 
         if affected_base_dirs:
             Database._invalidate_tfidf_matrix_cache_for_base_dirs_conn(
                 conn, affected_base_dirs
             )
+        for evict_bd, evict_fps in evict_by_base_dir.items():
+            Database._evict_document_vectors_for_base_dir_paths_conn(
+                conn, evict_bd, evict_fps
+            )
+        for orphan_fp in evict_orphan_filepaths:
+            Database._evict_document_vectors_for_filepath_conn(conn, None, orphan_fp)
 
     def update_quarantine_status(
         self,
