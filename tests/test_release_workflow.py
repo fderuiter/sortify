@@ -1362,6 +1362,13 @@ def test_release_workflow_verify_release_assets_script(tmp_path):
         encoding="utf-8",
     )
     fake_gh.chmod(fake_gh.stat().st_mode | stat.S_IXUSR)
+    fake_gh_cmd = bin_dir / "gh.cmd"
+    if sys.platform == "win32":
+        fake_gh_cmd.write_text(
+            f'@echo off\n"{sys.executable}" "{fake_gh}" %*\n',
+            encoding="utf-8",
+            newline="\r\n",
+        )
 
     def _run_verify(assets_payload, *, fail_gh=False):
         summary_file = tmp_path / "step_summary.md"
@@ -1374,8 +1381,28 @@ def test_release_workflow_verify_release_assets_script(tmp_path):
         env["GITHUB_STEP_SUMMARY"] = str(summary_file)
         env["FAKE_GH_FAIL"] = "1" if fail_gh else "0"
         env["FAKE_ASSETS_JSON"] = json.dumps(assets_payload)
+        if sys.platform == "win32":
+            pathext = env.get("PATHEXT", "")
+            pathext_entries = [ext.upper() for ext in pathext.split(os.pathsep) if ext]
+            if ".CMD" not in pathext_entries:
+                env["PATHEXT"] = f".CMD{os.pathsep}{pathext}" if pathext else ".CMD"
+            windows_wrapper = (
+                "import shutil, subprocess, sys\n"
+                "_orig_run = subprocess.run\n"
+                "_fallback_gh = sys.argv[1]\n"
+                "def _patched_run(args, *p, **kw):\n"
+                "    if isinstance(args, (list, tuple)) and args and args[0] == 'gh':\n"
+                "        resolved = shutil.which('gh') or _fallback_gh\n"
+                "        args = [resolved, *args[1:]]\n"
+                "    return _orig_run(args, *p, **kw)\n"
+                "subprocess.run = _patched_run\n"
+                "exec(compile(sys.argv[2], '<verify-release-assets>', 'exec'), {'__name__': '__main__'})\n"
+            )
+            cmd = [sys.executable, "-c", windows_wrapper, str(fake_gh_cmd), script]
+        else:
+            cmd = [sys.executable, "-c", script]
         res = subprocess.run(
-            [sys.executable, "-c", script],
+            cmd,
             cwd=tmp_path,
             env=env,
             capture_output=True,
