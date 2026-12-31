@@ -2873,7 +2873,9 @@ def _execute_special_policy_move(
                                 RuntimeError,
                                 AttributeError,
                             ):
-                                existing_vec = db.get_document_vector(base_dir, p_fp)
+                                existing_vec = db.get_document_vector(
+                                    base_dir, p_fp, exclude_sensitive=False
+                                )
                                 if existing_vec is not None:
                                     from app.core.crypto import zero_vector_buffer
 

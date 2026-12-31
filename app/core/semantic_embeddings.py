@@ -648,7 +648,14 @@ class SemanticEmbeddingManager:
                                 break
                             chunk = corrupted_paths[i : i + chunk_size]
                             # Fetch extracted_text of only these corrupt file paths
-                            docs = self.db.get_documents_by_filepaths(base_dir, chunk)
+                            try:
+                                docs = self.db.get_documents_by_filepaths(
+                                    base_dir, chunk, exclude_sensitive=True
+                                )
+                            except TypeError:
+                                docs = self.db.get_documents_by_filepaths(
+                                    base_dir, chunk
+                                )
                             if not docs:
                                 continue
                             if not self._reconstruct_doc_batch(base_dir, docs):
@@ -997,6 +1004,20 @@ class SemanticEmbeddingManager:
 
         filepaths_norm = [fp.replace("\\", "/") for fp in filepaths]
 
+        get_excluded = getattr(self.db, "get_excluded_exemplar_filepaths", None)
+        excluded = get_excluded(base_dir) if callable(get_excluded) else set()
+        if isinstance(excluded, (set, frozenset)) and excluded:
+            from app.core.db import _is_exemplar_path_excluded
+
+            norm_base = base_dir.replace("\\", "/").rstrip("/")
+            filepaths_norm = [
+                fp
+                for fp in filepaths_norm
+                if not _is_exemplar_path_excluded(fp, norm_base, excluded)
+            ]
+            if not filepaths_norm:
+                return {}
+
         # 1. Chunk the query to the DB's batch vector retrieval in groups of 50
         retrieved_vectors = {}
         chunk_size = 50
@@ -1064,7 +1085,12 @@ class SemanticEmbeddingManager:
         if still_missing:
             for i in range(0, len(still_missing), chunk_size):
                 chunk = still_missing[i : i + chunk_size]
-                disk_docs = self.db.get_documents_by_filepaths(base_dir, chunk)
+                try:
+                    disk_docs = self.db.get_documents_by_filepaths(
+                        base_dir, chunk, exclude_sensitive=True
+                    )
+                except TypeError:
+                    disk_docs = self.db.get_documents_by_filepaths(base_dir, chunk)
                 for dfp, text in disk_docs:
                     resolved_texts[dfp.replace("\\", "/")] = text
 

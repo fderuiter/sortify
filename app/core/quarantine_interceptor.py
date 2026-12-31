@@ -2022,7 +2022,9 @@ class QuarantineInterceptorService:
                         if hasattr(self.db, "_purge_document_vector"):
                             self.db._purge_document_vector(base_dir, orig_rel_path)
                         else:
-                            vec = self.db.get_document_vector(base_dir, orig_rel_path)
+                            vec = self.db.get_document_vector(
+                                base_dir, orig_rel_path, exclude_sensitive=False
+                            )
                             if vec:
                                 zero_vector_buffer(vec)
                     except Exception:

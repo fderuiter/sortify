@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "dfaa4030244825e9dfc784df20f1953e7858b3db9e996d515f8f97a1ce12274f"
+    "checksum": "2cf3a7c1094a4fb2f40c234603dec8e5d19056628893c3579ee8bfd80ee4a65e"
   },
   "classes": [
     {
@@ -366,6 +366,11 @@
               "annotation": "str | None",
               "default": "None",
               "name": "active_model_signature"
+            },
+            {
+              "annotation": "bool",
+              "default": "True",
+              "name": "exclude_sensitive"
             }
           ],
           "returns": "list[float] | None"
@@ -394,6 +399,11 @@
               "annotation": "str | None",
               "default": "None",
               "name": "active_model_signature"
+            },
+            {
+              "annotation": "bool",
+              "default": "True",
+              "name": "exclude_sensitive"
             }
           ],
           "returns": "dict[str, list[float]]"

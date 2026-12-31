@@ -25,6 +25,7 @@ from app.core.db import (
     _main_db_baseline,
     _migrate_create_review_queue_table,
     _migrate_purge_legacy_index_and_plaintext_vectors,
+    _migrate_purge_sensitive_document_vectors,
     _migrate_quarantine_query_indexes,
     _migrate_review_queue_provenance_columns,
     _normalize_quarantine_base_dir,
@@ -218,6 +219,11 @@ STORE_MIGRATIONS = (
         14,
         "review_queue_provenance_columns",
         _migrate_review_queue_provenance_columns,
+    ),
+    Migration(
+        15,
+        "purge_sensitive_document_vectors",
+        _migrate_purge_sensitive_document_vectors,
     ),
 )
 

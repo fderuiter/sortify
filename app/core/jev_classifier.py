@@ -541,6 +541,10 @@ class JevClassifierEngine:
                         Database._invalidate_tfidf_matrix_cache_for_filepath_conn(
                             conn, db_path, abs_path
                         )
+                    if new_rating in _SENSITIVE_EXEMPLAR_RATINGS:
+                        Database._evict_document_vectors_for_filepath_conn(
+                            conn, db_path, abs_path
+                        )
 
             if self.worker and hasattr(self.worker, "execute_write_async"):
                 self.worker.execute_write_async(_write_upsert)
