@@ -1108,3 +1108,137 @@ async def test_history_modal_count_search_and_local_slash_normalized_highlightin
         )
         header = modal.query_one("#history-moves-header", Heading)
         assert "1 of 2 matching 'windir/nested_report'" in str(header.render())
+
+
+def test_legacy_sidecar_current_dest_search_and_count_parity(tmp_path: Path) -> None:
+    """count_moves_by_path and search_moves_by_path honor COALESCE(current_dest, dest_path) on sidecar ledgers."""
+    # 1. Sidecar transaction_ledger WITH current_dest column
+    sidecar_db = tmp_path / "legacy_sidecar_current_dest.db"
+    conn = sqlite3.connect(str(sidecar_db))
+    with conn:
+        conn.execute(
+            "CREATE TABLE sessions (session_id TEXT PRIMARY KEY, timestamp REAL, base_dir TEXT, status TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE transaction_ledger ("
+            "id INTEGER PRIMARY KEY, session_id TEXT, base_dir TEXT, "
+            "source_path TEXT, dest_path TEXT, current_dest TEXT, "
+            "file_hash TEXT, status TEXT, created_at REAL, updated_at REAL)"
+        )
+        conn.execute(
+            "INSERT INTO sessions VALUES ('s_relocated', 1.0, '/ws', 'completed')"
+        )
+        conn.execute(
+            "INSERT INTO sessions VALUES ('s_null_cur', 2.0, '/ws', 'completed')"
+        )
+        conn.execute(
+            "INSERT INTO transaction_ledger VALUES ("
+            "1, 's_relocated', '/ws', 'orig_a.pdf', 'old_folder/orig_a.pdf', "
+            "'relocated_folder/final_a.pdf', 'h1', 'COMPLETED', 1.0, 1.0)"
+        )
+        conn.execute(
+            "INSERT INTO transaction_ledger VALUES ("
+            "2, 's_null_cur', '/ws', 'orig_b.pdf', 'fallback_folder/orig_b.pdf', "
+            "NULL, 'h2', 'COMPLETED', 2.0, 2.0)"
+        )
+    conn.close()
+
+    for query, expected_counts in (
+        ("relocated_folder/final_a", {"s_relocated": 1}),
+        ("old_folder", {}),
+        ("fallback_folder/orig_b", {"s_null_cur": 1}),
+        ("orig_", {"s_relocated": 1, "s_null_cur": 1}),
+    ):
+        for sids in (None, ["s_relocated", "s_null_cur"]):
+            details = search_moves_by_path(str(sidecar_db), query, session_ids=sids)
+            counts = count_moves_by_path(str(sidecar_db), query, session_ids=sids)
+            assert counts == expected_counts
+            assert {sid: len(rows) for sid, rows in details.items()} == expected_counts
+
+    # 2. Sidecar transaction_ledger WITHOUT current_dest column
+    no_cur_db = tmp_path / "legacy_sidecar_no_current_dest.db"
+    conn = sqlite3.connect(str(no_cur_db))
+    with conn:
+        conn.execute(
+            "CREATE TABLE transaction_ledger ("
+            "id INTEGER PRIMARY KEY, session_id TEXT, base_dir TEXT, "
+            "source_path TEXT, dest_path TEXT, status TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO transaction_ledger VALUES ("
+            "1, 's_no_cur', '/ws', 'a.pdf', 'legacy_dir/a.pdf', 'COMPLETED')"
+        )
+    conn.close()
+
+    assert count_moves_by_path(str(no_cur_db), "legacy_dir") == {"s_no_cur": 1}
+    assert len(search_moves_by_path(str(no_cur_db), "legacy_dir")["s_no_cur"]) == 1
+
+    # 3. Main transaction_ledger with destination_path
+    main_tx_db = tmp_path / "legacy_main_tx.db"
+    conn = sqlite3.connect(str(main_tx_db))
+    with conn:
+        conn.execute(
+            "CREATE TABLE transaction_ledger ("
+            "id INTEGER PRIMARY KEY, session_id TEXT, base_dir TEXT, "
+            "source_path TEXT, destination_path TEXT, step_number INTEGER, timestamp REAL)"
+        )
+        conn.execute(
+            "INSERT INTO transaction_ledger VALUES ("
+            "1, 's_main', '/ws', 'm.pdf', 'main_dir/m.pdf', 1, 1.0)"
+        )
+    conn.close()
+
+    assert count_moves_by_path(str(main_tx_db), "main_dir") == {"s_main": 1}
+    assert len(search_moves_by_path(str(main_tx_db), "main_dir")["s_main"]) == 1
+
+
+def test_canonical_moves_null_session_id_skipped_in_search_and_count(
+    tmp_path: Path,
+) -> None:
+    """Both search_moves_by_path and count_moves_by_path skip canonical moves rows with NULL session_id."""
+    for with_fts in (False, True):
+        db_path = tmp_path / f"null_sid_{'fts' if with_fts else 'plain'}.db"
+        conn = sqlite3.connect(str(db_path))
+        with conn:
+            conn.execute(
+                "CREATE TABLE sessions (session_id TEXT PRIMARY KEY, timestamp REAL, base_dir TEXT, status TEXT)"
+            )
+            conn.execute(
+                "CREATE TABLE moves ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, seq INTEGER, "
+                "src TEXT, dst TEXT, src_sha256 TEXT, size INTEGER, displaced TEXT, "
+                "state TEXT, error TEXT, created_at REAL, updated_at REAL)"
+            )
+            conn.execute(
+                "INSERT INTO sessions VALUES ('s_valid', 1700000001.0, '/ws', 'completed')"
+            )
+            conn.execute(
+                "INSERT INTO moves (session_id, seq, src, dst, state, created_at, updated_at) "
+                "VALUES (NULL, 1, '/ws/ghost_café.pdf', '/ws/Docs/ghost_café.pdf', 'done', 1.0, 1.0)"
+            )
+            conn.execute(
+                "INSERT INTO moves (session_id, seq, src, dst, state, created_at, updated_at) "
+                "VALUES ('s_valid', 1, '/ws/valid_café.pdf', '/ws/Docs/valid_café.pdf', 'done', 1.0, 1.0)"
+            )
+            if with_fts:
+                conn.execute(
+                    "CREATE VIRTUAL TABLE moves_path_fts USING fts5("
+                    "src, dst, content='moves', content_rowid='id', tokenize='trigram')"
+                )
+                conn.execute(
+                    "INSERT INTO moves_path_fts(rowid, src, dst) "
+                    "SELECT id, src, dst FROM moves"
+                )
+        conn.close()
+
+        for query, expected_counts in (
+            ("ghost", {}),
+            ("café", {"s_valid": 1}),
+            (".pdf", {"s_valid": 1}),
+        ):
+            details = search_moves_by_path(str(db_path), query)
+            counts = count_moves_by_path(str(db_path), query)
+            assert "None" not in details
+            assert "None" not in counts
+            assert counts == expected_counts
+            assert {sid: len(rows) for sid, rows in details.items()} == expected_counts
