@@ -3916,32 +3916,21 @@ class Database:
         if not cleaned:
             return
         resolved_db_path = db_path or cls._resolve_conn_db_path(conn)
-        matched_keys: set[str] = set(cleaned)
-        if table_columns(conn, "tfidf_matrix_cache"):
+        try:
             for bd in dict.fromkeys(cleaned):
                 norm_bd = bd.replace("\\", "/").rstrip("/")
-                rows = conn.execute(
+                conn.execute(
                     """
-                    SELECT DISTINCT base_dir
-                    FROM tfidf_matrix_cache
+                    DELETE FROM tfidf_matrix_cache
                     WHERE base_dir = ?
                        OR RTRIM(REPLACE(base_dir, '\\', '/'), '/') = ?
                     """,
                     (bd, norm_bd),
-                ).fetchall()
-                for (existing_bd,) in rows:
-                    if existing_bd:
-                        matched_keys.add(str(existing_bd))
-                if rows:
-                    conn.execute(
-                        """
-                        DELETE FROM tfidf_matrix_cache
-                        WHERE base_dir = ?
-                           OR RTRIM(REPLACE(base_dir, '\\', '/'), '/') = ?
-                        """,
-                        (bd, norm_bd),
-                    )
-        cls._invalidate_matrix_lru_for_db_path(resolved_db_path, matched_keys)
+                )
+        except DB_ERRORS as exc:
+            if "no such table" not in str(exc).lower():
+                raise
+        cls._invalidate_matrix_lru_for_db_path(resolved_db_path, cleaned)
 
     @classmethod
     def _invalidate_tfidf_matrix_cache_for_filepath_conn(
