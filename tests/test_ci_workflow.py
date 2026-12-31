@@ -2199,7 +2199,7 @@ def test_ci_workflow_concurrency_expression_contract():
 
 
 def test_security_and_audit_scopes_gitleaks_on_workflow_dispatch(tmp_path: Path):
-    """Verify consolidated static-checks preserves audit/actionlint steps and scopes gitleaks on workflow_dispatch and merge_group."""
+    """Verify consolidated static-checks preserves audit/actionlint steps and scopes gitleaks on push, workflow_dispatch, and merge_group."""
     import json
 
     workflow = _load_ci_workflow()
@@ -2243,7 +2243,7 @@ def test_security_and_audit_scopes_gitleaks_on_workflow_dispatch(tmp_path: Path)
     assert scope_step is not None, "Missing 'scope-gitleaks' step in static-checks"
     assert (
         scope_step.get("if")
-        == "github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group'"
+        == "github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group'"
     )
     assert scope_step.get("shell") == "python"
 
@@ -2265,7 +2265,8 @@ def test_security_and_audit_scopes_gitleaks_on_workflow_dispatch(tmp_path: Path)
     assert gitleaks_env.get("GITHUB_TOKEN") == "${{ secrets.GITHUB_TOKEN }}"
 
     expected_scoped_if = (
-        "(github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group')"
+        "(github.event_name == 'push' || github.event_name == 'workflow_dispatch'"
+        " || github.event_name == 'merge_group')"
         " && steps.scope-gitleaks.outputs.skip != 'true'"
     )
 
@@ -2442,6 +2443,60 @@ def test_security_and_audit_scopes_gitleaks_on_workflow_dispatch(tmp_path: Path)
         label="empty",
     )
     assert mg_empty_out == {"log_opts": "", "skip": "true"}
+
+    # Push event on main: multi-commit push scans before..HEAD without collapsing to -1
+    _run_git(repo_dir, "checkout", "--quiet", "main")
+    (repo_dir / "main.txt").write_text("main 3\n", encoding="utf-8")
+    _run_git(repo_dir, "add", "main.txt")
+    _run_git(repo_dir, "commit", "--quiet", "-m", "main 3")
+    main_shas.append(_run_git(repo_dir, "rev-parse", "HEAD"))
+
+    push_multi_out = run_scope_script(
+        "refs/heads/main",
+        event_name="push",
+        event_payload={"before": main_shas[0]},
+        label="multi",
+    )
+    assert push_multi_out == {
+        "log_opts": f"--no-merges {main_shas[0]}..HEAD",
+        "skip": "false",
+    }
+
+    # Push event where before == HEAD (no-op push) emits skip=true
+    push_empty_out = run_scope_script(
+        "refs/heads/main",
+        event_name="push",
+        event_payload={"before": main_shas[2]},
+        label="empty",
+    )
+    assert push_empty_out == {"log_opts": "", "skip": "true"}
+
+    # Push event with all-zero before SHA (initial push) falls back safely to -1
+    push_zero_out = run_scope_script(
+        "refs/heads/main",
+        event_name="push",
+        event_payload={"before": "0" * 40},
+        label="all_zero",
+    )
+    assert push_zero_out == {"log_opts": "-1", "skip": "false"}
+
+    # Push event with non-ancestor before SHA (force-push) falls back safely to -1
+    push_force_out = run_scope_script(
+        "refs/heads/main",
+        event_name="push",
+        event_payload={"before": feat_shas[1]},
+        label="non_ancestor",
+    )
+    assert push_force_out == {"log_opts": "-1", "skip": "false"}
+
+    # Push event with option-like before SHA falls back safely to -1
+    push_option_out = run_scope_script(
+        "refs/heads/main",
+        event_name="push",
+        event_payload={"before": "--all"},
+        label="option_like",
+    )
+    assert push_option_out == {"log_opts": "-1", "skip": "false"}
 
 
 def test_ci_heavy_tests_model_weights_cache_excludes_pyproject_toml():

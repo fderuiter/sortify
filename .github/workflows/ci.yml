@@ -109,7 +109,7 @@ jobs:
 
     - name: Scope Secret Scan Commits
       id: scope-gitleaks
-      if: github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group'
+      if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group'
       shell: python
       run: |
         import json
@@ -153,7 +153,58 @@ jobs:
         log_opts = ""
         skip = False
 
-        if ref == "refs/heads/main" and not is_merge_group:
+        if event_name == "push":
+            raw_before = payload.get("before")
+            before_sha = raw_before.strip() if isinstance(raw_before, str) else ""
+            is_valid_before = (
+                bool(before_sha)
+                and set(before_sha) != {"0"}
+                and not before_sha.startswith("-")
+            )
+            if is_valid_before:
+                verify_before = subprocess.run(
+                    ["git", "rev-parse", "--verify", f"{before_sha}^{{commit}}"],
+                    capture_output=True,
+                    text=True,
+                )
+                resolved_before = verify_before.stdout.strip()
+                is_ancestor = (
+                    verify_before.returncode == 0
+                    and bool(resolved_before)
+                    and subprocess.run(
+                        ["git", "merge-base", "--is-ancestor", resolved_before, "HEAD"],
+                        capture_output=True,
+                        text=True,
+                    ).returncode
+                    == 0
+                )
+                if is_ancestor:
+                    if resolved_before == head_sha:
+                        skip = True
+                    else:
+                        push_shas = [
+                            line.strip()
+                            for line in subprocess.check_output(
+                                [
+                                    "git",
+                                    "rev-list",
+                                    "--reverse",
+                                    "--no-merges",
+                                    f"{resolved_before}..HEAD",
+                                ],
+                                text=True,
+                            ).splitlines()
+                            if line.strip()
+                        ]
+                        if push_shas:
+                            log_opts = f"--no-merges {resolved_before}..HEAD"
+                        else:
+                            log_opts = "-1"
+                else:
+                    log_opts = "-1"
+            else:
+                log_opts = "-1"
+        elif ref == "refs/heads/main" and not is_merge_group:
             log_opts = "-1"
         elif is_merge_group:
             mg_obj = payload.get("merge_group")
@@ -231,14 +282,14 @@ jobs:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
     - name: Cache Gitleaks CLI
-      if: (github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group') && steps.scope-gitleaks.outputs.skip != 'true'
+      if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group') && steps.scope-gitleaks.outputs.skip != 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/gitleaks/v8.24.3
         key: gitleaks-cli-${{ runner.os }}-${{ runner.arch }}-v8.24.3
 
     - name: Secret Scanning Guardrails (Scoped CLI)
-      if: (github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group') && steps.scope-gitleaks.outputs.skip != 'true'
+      if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group') && steps.scope-gitleaks.outputs.skip != 'true'
       env:
         LOG_OPTS: ${{ steps.scope-gitleaks.outputs.log_opts }}
         GITLEAKS_VERSION: "8.24.3"
