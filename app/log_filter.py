@@ -1,21 +1,21 @@
-"""Global log filter to scrub sensitive user paths from log output."""
+"""Global log filter to scrub sensitive user paths, secrets, and PII/PHI from log output."""
 
 import logging
 import traceback
 
 from app.core.path_utils import scrub_user_home_paths
-from app.core.text_utils import _redact_secret_patterns
+from app.core.text_utils import scrub_pii_and_phi
 
 
 def scrub_diagnostic_text(text: str, home_dir: str | None = None) -> str:
-    """Scrub user home directory paths and sensitive credential tokens from diagnostic text."""
+    """Scrub user home directory paths, PII/PHI, and sensitive credential tokens from diagnostic text."""
     if not isinstance(text, str) or not text:
         return text
 
     text = scrub_user_home_paths(text, home_dir=home_dir)
 
-    # Delegate secret credential redaction directly to app.core.text_utils
-    text = _redact_secret_patterns(text)
+    # Delegate PII/PHI and secret credential redaction directly to app.core.text_utils
+    text = scrub_pii_and_phi(text)
 
     return text
 

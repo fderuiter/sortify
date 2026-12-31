@@ -104,7 +104,7 @@ def test_scrub_diagnostic_text_sensitive_credentials():
     assert "enc:" not in scrubbed
     assert "U2VjcmV0VG9rZW4xMjM=" not in scrubbed
     assert "super_secret" not in scrubbed
-    assert "password=[REDACTED]" in scrubbed
+    assert "[REDACTED_SECRET]" in scrubbed
 
 
 def test_write_smoke_test_error_scrubs_diagnostic_file(tmp_path, monkeypatch):
@@ -375,3 +375,160 @@ def test_cli_main_does_not_leak_log_scrubbing_filters_onto_root_logger(
             _close_tracked_log_handlers(tracked_handlers, tracked_filters)
     finally:
         root_logger.removeHandler(sentinel_handler)
+
+
+def test_scrub_diagnostic_text_redacts_all_pii_phi_categories_and_preserves_newlines():
+    from app.log_filter import scrub_diagnostic_text
+    from tests.synthetic_secrets import make_stripe_key
+
+    stripe_key = make_stripe_key()
+    fake_home = "/home/jdoe"
+    raw_lines = [
+        f"Path: {fake_home}/records/intake.pdf",
+        "Email: jane.doe@clinic.org",
+        "Phone: (555) 234-5678",
+        "SSN: 123-45-6789",
+        "Patient Name: Jane Doe",
+        "MRN: 98765432",
+        "DOB: 04/12/1985",
+        "Diagnosis: Type 2 diabetes mellitus",
+        f"Secret: token={stripe_key}",
+    ]
+    scrubbed = scrub_diagnostic_text("\n".join(raw_lines), home_dir=fake_home)
+
+    # Newline structure is preserved
+    assert len(scrubbed.splitlines()) == len(raw_lines)
+
+    # Zero plaintext leaks across home path, secret, and all 7 PII/PHI categories
+    for sensitive in (
+        fake_home,
+        "jane.doe@clinic.org",
+        "555",
+        "234-5678",
+        "123-45-6789",
+        "Jane Doe",
+        "98765432",
+        "04/12/1985",
+        "diabetes",
+        stripe_key,
+    ):
+        assert sensitive not in scrubbed
+
+    # Typed placeholders are emitted
+    assert "<USER_HOME>/records/intake.pdf" in scrubbed
+    assert "[REDACTED_EMAIL]" in scrubbed
+    assert "[REDACTED_PHONE]" in scrubbed
+    assert "[REDACTED_SSN]" in scrubbed
+    assert "[REDACTED_PHI]" in scrubbed
+    assert "[REDACTED_SECRET]" in scrubbed
+
+
+def test_log_scrubbing_filter_redacts_all_pii_phi_is_idempotent_and_exception_safe():
+    from tests.synthetic_secrets import make_github_pat
+
+    gh_pat = make_github_pat()
+    fake_home = "/home/jdoe"
+    log_filter = LogScrubbingFilter(fake_home)
+
+    # Standard record with PII/PHI across message, args, and exception
+    try:
+        raise RuntimeError(
+            f"Patient Name: Jane Doe MRN: 98765432 DOB: 04/12/1985 Diagnosis: hypertension at {fake_home}/chart.pdf"
+        )
+    except RuntimeError:
+        import sys
+
+        exc_info = sys.exc_info()
+
+    record = logging.LogRecord(
+        name="test_pii",
+        level=logging.ERROR,
+        pathname=__file__,
+        lineno=1,
+        msg="Failed for %s (email jane.doe@clinic.org, phone (555) 234-5678, SSN 123-45-6789)",
+        args=(f"{fake_home}/intake.pdf token={gh_pat}",),
+        exc_info=exc_info,
+    )
+
+    assert log_filter.filter(record) is True
+    first_msg = record.getMessage()
+    first_exc = record.exc_text or ""
+
+    # Idempotent on repeated calls
+    assert log_filter.filter(record) is True
+    assert record.getMessage() == first_msg
+    assert (record.exc_text or "") == first_exc
+
+    combined = f"{first_msg}\n{first_exc}"
+    for sensitive in (
+        fake_home,
+        "jane.doe@clinic.org",
+        "234-5678",
+        "123-45-6789",
+        "Jane Doe",
+        "98765432",
+        "04/12/1985",
+        "hypertension",
+        gh_pat,
+    ):
+        assert sensitive not in combined
+
+    assert "[REDACTED_EMAIL]" in first_msg
+    assert "[REDACTED_PHONE]" in first_msg
+    assert "[REDACTED_SSN]" in first_msg
+    assert "[REDACTED_SECRET]" in first_msg
+    assert "[REDACTED_PHI]" in first_exc
+    assert "<USER_HOME>" in combined
+
+    # Malformed record with mismatched format args must never raise
+    malformed = logging.LogRecord(
+        name="test_malformed",
+        level=logging.ERROR,
+        pathname=__file__,
+        lineno=1,
+        msg="Broken format %d %s for jane.doe@clinic.org",
+        args=("not-an-int",),
+        exc_info=None,
+    )
+    assert log_filter.filter(malformed) is True
+    assert "jane.doe@clinic.org" not in str(malformed.msg)
+    assert "[REDACTED_EMAIL]" in str(malformed.msg)
+
+
+def test_write_smoke_test_error_redacts_pii_phi(tmp_path, monkeypatch):
+    from app.main import write_smoke_test_error
+    from tests.synthetic_secrets import make_stripe_key
+
+    home = str(Path.home())
+    stripe_key = make_stripe_key()
+    diag_file = tmp_path / "smoke_test_error.txt"
+    monkeypatch.chdir(tmp_path)
+
+    err_msg = (
+        f"Crash at {home}/intake.pdf\n"
+        "Email: jane.doe@clinic.org Phone: (555) 234-5678 SSN: 123-45-6789\n"
+        "Patient Name: Jane Doe MRN: 98765432 DOB: 04/12/1985 Diagnosis: Type 2 diabetes mellitus\n"
+        f"Key: token={stripe_key}"
+    )
+    write_smoke_test_error(err_msg, include_traceback=False)
+
+    assert diag_file.exists()
+    content = diag_file.read_text(encoding="utf-8")
+    for sensitive in (
+        home,
+        "jane.doe@clinic.org",
+        "234-5678",
+        "123-45-6789",
+        "Jane Doe",
+        "98765432",
+        "04/12/1985",
+        "diabetes",
+        stripe_key,
+    ):
+        assert sensitive not in content
+    assert "<USER_HOME>/intake.pdf" in content
+    assert "[REDACTED_EMAIL]" in content
+    assert "[REDACTED_PHONE]" in content
+    assert "[REDACTED_SSN]" in content
+    assert "[REDACTED_PHI]" in content
+    assert "[REDACTED_SECRET]" in content

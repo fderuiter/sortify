@@ -1470,3 +1470,112 @@ def test_command_registry_exposes_run_diagnostics_doctor(tmp_path: Path) -> None
             assert app.screen.query_one("#btn-refresh-health", Button).has_focus
 
     asyncio.run(_test())
+
+
+def test_diagnostics_export_and_doctor_redact_all_pii_phi_categories(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Diagnostic bundle export and doctor report redact all 7 PII/PHI categories, secrets, enc:, and home paths."""
+    import app.core.downloader as dl_mod
+
+    fake_home = tmp_path / "jdoe_home"
+    fake_home.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("HOME", str(fake_home))
+
+    stripe_secret = make_stripe_key()
+    log_path = tmp_path / "pii_diag.log"
+    log_path.write_text(
+        "\n".join(
+            [
+                f"2026-05-01 INFO Scanning {fake_home}/records/chart.pdf",
+                "2026-05-01 ERROR Email jane.doe@clinic.org Phone (555) 234-5678 SSN 123-45-6789",
+                "2026-05-01 ERROR Patient Name: Jane Doe MRN: 98765432 DOB: 04/12/1985 Diagnosis: Type 2 diabetes mellitus",
+                f"2026-05-01 ERROR Auth token={stripe_secret}",
+                "2026-05-01 DEBUG secret=enc:v1:must_be_dropped",
+                "2026-05-01 INFO Clean marker line preserved",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    settings = AppSettings()
+    settings._settings_model.LOG_FILE = str(log_path)
+
+    out_file = tmp_path / "exports" / "scrubbed_pii_diag.log"
+    result = export_scrubbed_diagnostics(
+        settings=settings,
+        output_path=out_file,
+        event_title="Patient Name: Jane Doe failed intake",
+        error_summary=(
+            f"Path: {fake_home}/records/chart.pdf\n"
+            "Contact: jane.doe@clinic.org / (555) 234-5678 / SSN 123-45-6789\n"
+            "MRN: 98765432 DOB: 04/12/1985 Diagnosis: Type 2 diabetes mellitus\n"
+            "credential=enc:v1:dropped_summary_line"
+        ),
+        extra_context={
+            "patient_note": "Patient Name: Jane Doe MRN: 98765432",
+            "source_path": str(fake_home / "records" / "chart.pdf"),
+            "encrypted": "enc:v1:dropped_context",
+        },
+        home_dir=str(fake_home),
+    )
+
+    assert result.log_loaded is True
+    assert out_file.exists()
+    if os.name != "nt":
+        assert stat.S_IMODE(out_file.stat().st_mode) == 0o600
+
+    body = out_file.read_text(encoding="utf-8")
+    sensitive_tokens = (
+        str(fake_home),
+        "jane.doe@clinic.org",
+        "234-5678",
+        "123-45-6789",
+        "Jane Doe",
+        "98765432",
+        "04/12/1985",
+        "diabetes",
+        stripe_secret,
+        "enc:",
+        "must_be_dropped",
+    )
+    for token in sensitive_tokens:
+        assert token not in body
+
+    assert "<USER_HOME>" in body
+    assert "[REDACTED_EMAIL]" in body
+    assert "[REDACTED_PHONE]" in body
+    assert "[REDACTED_SSN]" in body
+    assert "[REDACTED_PHI]" in body
+    assert "[REDACTED_SECRET]" in body
+    assert "Clean marker line preserved" in body
+
+    # Doctor report also scrubs PII/PHI embedded in diagnostic probe details
+    monkeypatch.setattr(
+        dl_mod,
+        "get_ai_runtime_state",
+        lambda **_kw: {
+            "state": "fallback",
+            "badge": "Fallback",
+            "verified": False,
+            "bundle_status": "missing",
+            "onnxruntime_available": False,
+            "model_dir": str(fake_home / "models"),
+            "size_bytes": 0,
+            "detail": (
+                f"Failed loading {fake_home}/models for Patient Name: Jane Doe "
+                f"email jane.doe@clinic.org phone (555) 234-5678 SSN 123-45-6789 "
+                f"token={stripe_secret} MRN: 98765432 DOB: 04/12/1985 "
+                f"Diagnosis: Type 2 diabetes mellitus"
+            ),
+        },
+    )
+    doctor_report = collect_doctor_report(settings=settings, home_dir=str(fake_home))
+    serialized_doctor = json.dumps(doctor_report)
+    for token in sensitive_tokens:
+        assert token not in serialized_doctor
+    assert "[REDACTED_EMAIL]" in serialized_doctor
+    assert "[REDACTED_PHONE]" in serialized_doctor
+    assert "[REDACTED_SSN]" in serialized_doctor
+    assert "[REDACTED_PHI]" in serialized_doctor
+    assert "[REDACTED_SECRET]" in serialized_doctor
