@@ -332,11 +332,27 @@ class JevClassifierEngine:
                 db_path = self.db_path
 
                 def _write_delete_all():
+                    from app.core.db import _SENSITIVE_EXEMPLAR_RATINGS, Database
                     from app.core.db_conn import get_db_connection
 
+                    ratings_sql = ", ".join(
+                        f"'{r}'" for r in _SENSITIVE_EXEMPLAR_RATINGS
+                    )
                     conn = get_db_connection(db_path)
                     with conn:
+                        has_sensitive = (
+                            conn.execute(
+                                f"SELECT 1 FROM jev_classification_cache WHERE UPPER(sensitivity_rating) IN ({ratings_sql}) LIMIT 1"
+                            ).fetchone()
+                            is not None
+                        )
                         conn.execute("DELETE FROM jev_classification_cache")
+                        if has_sensitive:
+                            if conn.execute(
+                                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tfidf_matrix_cache'"
+                            ).fetchone():
+                                conn.execute("DELETE FROM tfidf_matrix_cache")
+                            Database._invalidate_matrix_lru_for_db_path(db_path, None)
 
                 if self.worker and hasattr(self.worker, "execute_write_async"):
                     self.worker.execute_write_async(_write_delete_all)
@@ -362,14 +378,26 @@ class JevClassifierEngine:
                 db_path = self.db_path
 
                 def _write_delete():
+                    from app.core.db import _SENSITIVE_EXEMPLAR_RATINGS, Database
                     from app.core.db_conn import get_db_connection
 
                     conn = get_db_connection(db_path)
                     with conn:
+                        prev_row = conn.execute(
+                            "SELECT sensitivity_rating FROM jev_classification_cache WHERE file_path = ?",
+                            (abs_path,),
+                        ).fetchone()
+                        prev_rating = (
+                            str(prev_row[0]).upper() if prev_row and prev_row[0] else ""
+                        )
                         conn.execute(
                             "DELETE FROM jev_classification_cache WHERE file_path = ?",
                             (abs_path,),
                         )
+                        if prev_rating in _SENSITIVE_EXEMPLAR_RATINGS:
+                            Database._invalidate_tfidf_matrix_cache_for_filepath_conn(
+                                conn, db_path, abs_path
+                            )
 
                 if self.worker and hasattr(self.worker, "execute_write_async"):
                     self.worker.execute_write_async(_write_delete)
@@ -452,11 +480,26 @@ class JevClassifierEngine:
             meta_str = json.dumps(result.metadata or {})
             now = time.time()
 
+            from app.core.db import _SENSITIVE_EXEMPLAR_RATINGS, Database
+
+            new_rating = str(result.sensitivity_rating or "").upper()
+            if new_rating in _SENSITIVE_EXEMPLAR_RATINGS:
+                Database._invalidate_matrix_lru_for_db_path(
+                    db_path, None, abs_filepath=abs_path
+                )
+
             def _write_upsert():
                 from app.core.db_conn import get_db_connection
 
                 conn = get_db_connection(db_path)
                 with conn:
+                    prev_row = conn.execute(
+                        "SELECT sensitivity_rating FROM jev_classification_cache WHERE file_path = ?",
+                        (abs_path,),
+                    ).fetchone()
+                    prev_rating = (
+                        str(prev_row[0]).upper() if prev_row and prev_row[0] else ""
+                    )
                     conn.execute(
                         """INSERT INTO jev_classification_cache (
                             file_path, mtime, size, category, sensitivity_rating,
@@ -491,6 +534,13 @@ class JevClassifierEngine:
                             now,
                         ),
                     )
+                    if (
+                        prev_rating in _SENSITIVE_EXEMPLAR_RATINGS
+                        or new_rating in _SENSITIVE_EXEMPLAR_RATINGS
+                    ):
+                        Database._invalidate_tfidf_matrix_cache_for_filepath_conn(
+                            conn, db_path, abs_path
+                        )
 
             if self.worker and hasattr(self.worker, "execute_write_async"):
                 self.worker.execute_write_async(_write_upsert)

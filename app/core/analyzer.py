@@ -2954,8 +2954,27 @@ class IncrementalAnalyzer:
                 ai_documents = filtered_ai_documents
 
             # Document-to-Document Content Similarity Matching Phase
+            from app.core.db import _is_exemplar_path_excluded
+
+            excluded_exemplar_paths: set[str] = set()
+            if base_dir and callable(
+                getattr(self.db, "get_excluded_exemplar_filepaths", None)
+            ):
+                raw_excluded = self.db.get_excluded_exemplar_filepaths(base_dir)
+                if isinstance(raw_excluded, (set, frozenset, list, tuple)):
+                    excluded_exemplar_paths = set(raw_excluded)
+            norm_base_dir = (
+                base_dir.replace("\\", "/").rstrip("/")
+                if excluded_exemplar_paths
+                else ""
+            )
+
             historical_docs = []
             for d in docs:
+                if excluded_exemplar_paths and _is_exemplar_path_excluded(
+                    str(d[0]), norm_base_dir, excluded_exemplar_paths
+                ):
+                    continue
                 norm_df = str(d[0]).replace("\\", "/")
                 file_hash = d[2] if len(d) > 2 else None
                 assigned_folder = _clean_verified_folder(d[3] if len(d) > 3 else None)
@@ -3107,13 +3126,23 @@ class IncrementalAnalyzer:
 
                     # Database TF-IDF Statistics Retrieval
                     cached_matrix_rows = self.db.get_tfidf_matrix_cache(base_dir)
-                    N, top_terms, doc_terms, _doc_metadata = (
-                        self.db._get_tfidf_stats_selective(
-                            base_dir,
-                            include_doc_terms=not bool(cached_matrix_rows),
-                            include_metadata=False,
+                    try:
+                        N, top_terms, doc_terms, _doc_metadata = (
+                            self.db._get_tfidf_stats_selective(
+                                base_dir,
+                                include_doc_terms=not bool(cached_matrix_rows),
+                                include_metadata=False,
+                                exclude_sensitive=True,
+                            )
                         )
-                    )
+                    except TypeError:
+                        N, top_terms, doc_terms, _doc_metadata = (
+                            self.db._get_tfidf_stats_selective(
+                                base_dir,
+                                include_doc_terms=not bool(cached_matrix_rows),
+                                include_metadata=False,
+                            )
+                        )
 
                     # Restrict vocabulary to the top 1,000 terms matching the database query constraints
                     top_terms = top_terms[:1000]

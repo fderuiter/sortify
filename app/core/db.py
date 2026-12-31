@@ -8,7 +8,7 @@ import posixpath
 import re
 import weakref
 from collections import Counter, defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -3756,14 +3756,27 @@ class Database:
                 if N == 0:
                     return 0, [], [], {}
 
-                cursor = conn.execute(
-                    f"""
-                    SELECT t.term, v.df FROM (
-                        SELECT term, SUM(tf) as total_tf FROM tfidf_doc_terms WHERE base_dir = ?{exclusion_sql} GROUP BY term
-                    ) t INNER JOIN tfidf_vocab v ON t.term = v.term WHERE v.base_dir = ? ORDER BY t.total_tf DESC LIMIT 1000
-                    """,
-                    (*base_params, base_dir),
-                )
+                if exclude_sensitive:
+                    cursor = conn.execute(
+                        f"""
+                        SELECT term, COUNT(DISTINCT filepath) as df
+                        FROM tfidf_doc_terms
+                        WHERE base_dir = ?{exclusion_sql}
+                        GROUP BY term
+                        ORDER BY SUM(tf) DESC
+                        LIMIT 1000
+                        """,
+                        base_params,
+                    )
+                else:
+                    cursor = conn.execute(
+                        """
+                        SELECT t.term, v.df FROM (
+                            SELECT term, SUM(tf) as total_tf FROM tfidf_doc_terms WHERE base_dir = ? GROUP BY term
+                        ) t INNER JOIN tfidf_vocab v ON t.term = v.term WHERE v.base_dir = ? ORDER BY t.total_tf DESC LIMIT 1000
+                        """,
+                        (base_dir, base_dir),
+                    )
                 top_terms = cursor.fetchall()
 
                 if include_doc_terms:
@@ -3791,9 +3804,9 @@ class Database:
                 if has_excluded:
                     conn.execute("DELETE FROM temp._excluded_exemplar_paths")
 
-    def get_tfidf_matrix_cache(self, base_dir: str):
-        """Retrieve pre-computed TF-IDF term weights directly from the in-memory LRU cache or cache table in under 5ms."""
-        if not base_dir:
+    def get_tfidf_matrix_cache(self, base_dir: str, exclude_sensitive: bool = True):
+        """Retrieve pre-computed sensitive-free TF-IDF term weights from the LRU cache or cache table in under 5ms."""
+        if not base_dir or not exclude_sensitive:
             return []
         cached = self.matrix_lru_cache.get(base_dir)
         if cached is not None:
@@ -3807,6 +3820,14 @@ class Database:
             )
             rows = cursor.fetchall()
             if rows:
+                excluded = self._get_excluded_exemplar_filepaths_conn(conn, base_dir)
+                if excluded:
+                    norm_base = base_dir.replace("\\", "/").rstrip("/")
+                    if any(
+                        _is_exemplar_path_excluded(row[0], norm_base, excluded)
+                        for row in rows
+                    ):
+                        return []
                 self.matrix_lru_cache.put(base_dir, rows)
             return rows
 
@@ -3820,55 +3841,211 @@ class Database:
 
         self.worker.execute_write(_write)
 
+    @staticmethod
+    def _resolve_conn_db_path(conn: Any) -> str | None:
+        """Return the main SQLite file path for ``conn``, or None for in-memory connections."""
+        try:
+            for row in conn.execute("PRAGMA database_list").fetchall():
+                if len(row) >= 3 and row[1] == "main" and row[2]:
+                    return str(row[2])
+        except DB_ERRORS:
+            return None
+        return None
+
+    @classmethod
+    def _invalidate_matrix_lru_for_db_path(
+        cls,
+        db_path: str | None,
+        base_dirs: Iterable[str] | None = None,
+        *,
+        abs_filepath: str | None = None,
+    ) -> None:
+        """Invalidate ``matrix_lru_cache`` on active Database instances matching ``db_path``."""
+        norm_db_path = (
+            os.path.normcase(os.path.abspath(str(db_path)))
+            if db_path and str(db_path) != ":memory:"
+            else None
+        )
+        norm_abs = abs_filepath.replace("\\", "/") if abs_filepath else None
+        norm_targets = (
+            {str(bd).replace("\\", "/").rstrip("/") for bd in base_dirs if bd}
+            if base_dirs is not None
+            else None
+        )
+        for instance in list(cls._active_instances):
+            inst_path = getattr(instance, "db_path", None)
+            if norm_db_path is not None:
+                if not inst_path or str(inst_path) == ":memory:":
+                    continue
+                if os.path.normcase(os.path.abspath(str(inst_path))) != norm_db_path:
+                    continue
+            lru = getattr(instance, "matrix_lru_cache", None)
+            if lru is None:
+                continue
+            if base_dirs is None and norm_abs is None:
+                lru.invalidate(None)
+                continue
+            if base_dirs is not None:
+                for bd in base_dirs:
+                    if bd:
+                        lru.invalidate(bd)
+            with lru._lock:
+                cached_keys = list(lru._cache.keys())
+            for key in cached_keys:
+                norm_key = str(key).replace("\\", "/").rstrip("/")
+                if norm_targets is not None and norm_key in norm_targets:
+                    lru.invalidate(key)
+                    continue
+                if (
+                    norm_abs is not None
+                    and norm_key
+                    and (norm_abs == norm_key or norm_abs.startswith(f"{norm_key}/"))
+                ):
+                    lru.invalidate(key)
+
+    @classmethod
+    def _invalidate_tfidf_matrix_cache_for_base_dirs_conn(
+        cls,
+        conn: Any,
+        base_dirs: Iterable[str],
+        *,
+        db_path: str | None = None,
+    ) -> None:
+        """Delete ``tfidf_matrix_cache`` rows and clear ``matrix_lru_cache`` for ``base_dirs``."""
+        cleaned = [str(bd) for bd in base_dirs if bd]
+        if not cleaned:
+            return
+        resolved_db_path = db_path or cls._resolve_conn_db_path(conn)
+        try:
+            for bd in dict.fromkeys(cleaned):
+                norm_bd = bd.replace("\\", "/").rstrip("/")
+                conn.execute(
+                    """
+                    DELETE FROM tfidf_matrix_cache
+                    WHERE base_dir = ?
+                       OR RTRIM(REPLACE(base_dir, '\\', '/'), '/') = ?
+                    """,
+                    (bd, norm_bd),
+                )
+        except DB_ERRORS as exc:
+            if "no such table" not in str(exc).lower():
+                raise
+        cls._invalidate_matrix_lru_for_db_path(resolved_db_path, cleaned)
+
+    @classmethod
+    def _invalidate_tfidf_matrix_cache_for_filepath_conn(
+        cls,
+        conn: Any,
+        db_path: str | None,
+        abs_path: str,
+    ) -> None:
+        """Invalidate ``tfidf_matrix_cache`` and ``matrix_lru_cache`` for workspaces containing ``abs_path``."""
+        if not abs_path:
+            return
+        norm_abs = abs_path.replace("\\", "/")
+        affected_base_dirs: list[str] = []
+        if table_columns(conn, "tfidf_matrix_cache"):
+            rows = conn.execute(
+                "SELECT DISTINCT base_dir FROM tfidf_matrix_cache"
+            ).fetchall()
+            for (bd,) in rows:
+                if not bd:
+                    continue
+                norm_bd = str(bd).replace("\\", "/").rstrip("/")
+                if norm_bd and (
+                    norm_abs == norm_bd or norm_abs.startswith(f"{norm_bd}/")
+                ):
+                    affected_base_dirs.append(str(bd))
+            for bd in affected_base_dirs:
+                conn.execute(
+                    "DELETE FROM tfidf_matrix_cache WHERE base_dir = ?",
+                    (bd,),
+                )
+        resolved_db_path = db_path or cls._resolve_conn_db_path(conn)
+        cls._invalidate_matrix_lru_for_db_path(
+            resolved_db_path,
+            affected_base_dirs or None,
+            abs_filepath=norm_abs,
+        )
+
     def _invalidate_tfidf_matrix_cache_conn(self, conn, base_dir: str):
         if not base_dir:
             return
         self.matrix_lru_cache.invalidate(base_dir)
-        cursor = conn.execute(
-            "SELECT 1 FROM tfidf_matrix_cache WHERE base_dir = ? LIMIT 1",
-            (base_dir,),
+        self._invalidate_tfidf_matrix_cache_for_base_dirs_conn(
+            conn, (base_dir,), db_path=self.db_path
         )
-        if cursor.fetchone() is not None:
-            conn.execute(
-                "DELETE FROM tfidf_matrix_cache WHERE base_dir = ?",
-                (base_dir,),
-            )
 
     def _update_tfidf_matrix_cache_conn(self, conn, base_dir: str):
         if not base_dir:
             return
         import math
 
-        cursor = conn.execute(
-            "SELECT COUNT(DISTINCT filepath) FROM tfidf_doc_terms WHERE base_dir = ?",
-            (base_dir,),
+        excluded = self._get_excluded_exemplar_filepaths_conn(conn, base_dir)
+        has_excluded = bool(excluded)
+        norm_base = base_dir.replace("\\", "/").rstrip("/") if has_excluded else ""
+        exclusion_sql = (
+            " AND REPLACE(filepath, '\\', '/') NOT IN "
+            "(SELECT filepath FROM temp._excluded_exemplar_paths)"
+            " AND (? || '/' || LTRIM(REPLACE(filepath, '\\', '/'), '/')) NOT IN "
+            "(SELECT filepath FROM temp._excluded_exemplar_paths)"
+            if has_excluded
+            else ""
         )
-        N = cursor.fetchone()[0] or 0
+        base_params: tuple[str, ...] = (
+            (base_dir, norm_base) if has_excluded else (base_dir,)
+        )
+
         conn.execute("DELETE FROM tfidf_matrix_cache WHERE base_dir = ?", (base_dir,))
         self.matrix_lru_cache.invalidate(base_dir)
-        if N == 0:
-            return
 
-        cursor = conn.execute(
-            """
-            SELECT t.term, v.df FROM (
-                SELECT term, SUM(tf) as total_tf FROM tfidf_doc_terms WHERE base_dir = ? GROUP BY term
-            ) t INNER JOIN tfidf_vocab v ON t.term = v.term WHERE v.base_dir = ? ORDER BY t.total_tf DESC LIMIT 1000
-            """,
-            (base_dir, base_dir),
-        )
-        top_terms = cursor.fetchall()
-        if not top_terms:
-            return
+        if has_excluded:
+            conn.execute(
+                "CREATE TEMP TABLE IF NOT EXISTS _excluded_exemplar_paths "
+                "(filepath TEXT PRIMARY KEY)"
+            )
+            conn.execute("DELETE FROM temp._excluded_exemplar_paths")
+            conn.executemany(
+                "INSERT OR IGNORE INTO temp._excluded_exemplar_paths (filepath) VALUES (?)",
+                [(p,) for p in excluded],
+            )
+        try:
+            cursor = conn.execute(
+                f"SELECT COUNT(DISTINCT filepath) FROM tfidf_doc_terms WHERE base_dir = ?{exclusion_sql}",
+                base_params,
+            )
+            N = cursor.fetchone()[0] or 0
+            if N == 0:
+                return
 
-        vocab_terms = {term for term, df in top_terms}
-        idf_weights = {term: math.log((1 + N) / (1 + df)) + 1 for term, df in top_terms}
+            cursor = conn.execute(
+                f"""
+                SELECT term, COUNT(DISTINCT filepath) as df
+                FROM tfidf_doc_terms
+                WHERE base_dir = ?{exclusion_sql}
+                GROUP BY term
+                ORDER BY SUM(tf) DESC
+                LIMIT 1000
+                """,
+                base_params,
+            )
+            top_terms = cursor.fetchall()
+            if not top_terms:
+                return
 
-        cursor = conn.execute(
-            "SELECT filepath, term, tf FROM tfidf_doc_terms WHERE base_dir = ?",
-            (base_dir,),
-        )
-        doc_terms = cursor.fetchall()
+            vocab_terms = {term for term, df in top_terms}
+            idf_weights = {
+                term: math.log((1 + N) / (1 + df)) + 1 for term, df in top_terms
+            }
+
+            cursor = conn.execute(
+                f"SELECT filepath, term, tf FROM tfidf_doc_terms WHERE base_dir = ?{exclusion_sql}",
+                base_params,
+            )
+            doc_terms = cursor.fetchall()
+        finally:
+            if has_excluded:
+                conn.execute("DELETE FROM temp._excluded_exemplar_paths")
 
         cache_rows = []
         for filepath, term, tf in doc_terms:
@@ -3950,36 +4127,35 @@ class Database:
                 )
             }
 
-    def get_excluded_exemplar_filepaths(self, base_dir: str) -> set[str]:
-        """Return normalized filepaths excluded from historical exemplars for ``base_dir``."""
+    @staticmethod
+    def _get_excluded_exemplar_filepaths_conn(conn: Any, base_dir: str) -> set[str]:
+        """Return normalized filepaths excluded from historical exemplars using an active connection."""
         if not base_dir:
             return set()
         norm_base = base_dir.replace("\\", "/").rstrip("/")
         statuses_sql = ", ".join(f"'{s}'" for s in _ACTIVE_QUARANTINE_STATUSES)
         ratings_sql = ", ".join(f"'{r}'" for r in _SENSITIVE_EXEMPLAR_RATINGS)
         excluded: set[str] = set()
-        conn = get_db_connection(self.db_path)
-        with conn:
-            qr_rows = conn.execute(
-                f"""
-                SELECT original_filepath
-                FROM quarantine_records
-                WHERE status IN ({statuses_sql})
-                  AND (
-                      base_dir = ?
-                      OR RTRIM(REPLACE(base_dir, '\\', '/'), '/') = ?
-                      OR REPLACE(original_filepath, '\\', '/') LIKE ?
-                  )
-                """,
-                (base_dir, norm_base, f"{norm_base}/%"),
-            ).fetchall()
-            jev_rows = conn.execute(
-                f"""
-                SELECT file_path
-                FROM jev_classification_cache
-                WHERE UPPER(sensitivity_rating) IN ({ratings_sql})
-                """,
-            ).fetchall()
+        qr_rows = conn.execute(
+            f"""
+            SELECT original_filepath
+            FROM quarantine_records
+            WHERE status IN ({statuses_sql})
+              AND (
+                  base_dir = ?
+                  OR RTRIM(REPLACE(base_dir, '\\', '/'), '/') = ?
+                  OR REPLACE(original_filepath, '\\', '/') LIKE ?
+              )
+            """,
+            (base_dir, norm_base, f"{norm_base}/%"),
+        ).fetchall()
+        jev_rows = conn.execute(
+            f"""
+            SELECT file_path
+            FROM jev_classification_cache
+            WHERE UPPER(sensitivity_rating) IN ({ratings_sql})
+            """,
+        ).fetchall()
 
         prefix = f"{norm_base}/" if norm_base else ""
         for (raw_path,) in (*qr_rows, *jev_rows):
@@ -3992,6 +4168,14 @@ class Database:
             elif prefix and not norm_path.startswith("/"):
                 excluded.add(f"{prefix}{norm_path}")
         return excluded
+
+    def get_excluded_exemplar_filepaths(self, base_dir: str) -> set[str]:
+        """Return normalized filepaths excluded from historical exemplars for ``base_dir``."""
+        if not base_dir:
+            return set()
+        conn = get_db_connection(self.db_path)
+        with conn:
+            return self._get_excluded_exemplar_filepaths_conn(conn, base_dir)
 
     def get_documents_by_filepaths(
         self, base_dir: str, filepaths: list[str], exclude_sensitive: bool = False
@@ -4618,6 +4802,7 @@ class Database:
                         now,
                     ),
                 )
+                self._invalidate_tfidf_matrix_cache_conn(conn, base_dir)
 
         return self.worker.execute_write(_write)
 
@@ -4655,6 +4840,7 @@ class Database:
                 rows_by_id[str(row[0])] = row[1:]
 
         default_now = time.time()
+        affected_base_dirs: set[str] = set()
         for update in updates:
             job_id = str(update["job_id"])
             status = str(update["status"])
@@ -4761,6 +4947,15 @@ class Database:
                 existing_base_dir,
                 next_base_dir_norm,
                 next_approved_hash,
+            )
+            if existing_base_dir:
+                affected_base_dirs.add(str(existing_base_dir))
+            if next_base_dir_norm:
+                affected_base_dirs.add(str(next_base_dir_norm))
+
+        if affected_base_dirs:
+            Database._invalidate_tfidf_matrix_cache_for_base_dirs_conn(
+                conn, affected_base_dirs
             )
 
     def update_quarantine_status(
