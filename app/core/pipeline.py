@@ -3791,110 +3791,23 @@ def approve_review_queue_item(
     When ``dry_run=True``, performs all status, path, and SHA-256 hash validations
     and returns the planned destination without moving files or mutating the database.
     """
-    from app.core.session import AppSession
-
-    item = db.get_review_queue_item(int(item_id))
-    validated, validation_error = _validate_review_queue_approval_item(
-        item, int(item_id), target_folder=target_folder
+    iid = int(item_id)
+    batch_res = approve_review_queue_items(
+        db,
+        [iid],
+        target_folder=target_folder,
+        settings=settings,
+        dry_run=dry_run,
     )
-    if validation_error is not None or validated is None:
-        return validation_error or {
-            "ok": False,
-            "stale": False,
-            "error": f"Review item #{item_id} failed validation.",
-        }
-
-    base_dir = validated["base_dir"]
-    rel_src = validated["rel_src"]
-    abs_src = validated["abs_src"]
-    current_hash = validated["current_hash"]
-    chosen_folder = validated["chosen_folder"]
-    planned_dest_path = validated["planned_dest_path"]
-
-    if dry_run:
-        return {
-            "ok": True,
-            "dry_run": True,
-            "stale": False,
-            "item": validated["item"],
-            "source_path": abs_src,
-            "destination_folder": chosen_folder,
-            "destination_path": planned_dest_path,
-            "session_id": None,
-        }
-
-    from app.config import AppSettings
-    from app.core.model_registry import SharedModelRegistry
-    from app.core.services import acquire_services
-
-    effective_settings = settings or AppSettings()
-
-    sensitivity_evaluator = None
-    with suppress(OSError, RuntimeError, ValueError, TypeError):
-        sensitivity_evaluator = (
-            SharedModelRegistry.get_instance().get_sensitivity_evaluator()
-        )
-    sens_meta = _evaluate_review_item_sensitivity(
-        sensitivity_evaluator, abs_src, rel_src
-    )
-
-    move_plan: dict[str, Any] = {}
-    _insert_review_item_into_move_plan(
-        move_plan, chosen_folder, rel_src, abs_src, sens_meta
-    )
-
-    lease = acquire_services(db_path=str(db.db_path))
-    session = AppSession(
-        effective_settings,
-        base_dir=base_dir,
-        store=lease.store,
-    )
-    try:
-        session.transition_to(PipelineLifecycleState.PLANNED)
-        summary = session.execute_moves(move_plan, force=True)
-    finally:
-        session.close()
-        lease.close()
-
-    if not isinstance(summary, dict) or summary.get("error"):
-        err_msg = (
-            summary.get("error")
-            if isinstance(summary, dict)
-            else "Move execution failed."
-        )
-        return {
-            "ok": False,
-            "stale": False,
-            "error": str(err_msg),
-            "item": validated["item"],
-        }
-
-    audit_records = (summary.get("audit_report") or {}).get("records") or []
-    ok, commit_spec, result = _evaluate_review_move_outcome(
-        validated,
-        audit_records,
-        summary,
-        effective_settings,
-        sens_meta["sensitivity_rating"],
-    )
-    if not ok or commit_spec is None:
-        return result
-
-    if commit_spec["record_verified_feedback"]:
-        if hasattr(db, "set_user_verified_target") and current_hash:
-            with suppress(OSError, RuntimeError, ValueError):
-                db.set_user_verified_target(base_dir, current_hash, chosen_folder)
-        if hasattr(db, "set_user_verified_target_path"):
-            with suppress(OSError, RuntimeError, ValueError):
-                db.set_user_verified_target_path(
-                    base_dir, commit_spec["filepath"], chosen_folder
-                )
-
-    updated_item = db.update_review_queue_status(
-        int(item_id), "approved", resolved_folder=commit_spec["resolved_folder"]
-    )
-    result["item"] = updated_item or validated["item"]
-    return result
+    results = batch_res.get("results") or []
+    if results:
+        return results[0]
+    return {
+        "ok": False,
+        "stale": False,
+        "item_id": iid,
+        "error": f"Review item #{iid} failed approval.",
+    }
 
 
 def approve_review_queue_items(
@@ -4008,11 +3921,11 @@ def approve_review_queue_items(
         seen_workspace_sources.add(ws_src_key)
         validated_items.append(validated)
 
-    effective_settings = settings or AppSettings()
     session_ids: list[str] = []
     pending_commits: list[dict[str, Any]] = []
 
     if validated_items and not dry_run:
+        effective_settings = settings or AppSettings()
         sensitivity_evaluator = None
         with suppress(OSError, RuntimeError, ValueError, TypeError):
             sensitivity_evaluator = (
@@ -4054,9 +3967,12 @@ def approve_review_queue_items(
             )
             try:
                 session.transition_to(PipelineLifecycleState.PLANNED)
-                summary = session.execute_moves(
-                    move_plan, force=True, cancel_check=cancel_check
-                )
+                if cancel_check is not None:
+                    summary = session.execute_moves(
+                        move_plan, force=True, cancel_check=cancel_check
+                    )
+                else:
+                    summary = session.execute_moves(move_plan, force=True)
             finally:
                 session.close()
                 lease.close()
@@ -4188,27 +4104,55 @@ def approve_review_queue_items(
     }
 
 
-def dismiss_review_queue_item(db: Any, item_id: int) -> dict[str, Any]:
-    """Mark a pending review queue item as dismissed while leaving the file in place."""
-    item = db.get_review_queue_item(int(item_id))
+def _dismiss_missing_item_result(item_id: int) -> dict[str, Any]:
+    return {
+        "ok": False,
+        "item_id": item_id,
+        "error": f"Review item #{item_id} was not found.",
+    }
+
+
+def _dismiss_non_pending_item_result(
+    item_id: int, item: dict[str, Any]
+) -> dict[str, Any]:
+    return {
+        "ok": False,
+        "item_id": item_id,
+        "error": (
+            f"Review item #{item_id} is already '{item.get('status')}' "
+            f"and cannot be dismissed."
+        ),
+        "item": item,
+    }
+
+
+def _dismiss_review_queue_item_fallback(db: Any, item_id: int) -> dict[str, Any]:
+    """Dismiss a single pending review queue item on DBs lacking batch dismissal."""
+    iid = int(item_id)
+    item = db.get_review_queue_item(iid)
     if item is None:
-        return {
-            "ok": False,
-            "error": f"Review item #{item_id} was not found.",
-        }
+        return _dismiss_missing_item_result(iid)
     if item.get("status") != "pending":
-        return {
-            "ok": False,
-            "error": (
-                f"Review item #{item_id} is already '{item.get('status')}' "
-                f"and cannot be dismissed."
-            ),
-            "item": item,
-        }
-    updated = db.update_review_queue_status(int(item_id), "dismissed")
+        return _dismiss_non_pending_item_result(iid, item)
+    updated = db.update_review_queue_status(iid, "dismissed")
     return {
         "ok": True,
+        "item_id": iid,
         "item": updated or item,
+    }
+
+
+def dismiss_review_queue_item(db: Any, item_id: int) -> dict[str, Any]:
+    """Mark a pending review queue item as dismissed while leaving the file in place."""
+    iid = int(item_id)
+    batch_res = dismiss_review_queue_items(db, [iid])
+    results = batch_res.get("results") or []
+    if results:
+        return results[0]
+    return {
+        "ok": False,
+        "item_id": iid,
+        "error": f"Failed to dismiss #{iid}",
     }
 
 
@@ -4252,21 +4196,15 @@ def dismiss_review_queue_items(
                 dismissed_ids.append(iid)
                 results.append({"ok": True, "item_id": iid, "item": updated_map[iid]})
             elif iid in non_pending_map:
-                item = non_pending_map[iid]
-                err = (
-                    f"Review item #{iid} is already '{item.get('status')}' "
-                    f"and cannot be dismissed."
-                )
+                res = _dismiss_non_pending_item_result(iid, non_pending_map[iid])
                 failed_ids.append(iid)
-                errors.append(err)
-                results.append(
-                    {"ok": False, "item_id": iid, "error": err, "item": item}
-                )
+                errors.append(str(res["error"]))
+                results.append(res)
             elif iid in missing_set:
-                err = f"Review item #{iid} was not found."
+                res = _dismiss_missing_item_result(iid)
                 failed_ids.append(iid)
-                errors.append(err)
-                results.append({"ok": False, "item_id": iid, "error": err})
+                errors.append(str(res["error"]))
+                results.append(res)
             else:
                 err = f"Failed to dismiss #{iid}"
                 failed_ids.append(iid)
@@ -4274,9 +4212,8 @@ def dismiss_review_queue_items(
                 results.append({"ok": False, "item_id": iid, "error": err})
     else:
         for iid in ordered_ids:
-            res = dismiss_review_queue_item(db, iid)
-            res_with_id = {"item_id": iid, **res}
-            results.append(res_with_id)
+            res = _dismiss_review_queue_item_fallback(db, iid)
+            results.append(res)
             if res.get("ok"):
                 dismissed_ids.append(iid)
             else:
