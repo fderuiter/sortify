@@ -2246,7 +2246,7 @@ def test_pypi_workflow_triggers_permissions_pinning_and_oidc_isolation():
     )
 
     jobs = workflow.get("jobs") or {}
-    assert set(jobs) == {"build-pypi", "publish-pypi"}
+    assert set(jobs) == {"build-pypi", "publish-pypi", "attest-pypi"}
 
     # 1. Read-only build-pypi job
     build_job = jobs["build-pypi"]
@@ -2367,12 +2367,33 @@ def test_pypi_workflow_triggers_permissions_pinning_and_oidc_isolation():
     assert smoke_run.count("sys.prefix") >= 2
 
     upload_steps = _steps_using(build_steps, "actions/upload-artifact@")
-    assert len(upload_steps) == 1
-    assert full_sha_re.match(upload_steps[0]["uses"])
-    upload_with = upload_steps[0].get("with") or {}
-    assert upload_with.get("name") == "pypi-dist"
-    assert str(upload_with.get("path", "")).rstrip("/") == "dist"
-    assert upload_with.get("if-no-files-found") == "error"
+    assert len(upload_steps) == 2
+    for upload_step in upload_steps:
+        assert full_sha_re.match(upload_step["uses"])
+        upload_with = upload_step.get("with") or {}
+        assert upload_with.get("if-no-files-found") == "error"
+        assert upload_with.get("retention-days") == 7
+
+    dist_upload = next(
+        (s for s in upload_steps if (s.get("with") or {}).get("name") == "pypi-dist"),
+        None,
+    )
+    assert dist_upload is not None
+    assert str((dist_upload.get("with") or {}).get("path", "")).rstrip("/") == "dist"
+
+    supply_chain_upload = next(
+        (
+            s
+            for s in upload_steps
+            if (s.get("with") or {}).get("name") == "pypi-supply-chain"
+        ),
+        None,
+    )
+    assert supply_chain_upload is not None
+    assert (
+        str((supply_chain_upload.get("with") or {}).get("path", "")).rstrip("/")
+        == "pypi-supply-chain"
+    )
 
     assert (
         build_steps.index(checkout_steps[0])
@@ -2381,7 +2402,8 @@ def test_pypi_workflow_triggers_permissions_pinning_and_oidc_isolation():
         < build_steps.index(build_step)
         < build_steps.index(validate_metadata_step)
         < build_steps.index(smoke_step)
-        < build_steps.index(upload_steps[0])
+        < build_steps.index(dist_upload)
+        < build_steps.index(supply_chain_upload)
     )
 
     # 2. Isolated OIDC publish-pypi job
@@ -2431,6 +2453,226 @@ def test_pypi_workflow_triggers_permissions_pinning_and_oidc_isolation():
         == "dist"
     )
     assert publish_steps.index(download_steps[0]) < publish_steps.index(pypi_steps[0])
+
+    # 3. Isolated attest-pypi job (keeps publish-pypi OIDC scope narrow)
+    attest_job = jobs["attest-pypi"]
+    assert attest_job.get("runs-on") == "ubuntu-latest"
+    assert attest_job.get("timeout-minutes") == 15
+    assert attest_job.get("needs") == ["build-pypi"]
+    assert attest_job.get("if") == "github.event_name == 'release'"
+    assert attest_job.get("permissions") == {
+        "contents": "read",
+        "id-token": "write",
+        "attestations": "write",
+    }
+
+    attest_steps = attest_job.get("steps") or []
+    for step in attest_steps:
+        uses = step.get("uses", "")
+        assert not any(action in uses for action in forbidden_uses), (
+            f"attest-pypi must not check out repo or install toolchains, found {uses!r}"
+        )
+        assert not (step.get("run") or "").strip(), (
+            f"attest-pypi must not execute shell commands, found {step.get('run')!r}"
+        )
+        assert full_sha_re.match(uses), (
+            f"attest-pypi action must be pinned to 40-char SHA, got {uses!r}"
+        )
+
+
+def test_pypi_workflow_checksums_sbom_and_attestations(tmp_path):
+    """Verify pypi.yml generates LF SHA256SUMS.txt, CycloneDX SBOM, and GitHub attestations."""
+    import hashlib
+    import re
+    import shutil
+    import subprocess
+    import sys
+
+    workflow = _load_pypi_workflow()
+    jobs = workflow.get("jobs") or {}
+    build_steps = jobs["build-pypi"]["steps"]
+
+    # 1. Checksum generation step in build-pypi
+    checksum_steps = [s for s in build_steps if "checksum" in s.get("name", "").lower()]
+    assert len(checksum_steps) == 1
+    checksum_step = checksum_steps[0]
+    assert "if" not in checksum_step
+    assert checksum_step.get("shell") == "python"
+    script = checksum_step.get("run", "")
+    assert "hashlib.sha256" in script
+    assert "${{" not in script
+
+    smoke_idx = next(
+        i
+        for i, s in enumerate(build_steps)
+        if "smoke" in s.get("name", "").lower() and "uv venv" in s.get("run", "")
+    )
+    checksum_idx = build_steps.index(checksum_step)
+
+    # 2. Anchore Syft CycloneDX SBOM step in build-pypi
+    syft_steps = _steps_using(
+        build_steps,
+        "anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56",
+    )
+    assert len(syft_steps) == 1
+    syft_step = syft_steps[0]
+    assert "if" not in syft_step
+    syft_with = syft_step.get("with") or {}
+    assert syft_with.get("path") == "dist"
+    assert "file" not in syft_with
+    assert syft_with.get("format") == "cyclonedx-json"
+    assert syft_with.get("output-file") == "pypi-supply-chain/pypi.sbom.cdx.json"
+    assert syft_with.get("upload-artifact") is False
+    assert syft_with.get("upload-release-assets") is False
+
+    # 3. Supply-chain artifact upload in build-pypi
+    supply_chain_upload = next(
+        s
+        for s in _steps_using(
+            build_steps,
+            "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+        )
+        if (s.get("with") or {}).get("name") == "pypi-supply-chain"
+    )
+    supply_chain_with = supply_chain_upload.get("with") or {}
+    assert str(supply_chain_with.get("path", "")).rstrip("/") == "pypi-supply-chain"
+    assert supply_chain_with.get("if-no-files-found") == "error"
+    assert supply_chain_with.get("retention-days") == 7
+
+    syft_idx = build_steps.index(syft_step)
+    supply_chain_upload_idx = build_steps.index(supply_chain_upload)
+    assert smoke_idx < checksum_idx < syft_idx < supply_chain_upload_idx
+
+    # 4. Execute the checksum script against fake wheel and sdist archives
+    case_dir = tmp_path / "valid"
+    dist_dir = case_dir / "dist"
+    dist_dir.mkdir(parents=True)
+    wheel_name = "smart_autosorter-0.1.0-py3-none-any.whl"
+    sdist_name = "smart_autosorter-0.1.0.tar.gz"
+    wheel_bytes = b"fake-wheel-archive-bytes"
+    sdist_bytes = b"fake-sdist-archive-bytes"
+    (dist_dir / wheel_name).write_bytes(wheel_bytes)
+    (dist_dir / sdist_name).write_bytes(sdist_bytes)
+
+    res = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=case_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr or res.stdout
+
+    # dist/ must stay clean of checksum or SBOM files for gh-action-pypi-publish
+    assert sorted(p.name for p in dist_dir.iterdir()) == sorted(
+        [wheel_name, sdist_name]
+    )
+
+    checksums_file = case_dir / "pypi-supply-chain" / "SHA256SUMS.txt"
+    assert checksums_file.is_file()
+    raw_bytes = checksums_file.read_bytes()
+    assert b"\r" not in raw_bytes
+    decoded = raw_bytes.decode("utf-8")
+    lines = decoded.splitlines(keepends=True)
+    assert len(lines) == 2
+
+    sha256_line_re = re.compile(r"^[0-9a-f]{64}  [^\r\n]+\n$")
+    for line in lines:
+        assert sha256_line_re.match(line), f"Unexpected checksum line: {line!r}"
+
+    expected_lines = [
+        f"{hashlib.sha256(payload).hexdigest().lower()}  {name}\n"
+        for name, payload in sorted(
+            [(wheel_name, wheel_bytes), (sdist_name, sdist_bytes)],
+            key=lambda item: item[0],
+        )
+    ]
+    assert lines == expected_lines
+
+    sha256sum_bin = shutil.which("sha256sum")
+    if sha256sum_bin:
+        chk = subprocess.run(
+            [sha256sum_bin, "-c", str(checksums_file)],
+            cwd=dist_dir,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert chk.returncode == 0, chk.stderr or chk.stdout
+
+    # Missing sdist must fail closed
+    incomplete_dir = tmp_path / "missing-sdist"
+    (incomplete_dir / "dist").mkdir(parents=True)
+    (incomplete_dir / "dist" / wheel_name).write_bytes(wheel_bytes)
+    bad_res = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=incomplete_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad_res.returncode != 0
+
+    # 5. attest-pypi job downloads both artifacts and mints provenance + SBOM attestations
+    attest_job = jobs["attest-pypi"]
+    assert attest_job.get("needs") == ["build-pypi"]
+    assert attest_job.get("if") == "github.event_name == 'release'"
+    assert attest_job.get("runs-on") == "ubuntu-latest"
+    assert attest_job.get("timeout-minutes") == 15
+    assert attest_job.get("permissions") == {
+        "contents": "read",
+        "id-token": "write",
+        "attestations": "write",
+    }
+
+    attest_steps = attest_job.get("steps") or []
+    download_steps = _steps_using(
+        attest_steps,
+        "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333",
+    )
+    assert len(download_steps) == 2
+    downloads_by_name = {
+        (s.get("with") or {}).get("name"): str(
+            (s.get("with") or {}).get("path", "")
+        ).rstrip("/")
+        for s in download_steps
+    }
+    assert downloads_by_name == {
+        "pypi-dist": "dist",
+        "pypi-supply-chain": "pypi-supply-chain",
+    }
+
+    prov_steps = _steps_using(
+        attest_steps,
+        "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8",
+    )
+    assert len(prov_steps) == 1
+    prov_subjects = {
+        line.strip()
+        for line in str(
+            (prov_steps[0].get("with") or {}).get("subject-path", "")
+        ).splitlines()
+        if line.strip()
+    }
+    assert prov_subjects == {"dist/*.whl", "dist/*.tar.gz"}
+
+    sbom_attest_steps = _steps_using(
+        attest_steps,
+        "actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e",
+    )
+    assert len(sbom_attest_steps) == 1
+    sbom_attest_with = sbom_attest_steps[0].get("with") or {}
+    sbom_subjects = {
+        line.strip()
+        for line in str(sbom_attest_with.get("subject-path", "")).splitlines()
+        if line.strip()
+    }
+    assert sbom_subjects == {"dist/*.whl", "dist/*.tar.gz"}
+    assert sbom_attest_with.get("sbom-path") == "pypi-supply-chain/pypi.sbom.cdx.json"
+
+    last_download_idx = max(attest_steps.index(s) for s in download_steps)
+    assert last_download_idx < attest_steps.index(prov_steps[0])
+    assert last_download_idx < attest_steps.index(sbom_attest_steps[0])
 
 
 def test_pypi_workflow_tag_version_validation_script(tmp_path):
