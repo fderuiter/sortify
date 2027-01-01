@@ -6202,7 +6202,10 @@ def test_codeql_workflow_contract() -> None:
     workflow = _load_workflow(".github/workflows/codeql.yml")
     triggers = workflow.get("on") or workflow.get(True) or {}
     assert (triggers.get("push") or {}).get("branches") == ["main"]
-    assert (triggers.get("pull_request") or {}).get("branches") == ["main"]
+    pr_trigger = triggers.get("pull_request") or {}
+    assert pr_trigger.get("types") == ["opened", "synchronize", "reopened", "closed"]
+    assert pr_trigger.get("branches") == ["main"]
+    assert (triggers.get("merge_group") or {}).get("branches") == ["main"]
     assert isinstance(triggers.get("schedule"), list) and triggers["schedule"]
     assert "workflow_dispatch" in triggers
 
@@ -6217,6 +6220,7 @@ def test_codeql_workflow_contract() -> None:
     assert set(jobs) == {"analyze"}
     analyze_job = jobs["analyze"]
     assert analyze_job.get("name") == "Analyze (${{ matrix.language }})"
+    assert analyze_job.get("if") == "github.event.action != 'closed'"
     assert analyze_job.get("runs-on") == "ubuntu-latest"
     assert analyze_job.get("timeout-minutes") is not None
     assert analyze_job.get("permissions") == {
