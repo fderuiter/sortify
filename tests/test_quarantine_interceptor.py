@@ -933,3 +933,166 @@ def test_release_quarantine_invalid_conflict_policy(session_db: Database):
         service.release_quarantine_batch(
             ["dummy_job"], conflict_policy="invalid_policy"
         )
+
+
+def test_prepare_conflict_destination_policies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify _prepare_conflict_destination handles no-collision, skip, rename, and overwrite."""
+    import unicodedata
+
+    import app.core.quarantine_interceptor as qi_mod
+
+    base_dir = tmp_path / "base"
+    target_dir = base_dir / "out"
+    staged_dir = base_dir / "_Quarantine_Staging"
+    target_dir.mkdir(parents=True)
+    staged_dir.mkdir(parents=True)
+
+    staged = staged_dir / "doc.txt"
+    staged.write_text("incoming", encoding="utf-8")
+
+    # 1. No collision -> returns candidate untouched and no displaced backup
+    missing_dest = str(target_dir / "fresh.txt")
+    dest, backup = QuarantineInterceptorService._prepare_conflict_destination(
+        job_id="qjob_fresh",
+        staged_path=str(staged),
+        candidate_dest=missing_dest,
+        target_parent=str(target_dir),
+        effective_base=str(base_dir),
+        conflict_policy="skip",
+    )
+    assert dest == missing_dest
+    assert backup is None
+
+    # 2. skip -> raises FileExistsError with exact wording
+    existing_dest = target_dir / "doc.txt"
+    existing_dest.write_text("existing", encoding="utf-8")
+    with pytest.raises(FileExistsError) as exc_info:
+        QuarantineInterceptorService._prepare_conflict_destination(
+            job_id="qjob_skip",
+            staged_path=str(staged),
+            candidate_dest=str(existing_dest),
+            target_parent=str(target_dir),
+            effective_base=str(base_dir),
+            conflict_policy="skip",
+        )
+    assert str(exc_info.value) == (
+        f"Destination file already exists: '{existing_dest}' (conflict policy: 'skip')"
+    )
+
+    # 3. rename -> unique NFC-normalized path and no displaced backup
+    nfd_name = unicodedata.normalize("NFD", "café.txt")
+    nfd_dest = target_dir / nfd_name
+    nfd_dest.write_text("existing_nfd", encoding="utf-8")
+    renamed_dest, renamed_backup = (
+        QuarantineInterceptorService._prepare_conflict_destination(
+            job_id="qjob_rename",
+            staged_path=str(staged),
+            candidate_dest=str(nfd_dest),
+            target_parent=str(target_dir),
+            effective_base=str(base_dir),
+            conflict_policy="rename",
+        )
+    )
+    assert renamed_backup is None
+    assert renamed_dest != str(nfd_dest)
+    assert renamed_dest == unicodedata.normalize("NFC", renamed_dest)
+    assert os.path.basename(renamed_dest).startswith(
+        unicodedata.normalize("NFC", "café_")
+    )
+
+    # 4. overwrite -> displaces existing file into backup dir
+    ow_dest, ow_backup = QuarantineInterceptorService._prepare_conflict_destination(
+        job_id="qjob_ow",
+        staged_path=str(staged),
+        candidate_dest=str(existing_dest),
+        target_parent=str(target_dir),
+        effective_base=str(base_dir),
+        conflict_policy="overwrite",
+    )
+    assert ow_dest == str(existing_dest)
+    assert ow_backup is not None
+    assert not existing_dest.exists()
+    assert Path(ow_backup).read_text(encoding="utf-8") == "existing"
+
+    # 5. overwrite outside effective_base + safe_relpath ValueError + backup collision fallback
+    outside_dir = tmp_path / "outside"
+    outside_dir.mkdir()
+    outside_dest = outside_dir / "shared.txt"
+    outside_dest.write_text("outside_v1", encoding="utf-8")
+    _, outside_backup_1 = QuarantineInterceptorService._prepare_conflict_destination(
+        job_id="qjob_outside",
+        staged_path=str(staged),
+        candidate_dest=str(outside_dest),
+        target_parent=str(outside_dir),
+        effective_base=str(base_dir),
+        conflict_policy="overwrite",
+    )
+    assert outside_backup_1 is not None
+    assert os.path.basename(outside_backup_1) == "shared.txt"
+
+    # Recreate outside_dest and force safe_relpath ValueError; backup collision gets unique name
+    outside_dest.write_text("outside_v2", encoding="utf-8")
+    monkeypatch.setattr(
+        qi_mod,
+        "safe_relpath",
+        lambda _p, _b: (_ for _ in ()).throw(ValueError("cross-drive")),
+    )
+    _, outside_backup_2 = QuarantineInterceptorService._prepare_conflict_destination(
+        job_id="qjob_outside",
+        staged_path=str(staged),
+        candidate_dest=str(outside_dest),
+        target_parent=str(outside_dir),
+        effective_base=str(base_dir),
+        conflict_policy="overwrite",
+    )
+    assert outside_backup_2 is not None
+    assert outside_backup_2 != outside_backup_1
+    assert Path(outside_backup_2).read_text(encoding="utf-8") == "outside_v2"
+
+
+def test_restore_displaced_backup_guards_and_error_suppression(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify _restore_displaced_backup restores missing destinations and suppresses move errors."""
+    import app.core.quarantine_interceptor as qi_mod
+
+    # 1. Restores backup when destination is absent
+    backup_file = tmp_path / "backup.txt"
+    dest_file = tmp_path / "dest.txt"
+    backup_file.write_text("original", encoding="utf-8")
+    QuarantineInterceptorService._restore_displaced_backup(
+        str(backup_file), str(dest_file)
+    )
+    assert not backup_file.exists()
+    assert dest_file.read_text(encoding="utf-8") == "original"
+
+    # 2. No-op when destination already exists (does not clobber)
+    backup_file.write_text("stale_backup", encoding="utf-8")
+    dest_file.write_text("written_dest", encoding="utf-8")
+    QuarantineInterceptorService._restore_displaced_backup(
+        str(backup_file), str(dest_file)
+    )
+    assert backup_file.read_text(encoding="utf-8") == "stale_backup"
+    assert dest_file.read_text(encoding="utf-8") == "written_dest"
+
+    # 3. No-op when backup is None or missing
+    QuarantineInterceptorService._restore_displaced_backup(None, str(dest_file))
+    QuarantineInterceptorService._restore_displaced_backup(
+        str(tmp_path / "nonexistent.txt"), str(tmp_path / "other.txt")
+    )
+
+    # 4. Suppresses OSError, RuntimeError, and ValueError from resilient_move
+    dest_file.unlink()
+    for err in (OSError("io fail"), RuntimeError("rt fail"), ValueError("val fail")):
+        monkeypatch.setattr(
+            qi_mod,
+            "resilient_move",
+            lambda _src, _dst, _err=err: (_ for _ in ()).throw(_err),
+        )
+        QuarantineInterceptorService._restore_displaced_backup(
+            str(backup_file), str(dest_file)
+        )
+    assert backup_file.exists()
+    assert not dest_file.exists()
