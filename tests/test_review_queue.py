@@ -1199,3 +1199,248 @@ def test_dismiss_review_queue_items_single_write_and_pending_guard(
         assert f1.is_file() and f2.is_file() and f3.is_file()
     finally:
         lease.close()
+
+
+def test_approve_review_queue_item_commits_atomically_and_includes_item_id(
+    tmp_path: Path, monkeypatch
+):
+    """approve_review_queue_item commits via commit_review_queue_approvals_batch and includes item_id on dry-run and errors."""
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_dir"))
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    doc = ws / "atomic_doc.txt"
+    doc.write_text("Atomic approval content", encoding="utf-8")
+
+    db_path = tmp_path / "single_atomic.db"
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    lease = acquire_services(db_path=str(db_path))
+    try:
+        db = lease.db
+        item, _ = db.upsert_review_queue_item(
+            str(ws),
+            "atomic_doc.txt",
+            compute_review_file_hash(str(doc)),
+            suggested_folder="Finance",
+            ambiguity_reason="low_similarity_outlier",
+            confidence=0.33,
+        )
+        iid = int(item["id"])
+
+        # Dry-run includes item_id and leaves file/DB untouched
+        dry_res = approve_review_queue_item(db, iid, settings=settings, dry_run=True)
+        assert dry_res["ok"] is True
+        assert dry_res["dry_run"] is True
+        assert dry_res["item_id"] == iid
+        assert doc.is_file()
+
+        # Missing-item error includes item_id
+        missing_res = approve_review_queue_item(db, 999999, settings=settings)
+        assert missing_res["ok"] is False
+        assert missing_res["item_id"] == 999999
+
+        # Execution error includes item_id
+        with patch.object(
+            AppSession,
+            "execute_moves",
+            return_value={"error": "simulated move error"},
+        ):
+            err_res = approve_review_queue_item(db, iid, settings=settings)
+        assert err_res["ok"] is False
+        assert err_res["item_id"] == iid
+        assert "simulated move error" in err_res["error"]
+
+        # Normal approval commits atomically through commit_review_queue_approvals_batch
+        with patch.object(
+            db,
+            "commit_review_queue_approvals_batch",
+            wraps=db.commit_review_queue_approvals_batch,
+        ) as mock_commit_batch:
+            res = approve_review_queue_item(db, iid, settings=settings)
+
+        assert res["ok"] is True
+        assert res["item_id"] == iid
+        assert mock_commit_batch.call_count == 1
+        assert (ws / "Finance" / "atomic_doc.txt").is_file()
+        assert db.get_review_queue_item(iid)["status"] == "approved"
+    finally:
+        lease.close()
+
+
+def test_approve_review_queue_item_mock_fallback_db_uses_resolved_folder(
+    tmp_path: Path, monkeypatch
+):
+    """approve_review_queue_item falls back cleanly on mock DBs without batch methods and passes resolved_folder."""
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_dir"))
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    doc = ws / "fallback_doc.txt"
+    doc.write_text("Fallback DB content", encoding="utf-8")
+    file_hash = compute_review_file_hash(str(doc))
+
+    class _FallbackReviewDB:
+        def __init__(self, db_path: Path) -> None:
+            self.db_path = str(db_path)
+            self.target_calls: list[tuple[str, str, str]] = []
+            self.path_calls: list[tuple[str, str, str]] = []
+            self.status_calls: list[tuple[int, str, str | None]] = []
+            self._row: dict[str, object] = {
+                "id": 7,
+                "base_dir": str(ws),
+                "source_path": "fallback_doc.txt",
+                "file_hash": file_hash,
+                "suggested_folder": "Archive/2026",
+                "status": "pending",
+            }
+
+        def get_review_queue_item(self, item_id: int):
+            return dict(self._row) if item_id == 7 else None
+
+        def set_user_verified_target(
+            self, base_dir: str, fhash: str, folder: str
+        ) -> None:
+            self.target_calls.append((base_dir, fhash, folder))
+
+        def set_user_verified_target_path(
+            self, base_dir: str, filepath: str, folder: str
+        ) -> None:
+            self.path_calls.append((base_dir, filepath, folder))
+
+        def update_review_queue_status(
+            self, item_id: int, status: str, resolved_folder: str | None = None
+        ):
+            self.status_calls.append((item_id, status, resolved_folder))
+            self._row["status"] = status
+            self._row["resolved_folder"] = resolved_folder
+            return dict(self._row)
+
+    mock_db = _FallbackReviewDB(tmp_path / "fallback.db")
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+
+    def _legacy_execute_moves(self, _move_plan, force=False):
+        assert force is True
+        dest_dir = ws / "Archive" / "2026"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest_file = dest_dir / "fallback_doc.txt"
+        doc.replace(dest_file)
+        return {
+            "session_id": "sess-fallback",
+            "audit_report": {
+                "records": [
+                    {
+                        "relative_source": "fallback_doc.txt",
+                        "source_path": str(doc),
+                        "relative_destination": "Archive/2026/fallback_doc.txt",
+                        "destination_path": str(dest_file),
+                        "status": "VERIFIED_PASS",
+                        "error": "",
+                    }
+                ]
+            },
+        }
+
+    with patch.object(AppSession, "execute_moves", _legacy_execute_moves):
+        res = approve_review_queue_item(mock_db, 7, settings=settings)
+
+    assert res["ok"] is True
+    assert res["item_id"] == 7
+    assert res["destination_folder"] == "Archive/2026"
+    assert mock_db.target_calls == [(str(ws), file_hash, "Archive/2026")]
+    assert mock_db.path_calls == [
+        (str(ws), "Archive/2026/fallback_doc.txt", "Archive/2026")
+    ]
+    assert mock_db.status_calls == [(7, "approved", "Archive/2026")]
+    assert res["item"]["status"] == "approved"
+
+
+def test_dismiss_review_queue_item_uses_batch_and_fallback_without_recursion(
+    tmp_path: Path, monkeypatch
+):
+    """dismiss_review_queue_item uses dismiss_review_queue_items_batch when present and falls back cleanly on mock DBs."""
+    from app.core.pipeline import dismiss_review_queue_items
+
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_dir"))
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    doc = ws / "dismiss_batch.txt"
+    doc.write_text("Dismiss me", encoding="utf-8")
+
+    # 1. Real DB path uses dismiss_review_queue_items_batch
+    lease = acquire_services(db_path=str(tmp_path / "dismiss_single_batch.db"))
+    try:
+        db = lease.db
+        item, _ = db.upsert_review_queue_item(
+            str(ws),
+            "dismiss_batch.txt",
+            compute_review_file_hash(str(doc)),
+            suggested_folder="Finance",
+            ambiguity_reason="low_similarity_outlier",
+            confidence=0.25,
+        )
+        iid = int(item["id"])
+
+        with patch.object(
+            db,
+            "dismiss_review_queue_items_batch",
+            wraps=db.dismiss_review_queue_items_batch,
+        ) as mock_dismiss_batch:
+            res = dismiss_review_queue_item(db, iid)
+            assert res["ok"] is True
+            assert res["item_id"] == iid
+            assert res["item"]["status"] == "dismissed"
+            assert mock_dismiss_batch.call_count == 1
+
+            # Already dismissed -> non-pending error with item_id
+            again = dismiss_review_queue_item(db, iid)
+            assert again["ok"] is False
+            assert again["item_id"] == iid
+            assert "already 'dismissed'" in again["error"]
+            assert mock_dismiss_batch.call_count == 2
+
+            # Missing item -> not found error with item_id
+            missing = dismiss_review_queue_item(db, 999999)
+            assert missing["ok"] is False
+            assert missing["item_id"] == 999999
+            assert "was not found" in missing["error"]
+    finally:
+        lease.close()
+
+    # 2. Mock DB lacking dismiss_review_queue_items_batch falls back without recursion
+    class _FallbackDismissDB:
+        def __init__(self) -> None:
+            self.rows: dict[int, dict[str, object]] = {
+                1: {"id": 1, "status": "pending", "source_path": "a.txt"},
+                2: {"id": 2, "status": "approved", "source_path": "b.txt"},
+            }
+
+        def get_review_queue_item(self, item_id: int):
+            row = self.rows.get(item_id)
+            return dict(row) if row is not None else None
+
+        def update_review_queue_status(self, item_id: int, status: str):
+            self.rows[item_id]["status"] = status
+            return dict(self.rows[item_id])
+
+    mock_db = _FallbackDismissDB()
+
+    single_ok = dismiss_review_queue_item(mock_db, 1)
+    assert single_ok["ok"] is True
+    assert single_ok["item_id"] == 1
+    assert single_ok["item"]["status"] == "dismissed"
+
+    single_non_pending = dismiss_review_queue_item(mock_db, 2)
+    assert single_non_pending["ok"] is False
+    assert single_non_pending["item_id"] == 2
+    assert "already 'approved'" in single_non_pending["error"]
+
+    single_missing = dismiss_review_queue_item(mock_db, 404)
+    assert single_missing["ok"] is False
+    assert single_missing["item_id"] == 404
+    assert "was not found" in single_missing["error"]
+
+    # Batch call against the same mock DB also succeeds without recursion
+    mock_db.rows[3] = {"id": 3, "status": "pending", "source_path": "c.txt"}
+    batch_res = dismiss_review_queue_items(mock_db, [3, 2, 404])
+    assert batch_res["ok"] is False
+    assert batch_res["dismissed_ids"] == [3]
+    assert batch_res["failed_ids"] == [2, 404]
+    assert [r["item_id"] for r in batch_res["results"]] == [3, 2, 404]
