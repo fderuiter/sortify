@@ -2082,7 +2082,7 @@ def _eval_github_actions_value(template: str, context: dict[str, object]) -> obj
 
 
 def test_ci_workflow_branch_concurrency_and_main_protection():
-    """Verify ci.yml uses PR-number concurrency matching pypi.yml/release.yml and protects main/non-PR runs."""
+    """Verify ci.yml cancels superseded pull_request and push runs while keeping merge_group and workflow_dispatch non-cancellable."""
     workflow = _load_ci_workflow()
     concurrency = workflow.get("concurrency")
     assert isinstance(concurrency, dict), "Missing top-level concurrency in ci.yml"
@@ -2097,12 +2097,12 @@ def test_ci_workflow_branch_concurrency_and_main_protection():
     assert "github.run_id" not in group
     assert (
         concurrency.get("cancel-in-progress")
-        == "${{ github.event_name == 'pull_request' }}"
+        == "${{ github.event_name == 'pull_request' || github.event_name == 'push' }}"
     )
 
 
 def test_ci_workflow_concurrency_expression_contract():
-    """Verify ci.yml concurrency group and cancel-in-progress evaluate consistently across PR, merge_group, and workflow_dispatch."""
+    """Verify ci.yml concurrency group and cancel-in-progress evaluate consistently across PR, push, merge_group, and workflow_dispatch."""
     workflow = _load_ci_workflow()
     concurrency = workflow.get("concurrency")
     assert isinstance(concurrency, dict), "Missing top-level concurrency in ci.yml"
@@ -2147,6 +2147,19 @@ def test_ci_workflow_concurrency_expression_contract():
     }
     assert _eval_github_actions_value(group_expr, pr_main_ref_context) == "ci-1585"
     assert _eval_github_actions_value(cancel_expr, pr_main_ref_context) is True
+
+    # push on refs/heads/main groups in ci-main and cancels superseded in-progress runs.
+    push_main_context: dict[str, object] = {
+        "github": {
+            "event_name": "push",
+            "ref": "refs/heads/main",
+            "head_ref": "",
+            "ref_name": "main",
+            "event": {},
+        }
+    }
+    assert _eval_github_actions_value(group_expr, push_main_context) == "ci-main"
+    assert _eval_github_actions_value(cancel_expr, push_main_context) is True
 
     # merge_group resolves to a unique queue ref group without cancelling in-progress runs.
     merge_group_ref_name = "gh-readonly-queue/main/pr-1585-56f8d8bb"
