@@ -6162,9 +6162,39 @@ def test_ci_dependency_review_job_contract() -> None:
         None,
     )
     assert review_step is not None
-    assert (review_step.get("with") or {}).get("fail-on-severity") == "moderate"
+    review_with = review_step.get("with") or {}
+    assert review_with.get("fail-on-severity") == "moderate"
+    assert review_with.get("config-file") == ".github/dependency-review-config.yml"
     assert steps.index(checkout_step) < steps.index(review_step)
     assert "dependency-review" in _needs_set(jobs["required-ci"])
+
+    config_path = Path(".github/dependency-review-config.yml")
+    assert config_path.exists(), f"Dependency review config missing: {config_path}"
+    with open(config_path, encoding="utf-8") as f:
+        review_config = yaml.safe_load(f)
+    assert isinstance(review_config, dict)
+
+    allow_licenses = review_config.get("allow-licenses")
+    assert isinstance(allow_licenses, list) and allow_licenses
+    allow_set = set(allow_licenses)
+    required_runtime_spdx = {
+        "MIT",
+        "MIT-0",
+        "MIT-CMU",
+        "0BSD",
+        "BSD-2-Clause",
+        "BSD-3-Clause",
+        "Apache-2.0",
+        "PSF-2.0",
+        "MPL-2.0",
+        "Zlib",
+        "CC0-1.0",
+        "GPL-3.0-only",
+    }
+    assert required_runtime_spdx.issubset(allow_set), (
+        f"Missing required runtime SPDX IDs: {sorted(required_runtime_spdx - allow_set)}"
+    )
+    assert "GPL-2.0-only" not in allow_set
 
 
 def test_codeql_workflow_contract() -> None:
