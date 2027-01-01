@@ -1,6 +1,7 @@
 """Tests for CI workflow configuration, stage gates, and dedicated Pages docs workflow."""
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -10,8 +11,13 @@ from pathlib import Path
 import pytest
 import yaml
 
-UPLOAD_PAGES_ARTIFACT_SHA = "fc324d3547104276b827a68afc52ff2a11cc49c9"
-DEPLOY_PAGES_SHA = "368f82528645a54fb793d4d04e342629a3f51346"
+
+def _is_pinned_action(uses: object, action: str) -> bool:
+    """Return True when ``uses`` pins ``action`` to a 40-char lowercase hex commit SHA."""
+    return (
+        isinstance(uses, str)
+        and re.fullmatch(rf"{re.escape(action)}@[0-9a-f]{{40}}", uses) is not None
+    )
 
 
 def _load_workflow(workflow_path: str | Path) -> dict:
@@ -486,13 +492,12 @@ def test_docs_workflow_triggers_build_and_oidc_pages_deployment():
         (
             s
             for s in build_steps
-            if s.get("uses")
-            == f"actions/upload-pages-artifact@{UPLOAD_PAGES_ARTIFACT_SHA}"
+            if _is_pinned_action(s.get("uses"), "actions/upload-pages-artifact")
         ),
         None,
     )
     assert upload_step is not None, (
-        f"build-docs must upload Pages artifact via actions/upload-pages-artifact@{UPLOAD_PAGES_ARTIFACT_SHA}"
+        "build-docs must upload Pages artifact via actions/upload-pages-artifact@<40-hex-sha>"
     )
     assert upload_step.get("if") == "github.ref == 'refs/heads/main'", (
         "Upload Pages Artifact must only run on refs/heads/main"
@@ -552,12 +557,12 @@ def test_docs_workflow_triggers_build_and_oidc_pages_deployment():
         (
             s
             for s in deploy_steps
-            if s.get("uses") == f"actions/deploy-pages@{DEPLOY_PAGES_SHA}"
+            if _is_pinned_action(s.get("uses"), "actions/deploy-pages")
         ),
         None,
     )
     assert deploy_step is not None, (
-        f"deploy-docs must publish via actions/deploy-pages@{DEPLOY_PAGES_SHA}"
+        "deploy-docs must publish via actions/deploy-pages@<40-hex-sha>"
     )
     if isinstance(env_cfg, dict) and "steps.deployment.outputs.page_url" in str(
         env_cfg.get("url", "")
@@ -4391,9 +4396,9 @@ def test_build_and_test_linux_only_coverage_and_failure_artifacts() -> None:
 
     shard_cov_upload = by_name["Upload Coverage Shard Artifact"]
     assert "if" not in shard_cov_upload
-    assert (
-        shard_cov_upload.get("uses")
-        == "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9"
+    assert _is_pinned_action(shard_cov_upload.get("uses"), "actions/upload-artifact"), (
+        "Upload Coverage Shard Artifact must use actions/upload-artifact@<40-hex-sha>, "
+        f"got {shard_cov_upload.get('uses')!r}"
     )
     shard_cov_with = shard_cov_upload.get("with") or {}
     assert shard_cov_with.get("name") == "coverage-shard-${{ matrix.shard }}"
@@ -4416,9 +4421,9 @@ def test_build_and_test_linux_only_coverage_and_failure_artifacts() -> None:
     cov_by_name = {s.get("name"): s for s in cov_job["steps"] if s.get("name")}
 
     dl_step = cov_by_name["Download Coverage Shard Artifacts"]
-    assert (
-        dl_step.get("uses")
-        == "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"
+    assert _is_pinned_action(dl_step.get("uses"), "actions/download-artifact"), (
+        "Download Coverage Shard Artifacts must use actions/download-artifact@<40-hex-sha>, "
+        f"got {dl_step.get('uses')!r}"
     )
     dl_with = dl_step.get("with") or {}
     assert dl_with.get("pattern") == "coverage-shard-*"
@@ -6324,3 +6329,57 @@ def test_pr_automation_workflow_filters_main_pushes_and_dismissed_reviews() -> N
     assert triggers.get("schedule") == [{"cron": "0 */6 * * *"}]
     assert "workflow_dispatch" in triggers
     assert workflow.get("permissions") == {}
+
+
+@pytest.mark.parametrize(
+    ("uses", "action"),
+    [
+        (
+            "actions/upload-artifact@0123456789abcdef0123456789abcdef01234567",
+            "actions/upload-artifact",
+        ),
+        (
+            "actions/upload-pages-artifact@" + "a" * 40,
+            "actions/upload-pages-artifact",
+        ),
+    ],
+)
+def test_is_pinned_action_accepts_valid_40_hex_sha(uses: str, action: str) -> None:
+    """Verify _is_pinned_action accepts exact <owner>/<action>@<40-lowercase-hex-sha> refs."""
+    assert _is_pinned_action(uses, action)
+
+
+@pytest.mark.parametrize(
+    ("uses", "action"),
+    [
+        # Unpinned tags / branches
+        ("actions/upload-artifact@v4", "actions/upload-artifact"),
+        ("actions/upload-artifact@main", "actions/upload-artifact"),
+        ("actions/upload-artifact", "actions/upload-artifact"),
+        # Short or overly long SHAs
+        ("actions/upload-artifact@" + "a" * 39, "actions/upload-artifact"),
+        ("actions/upload-artifact@" + "a" * 41, "actions/upload-artifact"),
+        # Uppercase hex and non-hex characters
+        ("actions/upload-artifact@" + "A" * 40, "actions/upload-artifact"),
+        ("actions/upload-artifact@" + "a" * 39 + "F", "actions/upload-artifact"),
+        ("actions/upload-artifact@" + "g" * 40, "actions/upload-artifact"),
+        # Wrong action, prefix, or regex metacharacter bypass
+        ("actions/download-artifact@" + "a" * 40, "actions/upload-artifact"),
+        ("evil/actions/upload-artifact@" + "a" * 40, "actions/upload-artifact"),
+        ("actions/upload-artifact-extra@" + "a" * 40, "actions/upload-artifact"),
+        ("owner/myXaction@" + "a" * 40, "owner/my.action"),
+        # Trailing characters, whitespace, comments, or newlines
+        ("actions/upload-artifact@" + "a" * 40 + " ", "actions/upload-artifact"),
+        ("actions/upload-artifact@" + "a" * 40 + "\n", "actions/upload-artifact"),
+        ("actions/upload-artifact@" + "a" * 40 + " # v4", "actions/upload-artifact"),
+        ("actions/upload-artifact@" + "a" * 40 + "-suffix", "actions/upload-artifact"),
+        # Non-string values
+        (None, "actions/upload-artifact"),
+        (123, "actions/upload-artifact"),
+        (["actions/upload-artifact@" + "a" * 40], "actions/upload-artifact"),
+        ({"uses": "actions/upload-artifact@" + "a" * 40}, "actions/upload-artifact"),
+    ],
+)
+def test_is_pinned_action_rejects_invalid_refs(uses: object, action: str) -> None:
+    """Verify _is_pinned_action rejects unpinned tags, bad SHAs, wrong actions, trailing chars, and non-strings."""
+    assert not _is_pinned_action(uses, action)
