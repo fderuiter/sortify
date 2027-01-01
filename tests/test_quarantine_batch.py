@@ -772,3 +772,94 @@ def test_batch_exception_manual_review_only_on_release_and_non_batch_dismiss_res
     assert reloc_res[0]["status"] == "DISMISSED"
     assert reloc_res[0]["disposition"] == "restore"
     assert os.path.exists(orig_path)
+
+
+def test_relocate_for_batch_chunk_restores_displaced_backup_on_move_error(
+    tmp_path, monkeypatch
+):
+    """_relocate_for_batch_chunk restores displaced backup and re-raises on staged move failure."""
+    import app.core.quarantine_interceptor as qi_mod
+
+    base_dir = tmp_path / "base"
+    staged_dir = base_dir / "_Quarantine_Staging"
+    base_dir.mkdir()
+    staged_dir.mkdir()
+
+    staged_file = staged_dir / "item.txt"
+    staged_file.write_text("new_staged", encoding="utf-8")
+    dest_file = base_dir / "item.txt"
+    dest_file.write_text("original_dest", encoding="utf-8")
+
+    real_move = qi_mod.resilient_move
+    move_calls = 0
+
+    def fail_second_move(src: str, dst: str) -> str:
+        nonlocal move_calls
+        move_calls += 1
+        if move_calls == 2:
+            raise OSError("simulated staged move failure")
+        return real_move(src, dst)
+
+    monkeypatch.setattr(qi_mod, "resilient_move", fail_second_move)
+
+    with pytest.raises(OSError, match="simulated staged move failure"):
+        QuarantineInterceptorService._relocate_for_batch_chunk(
+            job_id="qjob_chunk_err",
+            staged_path=str(staged_file),
+            candidate_dest=str(dest_file),
+            target_parent=str(base_dir),
+            effective_base=str(base_dir),
+            conflict_policy="overwrite",
+        )
+
+    assert move_calls == 3
+    assert staged_file.read_text(encoding="utf-8") == "new_staged"
+    assert dest_file.read_text(encoding="utf-8") == "original_dest"
+
+
+def test_rollback_chunk_relocations_continues_when_backup_restore_fails(
+    tmp_path, monkeypatch
+):
+    """_rollback_chunk_relocations suppresses backup restore errors and restores remaining entries."""
+    import app.core.quarantine_interceptor as qi_mod
+
+    backup_a = tmp_path / "backup_a.txt"
+    dest_a = tmp_path / "dest_a.txt"
+    backup_a.write_text("orig_a", encoding="utf-8")
+
+    backup_b = tmp_path / "backup_b.txt"
+    dest_b = tmp_path / "dest_b.txt"
+    backup_b.write_text("orig_b", encoding="utf-8")
+
+    real_move = qi_mod.resilient_move
+
+    def fail_for_b(src: str, dst: str) -> str:
+        if src == str(backup_b):
+            raise OSError("cannot restore b")
+        return real_move(src, dst)
+
+    monkeypatch.setattr(qi_mod, "resilient_move", fail_for_b)
+
+    QuarantineInterceptorService._rollback_chunk_relocations(
+        [
+            {
+                "staged_path": None,
+                "actual_dest": str(dest_a),
+                "moved": False,
+                "displaced_backup": str(backup_a),
+                "dest_file_path": str(dest_a),
+            },
+            {
+                "staged_path": None,
+                "actual_dest": str(dest_b),
+                "moved": False,
+                "displaced_backup": str(backup_b),
+                "dest_file_path": str(dest_b),
+            },
+        ]
+    )
+
+    assert not dest_b.exists()
+    assert backup_b.exists()
+    assert dest_a.read_text(encoding="utf-8") == "orig_a"
+    assert not backup_a.exists()

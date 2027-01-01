@@ -603,17 +603,15 @@ class QuarantineInterceptorService:
         return target_parent, os.path.join(target_parent, os.path.basename(orig_rel))
 
     @staticmethod
-    def _relocate_with_conflict_policy(
-        *,
+    def _prepare_conflict_destination(
         job_id: str,
         staged_path: str,
         candidate_dest: str,
         target_parent: str,
         effective_base: str,
         conflict_policy: str,
-        on_relocated: Callable[[str], None],
-    ) -> str:
-        """Relocate ``staged_path`` applying ``conflict_policy`` with atomic backup rollback."""
+    ) -> tuple[str, str | None]:
+        """Resolve destination path conflicts and stage any displaced overwrite backup."""
         displaced_backup: str | None = None
         dest_file_path = candidate_dest
 
@@ -647,20 +645,55 @@ class QuarantineInterceptorService:
                 displaced_backup = resilient_move(candidate_dest, backup_file_path)
                 dest_file_path = candidate_dest
 
+        return dest_file_path, displaced_backup
+
+    @staticmethod
+    def _restore_displaced_backup(
+        displaced_backup: str | None,
+        dest_file_path: str | None,
+    ) -> None:
+        """Restore a displaced overwrite backup if the destination was not written."""
+        if (
+            displaced_backup
+            and os.path.lexists(displaced_backup)
+            and dest_file_path
+            and not os.path.lexists(dest_file_path)
+        ):
+            with contextlib.suppress(OSError, RuntimeError, ValueError):
+                resilient_move(displaced_backup, dest_file_path)
+
+    @staticmethod
+    def _relocate_with_conflict_policy(
+        *,
+        job_id: str,
+        staged_path: str,
+        candidate_dest: str,
+        target_parent: str,
+        effective_base: str,
+        conflict_policy: str,
+        on_relocated: Callable[[str], None],
+    ) -> str:
+        """Relocate ``staged_path`` applying ``conflict_policy`` with atomic backup rollback."""
+        dest_file_path, displaced_backup = (
+            QuarantineInterceptorService._prepare_conflict_destination(
+                job_id=job_id,
+                staged_path=staged_path,
+                candidate_dest=candidate_dest,
+                target_parent=target_parent,
+                effective_base=effective_base,
+                conflict_policy=conflict_policy,
+            )
+        )
+
         try:
             with atomic_quarantine_relocation(
                 staged_path, dest_file_path
             ) as actual_dest:
                 on_relocated(actual_dest)
         except Exception:
-            if (
-                displaced_backup
-                and os.path.lexists(displaced_backup)
-                and dest_file_path
-                and not os.path.lexists(dest_file_path)
-            ):
-                with contextlib.suppress(OSError, RuntimeError, ValueError):
-                    resilient_move(displaced_backup, dest_file_path)
+            QuarantineInterceptorService._restore_displaced_backup(
+                displaced_backup, dest_file_path
+            )
             raise
 
         return actual_dest
@@ -817,38 +850,16 @@ class QuarantineInterceptorService:
         conflict_policy: str,
     ) -> tuple[str, dict[str, Any]]:
         """Relocate ``staged_path`` for a chunked batch and return rollback metadata."""
-        displaced_backup: str | None = None
-        dest_file_path = candidate_dest
-
-        if os.path.lexists(candidate_dest):
-            if conflict_policy == "skip":
-                err_msg = (
-                    f"Destination file already exists: '{candidate_dest}' "
-                    f"(conflict policy: 'skip')"
-                )
-                raise FileExistsError(err_msg)
-            elif conflict_policy == "rename":
-                safe_dest = get_safe_path(
-                    target_parent, os.path.basename(candidate_dest), staged_path
-                )
-                dest_file_path = unicodedata.normalize("NFC", safe_dest)
-            elif conflict_policy == "overwrite":
-                backup_dir = overwrite_backup_dir(effective_base, job_id)
-                try:
-                    rel_p = safe_relpath(candidate_dest, effective_base)
-                    if rel_p.startswith("..") or os.path.isabs(rel_p):
-                        rel_p = os.path.basename(candidate_dest)
-                except (ValueError, OSError):
-                    rel_p = os.path.basename(candidate_dest)
-                backup_file_path = os.path.join(backup_dir, rel_p)
-                os.makedirs(os.path.dirname(backup_file_path), exist_ok=True)
-                if os.path.lexists(backup_file_path):
-                    backup_file_path = get_safe_path(
-                        os.path.dirname(backup_file_path),
-                        os.path.basename(backup_file_path),
-                    )
-                displaced_backup = resilient_move(candidate_dest, backup_file_path)
-                dest_file_path = candidate_dest
+        dest_file_path, displaced_backup = (
+            QuarantineInterceptorService._prepare_conflict_destination(
+                job_id=job_id,
+                staged_path=staged_path,
+                candidate_dest=candidate_dest,
+                target_parent=target_parent,
+                effective_base=effective_base,
+                conflict_policy=conflict_policy,
+            )
+        )
 
         moved = False
         actual_dest = str(dest_file_path)
@@ -861,14 +872,9 @@ class QuarantineInterceptorService:
                 actual_dest = resilient_move(staged_path, actual_dest)
                 moved = True
         except Exception:
-            if (
-                displaced_backup
-                and os.path.lexists(displaced_backup)
-                and dest_file_path
-                and not os.path.lexists(dest_file_path)
-            ):
-                with contextlib.suppress(OSError, RuntimeError, ValueError):
-                    resilient_move(displaced_backup, dest_file_path)
+            QuarantineInterceptorService._restore_displaced_backup(
+                displaced_backup, dest_file_path
+            )
             raise
 
         return actual_dest, {
@@ -909,14 +915,9 @@ class QuarantineInterceptorService:
                         rollback_err,
                     )
 
-            if (
-                displaced_backup
-                and os.path.lexists(displaced_backup)
-                and dest_file_path
-                and not os.path.lexists(dest_file_path)
-            ):
-                with contextlib.suppress(OSError, RuntimeError, ValueError):
-                    resilient_move(displaced_backup, dest_file_path)
+            QuarantineInterceptorService._restore_displaced_backup(
+                displaced_backup, dest_file_path
+            )
 
     def _is_protected_destination(self, dest_path: str, effective_base: str) -> bool:
         """Check whether ``dest_path`` falls within any configured ``PROTECTED_PATHS``."""
