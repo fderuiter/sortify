@@ -69,6 +69,189 @@ def _normalize_extensions(extensions: Sequence[str] | None) -> list[str]:
     return cleaned
 
 
+def _resolve_initial_dir(initial_dir: str | None) -> str | None:
+    """Return the normalized absolute path if ``initial_dir`` exists on disk."""
+    if not initial_dir:
+        return None
+    raw_initial_dir = str(initial_dir).strip()
+    if not raw_initial_dir:
+        return None
+    candidate = os.path.abspath(os.path.expanduser(raw_initial_dir))
+    return candidate if os.path.isdir(candidate) else None
+
+
+def _run_powershell_dialog(
+    ps_script: str,
+    dialog_label: str,
+    exec_label: str,
+) -> str | None:
+    """Execute a Windows PowerShell dialog script and decode its Base64 UTF-8 output."""
+    cmd = [
+        "powershell",
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        ps_script,
+    ]
+
+    try:
+        res = run_background_process(
+            cmd,
+            sandbox=False,
+            capture_output=True,
+            text=True,
+            env=get_cleaned_env(),
+            startupinfo=get_subprocess_startupinfo(),
+            timeout=120,
+        )
+        if res.returncode != 0:
+            detail = (res.stderr or "").strip() or f"Exit code {res.returncode}"
+            raise NativeDialogError(
+                f"PowerShell {dialog_label} dialog failed: {detail}"
+            )
+
+        encoded_output = (res.stdout or "").strip()
+        if not encoded_output:
+            return None
+        return decode_base64_to_path(encoded_output)
+    except NativeDialogError:
+        raise
+    except (
+        OSError,
+        subprocess.SubprocessError,
+        UnicodeError,
+        binascii.Error,
+        ValueError,
+    ) as exc:
+        raise NativeDialogError(
+            f"Failed to execute native {exec_label} selection: {exc}"
+        ) from exc
+
+
+def _run_osascript_dialog(
+    verb: str,
+    prompt: str,
+    dialog_label: str,
+    initial_dir: str | None = None,
+    default_filename: str | None = None,
+) -> str | None:
+    """Execute a macOS ``osascript`` file or folder picker with argv-safe options."""
+    script_args: list[str] = []
+    clauses: list[str] = [f'with prompt "{prompt}"']
+    if initial_dir:
+        script_args.append(initial_dir)
+        clauses.append(
+            f"default location (POSIX file (item {len(script_args)} of argv))"
+        )
+    if default_filename:
+        script_args.append(default_filename)
+        clauses.append(f"default name (item {len(script_args)} of argv)")
+
+    clause_str = " ".join(clauses)
+    if script_args:
+        cmd = [
+            "osascript",
+            "-e",
+            (f"on run argv\n    POSIX path of ({verb} {clause_str})\nend run"),
+            "--",
+            *script_args,
+        ]
+    else:
+        cmd = [
+            "osascript",
+            "-e",
+            f"POSIX path of ({verb} {clause_str})",
+        ]
+
+    try:
+        res = run_background_process(
+            cmd,
+            sandbox=False,
+            capture_output=True,
+            text=True,
+            env=get_cleaned_env(),
+            timeout=60,
+        )
+        if res.returncode == 0:
+            chosen = (res.stdout or "").strip()
+            return chosen or None
+        stderr_text = (res.stderr or "").strip()
+        stderr_lower = stderr_text.lower()
+        if "user canceled" in stderr_lower or "-128" in stderr_lower:
+            return None
+        raise NativeDialogError(
+            f"macOS native {dialog_label} dialog failed: "
+            f"{stderr_text or f'Exit code {res.returncode}'}"
+        )
+    except NativeDialogError:
+        raise
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise NativeDialogError(
+            f"macOS native {dialog_label} dialog failed: {exc}"
+        ) from exc
+
+
+def _run_zenity_dialog(
+    extra_args: Sequence[str],
+    title: str,
+    dialog_label: str,
+    initial_dir: str | None = None,
+    default_filename: str | None = None,
+    extensions: Sequence[str] = (),
+) -> str | None:
+    """Execute a Linux ``zenity`` file or folder selection dialog."""
+    cmd = [
+        "zenity",
+        "--file-selection",
+        *extra_args,
+        f"--title={title}",
+    ]
+    if initial_dir and default_filename:
+        cmd.append(f"--filename={os.path.join(initial_dir, default_filename)}")
+    elif initial_dir:
+        norm_dir = initial_dir.rstrip(os.sep) + os.sep
+        cmd.append(f"--filename={norm_dir}")
+    elif default_filename:
+        cmd.append(f"--filename={default_filename}")
+    if extensions:
+        patterns = " ".join(f"*{ext}" for ext in extensions)
+        cmd.append(f"--file-filter=Rule Files ({patterns}) | {patterns}")
+        cmd.append("--file-filter=All Files | *")
+
+    try:
+        res = run_background_process(
+            cmd,
+            sandbox=False,
+            capture_output=True,
+            text=True,
+            env=get_cleaned_env(),
+            timeout=60,
+        )
+        if res.returncode == 0:
+            chosen = (res.stdout or "").strip()
+            return chosen or None
+        stderr_text = (res.stderr or "").strip()
+        stderr_lower = stderr_text.lower()
+        is_display_error = (
+            "cannot open display" in stderr_lower
+            or "unable to init server" in stderr_lower
+        )
+        if res.returncode == 1 and not is_display_error:
+            return None
+        raise NativeDialogError(
+            f"Linux native {dialog_label} dialog failed: "
+            f"{stderr_text or f'Exit code {res.returncode}'}"
+        )
+    except NativeDialogError:
+        raise
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise NativeDialogError(
+            f"Linux native {dialog_label} dialog failed: {exc}"
+        ) from exc
+
+
 def select_native_directory_powershell(
     initial_dir: str | None = None,
 ) -> str | None:
@@ -113,57 +296,7 @@ def select_native_directory_powershell(
         "}"
     )
 
-    cmd = [
-        "powershell",
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-Command",
-        ps_script,
-    ]
-
-    try:
-        # Sanitize PyInstaller environment variables
-        env = get_cleaned_env()
-        startupinfo = get_subprocess_startupinfo()
-
-        res = run_background_process(
-            cmd,
-            sandbox=False,
-            capture_output=True,
-            text=True,
-            env=env,
-            startupinfo=startupinfo,
-            timeout=120,
-        )
-
-        if res.returncode != 0:
-            err_msg = (
-                res.stderr.strip() if res.stderr else f"Exit code {res.returncode}"
-            )
-            raise NativeDialogError(f"PowerShell folder dialog failed: {err_msg}")
-
-        b64_output = res.stdout.strip()
-        if not b64_output:
-            # User cancelled selection
-            return None
-
-        decoded_path = decode_base64_to_path(b64_output)
-        return decoded_path
-
-    except NativeDialogError:
-        raise
-    except (
-        OSError,
-        subprocess.SubprocessError,
-        UnicodeError,
-        binascii.Error,
-        ValueError,
-    ) as exc:
-        raise NativeDialogError(
-            f"Failed to execute native directory selection: {exc}"
-        ) from exc
+    return _run_powershell_dialog(ps_script, "folder", "directory")
 
 
 def select_native_directory(initial_dir: str | None = None) -> str | None:
@@ -192,100 +325,23 @@ def select_native_directory(initial_dir: str | None = None) -> str | None:
     if sys.platform == "win32":
         return select_native_directory_powershell(initial_dir)
 
-    env = get_cleaned_env()
-    resolved_initial_dir: str | None = None
-    if initial_dir:
-        raw_initial_dir = str(initial_dir).strip()
-        if raw_initial_dir:
-            candidate = os.path.abspath(os.path.expanduser(raw_initial_dir))
-            if os.path.isdir(candidate):
-                resolved_initial_dir = candidate
+    resolved_initial_dir = _resolve_initial_dir(initial_dir)
 
     if sys.platform == "darwin":
-        if resolved_initial_dir:
-            cmd = [
-                "osascript",
-                "-e",
-                (
-                    "on run argv\n"
-                    '    POSIX path of (choose folder with prompt "Select Target Directory" '
-                    "default location (POSIX file (item 1 of argv)))\n"
-                    "end run"
-                ),
-                "--",
-                resolved_initial_dir,
-            ]
-        else:
-            cmd = [
-                "osascript",
-                "-e",
-                'POSIX path of (choose folder with prompt "Select Target Directory")',
-            ]
-        try:
-            res = run_background_process(
-                cmd,
-                sandbox=False,
-                capture_output=True,
-                text=True,
-                env=env,
-                timeout=60,
-            )
-            if res.returncode == 0:
-                chosen = res.stdout.strip()
-                return chosen or None
-            stderr_text = (res.stderr or "").strip()
-            stderr_lower = stderr_text.lower()
-            if "user canceled" in stderr_lower or "-128" in stderr_lower:
-                return None
-            raise NativeDialogError(
-                f"macOS native folder dialog failed: {stderr_text or f'Exit code {res.returncode}'}"
-            )
-        except NativeDialogError:
-            raise
-        except (OSError, subprocess.SubprocessError, ValueError) as exc:
-            raise NativeDialogError(
-                f"macOS native folder dialog failed: {exc}"
-            ) from exc
+        return _run_osascript_dialog(
+            verb="choose folder",
+            prompt="Select Target Directory",
+            dialog_label="folder",
+            initial_dir=resolved_initial_dir,
+        )
 
     if sys.platform == "linux":
-        cmd = [
-            "zenity",
-            "--file-selection",
-            "--directory",
-            "--title=Select Target Directory",
-        ]
-        if resolved_initial_dir:
-            norm_dir = resolved_initial_dir.rstrip(os.sep) + os.sep
-            cmd.append(f"--filename={norm_dir}")
-        try:
-            res = run_background_process(
-                cmd,
-                sandbox=False,
-                capture_output=True,
-                text=True,
-                env=env,
-                timeout=60,
-            )
-            if res.returncode == 0:
-                chosen = res.stdout.strip()
-                return chosen or None
-            stderr_text = (res.stderr or "").strip()
-            stderr_lower = stderr_text.lower()
-            is_display_error = (
-                "cannot open display" in stderr_lower
-                or "unable to init server" in stderr_lower
-            )
-            if res.returncode == 1 and not is_display_error:
-                return None
-            raise NativeDialogError(
-                f"Linux native folder dialog failed: {stderr_text or f'Exit code {res.returncode}'}"
-            )
-        except NativeDialogError:
-            raise
-        except (OSError, subprocess.SubprocessError, ValueError) as exc:
-            raise NativeDialogError(
-                f"Linux native folder dialog failed: {exc}"
-            ) from exc
+        return _run_zenity_dialog(
+            extra_args=("--directory",),
+            title="Select Target Directory",
+            dialog_label="folder",
+            initial_dir=resolved_initial_dir,
+        )
 
     raise NativeDialogError(
         f"Native folder selection not supported on platform '{sys.platform}'"
@@ -353,46 +409,7 @@ def select_native_file_powershell(
         "}"
     )
 
-    cmd = [
-        "powershell",
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-Command",
-        ps_script,
-    ]
-
-    try:
-        res = run_background_process(
-            cmd,
-            sandbox=False,
-            capture_output=True,
-            text=True,
-            env=get_cleaned_env(),
-            startupinfo=get_subprocess_startupinfo(),
-            timeout=120,
-        )
-        if res.returncode != 0:
-            detail = res.stderr.strip() if res.stderr else f"Exit code {res.returncode}"
-            raise NativeDialogError(f"PowerShell file dialog failed: {detail}")
-
-        encoded_file = res.stdout.strip()
-        if not encoded_file:
-            return None
-        return decode_base64_to_path(encoded_file)
-    except NativeDialogError:
-        raise
-    except (
-        OSError,
-        subprocess.SubprocessError,
-        UnicodeError,
-        binascii.Error,
-        ValueError,
-    ) as exc:
-        raise NativeDialogError(
-            f"Failed to execute native file selection: {exc}"
-        ) from exc
+    return _run_powershell_dialog(ps_script, "file", "file")
 
 
 def select_native_file(
@@ -431,70 +448,24 @@ def select_native_file(
             extensions=clean_exts,
         )
 
-    env = get_cleaned_env()
+    resolved_initial_dir = _resolve_initial_dir(initial_dir)
 
     if sys.platform == "darwin":
-        script = f'POSIX path of (choose file with prompt "{safe_title}")'
-        try:
-            res = run_background_process(
-                ["osascript", "-e", script],
-                sandbox=False,
-                capture_output=True,
-                text=True,
-                env=env,
-                timeout=60,
-            )
-            if res.returncode == 0:
-                chosen = res.stdout.strip()
-                return chosen or None
-            stderr_lower = (res.stderr or "").lower()
-            if "user canceled" in stderr_lower or "-128" in stderr_lower:
-                return None
-            raise NativeDialogError(
-                f"macOS native file dialog failed: {res.stderr.strip() or f'Exit code {res.returncode}'}"
-            )
-        except NativeDialogError:
-            raise
-        except (OSError, subprocess.SubprocessError, ValueError) as exc:
-            raise NativeDialogError(f"macOS native file dialog failed: {exc}") from exc
+        return _run_osascript_dialog(
+            verb="choose file",
+            prompt=safe_title,
+            dialog_label="file",
+            initial_dir=resolved_initial_dir,
+        )
 
     if sys.platform == "linux":
-        zenity_cmd = [
-            "zenity",
-            "--file-selection",
-            f"--title={safe_title}",
-        ]
-        if initial_dir:
-            norm_dir = os.path.abspath(initial_dir).rstrip(os.sep) + os.sep
-            zenity_cmd.append(f"--filename={norm_dir}")
-        if clean_exts:
-            patterns = " ".join(f"*{ext}" for ext in clean_exts)
-            zenity_cmd.append(f"--file-filter=Rule Files ({patterns}) | {patterns}")
-            zenity_cmd.append("--file-filter=All Files | *")
-
-        try:
-            res = run_background_process(
-                zenity_cmd,
-                sandbox=False,
-                capture_output=True,
-                text=True,
-                env=env,
-                timeout=60,
-            )
-            if res.returncode == 0:
-                chosen = res.stdout.strip()
-                return chosen or None
-            if res.returncode == 1 and not (
-                res.stderr and "cannot open display" in res.stderr.lower()
-            ):
-                return None
-            raise NativeDialogError(
-                f"Linux native file dialog failed: {res.stderr.strip() or f'Exit code {res.returncode}'}"
-            )
-        except NativeDialogError:
-            raise
-        except (OSError, subprocess.SubprocessError, ValueError) as exc:
-            raise NativeDialogError(f"Linux native file dialog failed: {exc}") from exc
+        return _run_zenity_dialog(
+            extra_args=(),
+            title=safe_title,
+            dialog_label="file",
+            initial_dir=resolved_initial_dir,
+            extensions=clean_exts,
+        )
 
     raise NativeDialogError(
         f"Native file selection not supported on platform '{sys.platform}'"
@@ -577,46 +548,7 @@ def select_native_save_file_powershell(
         "}"
     )
 
-    cmd = [
-        "powershell",
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-Command",
-        ps_script,
-    ]
-
-    try:
-        res = run_background_process(
-            cmd,
-            sandbox=False,
-            capture_output=True,
-            text=True,
-            env=get_cleaned_env(),
-            startupinfo=get_subprocess_startupinfo(),
-            timeout=120,
-        )
-        if res.returncode != 0:
-            detail = res.stderr.strip() if res.stderr else f"Exit code {res.returncode}"
-            raise NativeDialogError(f"PowerShell save dialog failed: {detail}")
-
-        encoded_file = res.stdout.strip()
-        if not encoded_file:
-            return None
-        return decode_base64_to_path(encoded_file)
-    except NativeDialogError:
-        raise
-    except (
-        OSError,
-        subprocess.SubprocessError,
-        UnicodeError,
-        binascii.Error,
-        ValueError,
-    ) as exc:
-        raise NativeDialogError(
-            f"Failed to execute native save file selection: {exc}"
-        ) from exc
+    return _run_powershell_dialog(ps_script, "save", "save file")
 
 
 def select_native_save_file(
@@ -662,118 +594,26 @@ def select_native_save_file(
             extensions=clean_exts if extensions is not None else None,
         )
 
-    env = get_cleaned_env()
-    resolved_initial_dir: str | None = None
-    if initial_dir:
-        raw_initial_dir = str(initial_dir).strip()
-        if raw_initial_dir:
-            candidate = os.path.abspath(os.path.expanduser(raw_initial_dir))
-            if os.path.isdir(candidate):
-                resolved_initial_dir = candidate
+    resolved_initial_dir = _resolve_initial_dir(initial_dir)
 
     if sys.platform == "darwin":
-        script_args: list[str] = []
-        clauses: list[str] = [f'with prompt "{safe_title}"']
-        if resolved_initial_dir:
-            script_args.append(resolved_initial_dir)
-            clauses.append(
-                f"default location (POSIX file (item {len(script_args)} of argv))"
-            )
-        if clean_filename:
-            script_args.append(clean_filename)
-            clauses.append(f"default name (item {len(script_args)} of argv)")
-        clause_str = " ".join(clauses)
-        if script_args:
-            cmd = [
-                "osascript",
-                "-e",
-                (
-                    "on run argv\n"
-                    f"    POSIX path of (choose file name {clause_str})\n"
-                    "end run"
-                ),
-                "--",
-                *script_args,
-            ]
-        else:
-            cmd = [
-                "osascript",
-                "-e",
-                f"POSIX path of (choose file name {clause_str})",
-            ]
-        try:
-            res = run_background_process(
-                cmd,
-                sandbox=False,
-                capture_output=True,
-                text=True,
-                env=env,
-                timeout=60,
-            )
-            if res.returncode == 0:
-                chosen = res.stdout.strip()
-                return chosen or None
-            stderr_text = (res.stderr or "").strip()
-            stderr_lower = stderr_text.lower()
-            if "user canceled" in stderr_lower or "-128" in stderr_lower:
-                return None
-            raise NativeDialogError(
-                f"macOS native save dialog failed: {stderr_text or f'Exit code {res.returncode}'}"
-            )
-        except NativeDialogError:
-            raise
-        except (OSError, subprocess.SubprocessError, ValueError) as exc:
-            raise NativeDialogError(f"macOS native save dialog failed: {exc}") from exc
+        return _run_osascript_dialog(
+            verb="choose file name",
+            prompt=safe_title,
+            dialog_label="save",
+            initial_dir=resolved_initial_dir,
+            default_filename=clean_filename or None,
+        )
 
     if sys.platform == "linux":
-        zenity_cmd = [
-            "zenity",
-            "--file-selection",
-            "--save",
-            "--confirm-overwrite",
-            f"--title={safe_title}",
-        ]
-        if resolved_initial_dir and clean_filename:
-            zenity_cmd.append(
-                f"--filename={os.path.join(resolved_initial_dir, clean_filename)}"
-            )
-        elif resolved_initial_dir:
-            norm_dir = resolved_initial_dir.rstrip(os.sep) + os.sep
-            zenity_cmd.append(f"--filename={norm_dir}")
-        elif clean_filename:
-            zenity_cmd.append(f"--filename={clean_filename}")
-        if clean_exts:
-            patterns = " ".join(f"*{ext}" for ext in clean_exts)
-            zenity_cmd.append(f"--file-filter=Rule Files ({patterns}) | {patterns}")
-            zenity_cmd.append("--file-filter=All Files | *")
-
-        try:
-            res = run_background_process(
-                zenity_cmd,
-                sandbox=False,
-                capture_output=True,
-                text=True,
-                env=env,
-                timeout=60,
-            )
-            if res.returncode == 0:
-                chosen = res.stdout.strip()
-                return chosen or None
-            stderr_text = (res.stderr or "").strip()
-            stderr_lower = stderr_text.lower()
-            is_display_error = (
-                "cannot open display" in stderr_lower
-                or "unable to init server" in stderr_lower
-            )
-            if res.returncode == 1 and not is_display_error:
-                return None
-            raise NativeDialogError(
-                f"Linux native save dialog failed: {stderr_text or f'Exit code {res.returncode}'}"
-            )
-        except NativeDialogError:
-            raise
-        except (OSError, subprocess.SubprocessError, ValueError) as exc:
-            raise NativeDialogError(f"Linux native save dialog failed: {exc}") from exc
+        return _run_zenity_dialog(
+            extra_args=("--save", "--confirm-overwrite"),
+            title=safe_title,
+            dialog_label="save",
+            initial_dir=resolved_initial_dir,
+            default_filename=clean_filename or None,
+            extensions=clean_exts,
+        )
 
     raise NativeDialogError(
         f"Native save file selection not supported on platform '{sys.platform}'"
