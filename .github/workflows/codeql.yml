@@ -4,6 +4,9 @@ on:
   push:
     branches: [ main ]
   pull_request:
+    types: [opened, synchronize, reopened, closed]
+    branches: [ main ]
+  merge_group:
     branches: [ main ]
   schedule:
     - cron: '23 4 * * 1'
@@ -19,6 +22,7 @@ permissions: {}
 jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
+    if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
