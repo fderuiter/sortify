@@ -281,7 +281,7 @@ jobs:
               digest = hasher.hexdigest().lower()
               checksum_lines.append(f"{digest}  {artifact_path.name}\n")
 
-          checksum_path = supply_chain_dir / "SHA256SUMS.txt"
+          checksum_path = supply_chain_dir / "pypi-SHA256SUMS.txt"
           with checksum_path.open("w", encoding="utf-8", newline="\n") as out:
               out.writelines(checksum_lines)
 
@@ -335,10 +335,11 @@ jobs:
 
   attest-pypi:
     name: Attest PyPI Distributions
-    needs: [build-pypi]
-    if: github.event_name == 'release'
+    needs: [publish-pypi]
+    if: success() && github.event_name == 'release'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    environment: pypi
     permissions:
       contents: read
       id-token: write
@@ -370,3 +371,28 @@ jobs:
             dist/*.whl
             dist/*.tar.gz
           sbom-path: pypi-supply-chain/pypi.sbom.cdx.json
+
+  upload-pypi-release-assets:
+    name: Upload PyPI Supply-Chain Release Assets
+    needs: [attest-pypi]
+    if: success() && github.event_name == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download supply-chain artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pypi-supply-chain
+          path: pypi-supply-chain/
+
+      - name: Attach PyPI supply-chain assets to GitHub Release
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        with:
+          tag_name: ${{ github.event.release.tag_name }}
+          files: |
+            pypi-supply-chain/pypi-SHA256SUMS.txt
+            pypi-supply-chain/pypi.sbom.cdx.json
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -2246,7 +2246,12 @@ def test_pypi_workflow_triggers_permissions_pinning_and_oidc_isolation():
     )
 
     jobs = workflow.get("jobs") or {}
-    assert set(jobs) == {"build-pypi", "publish-pypi", "attest-pypi"}
+    assert set(jobs) == {
+        "build-pypi",
+        "publish-pypi",
+        "attest-pypi",
+        "upload-pypi-release-assets",
+    }
 
     # 1. Read-only build-pypi job
     build_job = jobs["build-pypi"]
@@ -2454,12 +2459,17 @@ def test_pypi_workflow_triggers_permissions_pinning_and_oidc_isolation():
     )
     assert publish_steps.index(download_steps[0]) < publish_steps.index(pypi_steps[0])
 
-    # 3. Isolated attest-pypi job (keeps publish-pypi OIDC scope narrow)
+    # 3. Isolated attest-pypi job (gated on publish-pypi and pypi environment)
     attest_job = jobs["attest-pypi"]
     assert attest_job.get("runs-on") == "ubuntu-latest"
     assert attest_job.get("timeout-minutes") == 15
-    assert attest_job.get("needs") == ["build-pypi"]
-    assert attest_job.get("if") == "github.event_name == 'release'"
+    assert attest_job.get("needs") == ["publish-pypi"]
+    assert attest_job.get("if") == "success() && github.event_name == 'release'"
+    attest_env_cfg = attest_job.get("environment")
+    if isinstance(attest_env_cfg, dict):
+        assert attest_env_cfg.get("name") == "pypi"
+    else:
+        assert attest_env_cfg == "pypi"
     assert attest_job.get("permissions") == {
         "contents": "read",
         "id-token": "write",
@@ -2479,9 +2489,59 @@ def test_pypi_workflow_triggers_permissions_pinning_and_oidc_isolation():
             f"attest-pypi action must be pinned to 40-char SHA, got {uses!r}"
         )
 
+    # 4. Isolated upload-pypi-release-assets job (contents: write only, no OIDC/attestation perms)
+    upload_assets_job = jobs["upload-pypi-release-assets"]
+    assert upload_assets_job.get("runs-on") == "ubuntu-latest"
+    assert upload_assets_job.get("timeout-minutes") == 15
+    assert upload_assets_job.get("needs") == ["attest-pypi"]
+    assert upload_assets_job.get("if") == "success() && github.event_name == 'release'"
+    assert upload_assets_job.get("permissions") == {"contents": "write"}
+
+    upload_assets_steps = upload_assets_job.get("steps") or []
+    for step in upload_assets_steps:
+        uses = step.get("uses", "")
+        assert not any(action in uses for action in forbidden_uses), (
+            f"upload-pypi-release-assets must not check out repo or install toolchains, found {uses!r}"
+        )
+        assert not (step.get("run") or "").strip(), (
+            f"upload-pypi-release-assets must not execute shell commands, found {step.get('run')!r}"
+        )
+        assert full_sha_re.match(uses), (
+            f"upload-pypi-release-assets action must be pinned to 40-char SHA, got {uses!r}"
+        )
+
+    upload_assets_downloads = _steps_using(
+        upload_assets_steps, "actions/download-artifact@"
+    )
+    assert len(upload_assets_downloads) == 1
+    assert (upload_assets_downloads[0].get("with") or {}).get(
+        "name"
+    ) == "pypi-supply-chain"
+    assert (
+        str((upload_assets_downloads[0].get("with") or {}).get("path", "")).rstrip("/")
+        == "pypi-supply-chain"
+    )
+
+    gh_release_steps = _steps_using(upload_assets_steps, "softprops/action-gh-release@")
+    assert len(gh_release_steps) == 1
+    gh_release_with = gh_release_steps[0].get("with") or {}
+    assert gh_release_with.get("tag_name") == "${{ github.event.release.tag_name }}"
+    release_files = {
+        line.strip()
+        for line in str(gh_release_with.get("files", "")).splitlines()
+        if line.strip()
+    }
+    assert release_files == {
+        "pypi-supply-chain/pypi-SHA256SUMS.txt",
+        "pypi-supply-chain/pypi.sbom.cdx.json",
+    }
+    assert upload_assets_steps.index(
+        upload_assets_downloads[0]
+    ) < upload_assets_steps.index(gh_release_steps[0])
+
 
 def test_pypi_workflow_checksums_sbom_and_attestations(tmp_path):
-    """Verify pypi.yml generates LF SHA256SUMS.txt, CycloneDX SBOM, and GitHub attestations."""
+    """Verify pypi.yml generates LF pypi-SHA256SUMS.txt, CycloneDX SBOM, GitHub attestations, and release assets."""
     import hashlib
     import re
     import shutil
@@ -2568,7 +2628,7 @@ def test_pypi_workflow_checksums_sbom_and_attestations(tmp_path):
         [wheel_name, sdist_name]
     )
 
-    checksums_file = case_dir / "pypi-supply-chain" / "SHA256SUMS.txt"
+    checksums_file = case_dir / "pypi-supply-chain" / "pypi-SHA256SUMS.txt"
     assert checksums_file.is_file()
     raw_bytes = checksums_file.read_bytes()
     assert b"\r" not in raw_bytes
@@ -2613,12 +2673,17 @@ def test_pypi_workflow_checksums_sbom_and_attestations(tmp_path):
     )
     assert bad_res.returncode != 0
 
-    # 5. attest-pypi job downloads both artifacts and mints provenance + SBOM attestations
+    # 5. attest-pypi job runs after publish-pypi under environment: pypi and mints provenance + SBOM attestations
     attest_job = jobs["attest-pypi"]
-    assert attest_job.get("needs") == ["build-pypi"]
-    assert attest_job.get("if") == "github.event_name == 'release'"
+    assert attest_job.get("needs") == ["publish-pypi"]
+    assert attest_job.get("if") == "success() && github.event_name == 'release'"
     assert attest_job.get("runs-on") == "ubuntu-latest"
     assert attest_job.get("timeout-minutes") == 15
+    attest_env_cfg = attest_job.get("environment")
+    if isinstance(attest_env_cfg, dict):
+        assert attest_env_cfg.get("name") == "pypi"
+    else:
+        assert attest_env_cfg == "pypi"
     assert attest_job.get("permissions") == {
         "contents": "read",
         "id-token": "write",
@@ -2673,6 +2738,48 @@ def test_pypi_workflow_checksums_sbom_and_attestations(tmp_path):
     last_download_idx = max(attest_steps.index(s) for s in download_steps)
     assert last_download_idx < attest_steps.index(prov_steps[0])
     assert last_download_idx < attest_steps.index(sbom_attest_steps[0])
+
+    # 6. upload-pypi-release-assets job attaches pypi-SHA256SUMS.txt and pypi.sbom.cdx.json to GitHub Release
+    upload_assets_job = jobs["upload-pypi-release-assets"]
+    assert upload_assets_job.get("needs") == ["attest-pypi"]
+    assert upload_assets_job.get("if") == "success() && github.event_name == 'release'"
+    assert upload_assets_job.get("runs-on") == "ubuntu-latest"
+    assert upload_assets_job.get("timeout-minutes") == 15
+    assert upload_assets_job.get("permissions") == {"contents": "write"}
+
+    upload_assets_steps = upload_assets_job.get("steps") or []
+    supply_chain_downloads = _steps_using(
+        upload_assets_steps,
+        "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333",
+    )
+    assert len(supply_chain_downloads) == 1
+    assert (supply_chain_downloads[0].get("with") or {}).get(
+        "name"
+    ) == "pypi-supply-chain"
+    assert (
+        str((supply_chain_downloads[0].get("with") or {}).get("path", "")).rstrip("/")
+        == "pypi-supply-chain"
+    )
+
+    gh_release_steps = _steps_using(
+        upload_assets_steps,
+        "softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5",
+    )
+    assert len(gh_release_steps) == 1
+    gh_release_with = gh_release_steps[0].get("with") or {}
+    assert gh_release_with.get("tag_name") == "${{ github.event.release.tag_name }}"
+    release_files = {
+        line.strip()
+        for line in str(gh_release_with.get("files", "")).splitlines()
+        if line.strip()
+    }
+    assert release_files == {
+        "pypi-supply-chain/pypi-SHA256SUMS.txt",
+        "pypi-supply-chain/pypi.sbom.cdx.json",
+    }
+    assert upload_assets_steps.index(
+        supply_chain_downloads[0]
+    ) < upload_assets_steps.index(gh_release_steps[0])
 
 
 def test_pypi_workflow_tag_version_validation_script(tmp_path):
