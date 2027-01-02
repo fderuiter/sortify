@@ -20,13 +20,14 @@ fi
 
 # mermaid-cli at CI's pin, driving the preinstalled Chromium instead of
 # downloading one. The container runs as root, so Chrome needs --no-sandbox.
+MMDC_SRC=".claude/hooks/mmdc"
 MMDC_DIR="$HOME/.cache/sortify-mmdc"
 CHROME="$(ls -d /opt/pw-browsers/chromium-*/chrome-linux/chrome 2>/dev/null | head -n1 || true)"
 if [ -n "$CHROME" ]; then
-  if [ ! -x "$MMDC_DIR/node_modules/.bin/mmdc" ]; then
+  if [ ! -x "$MMDC_DIR/node_modules/.bin/mmdc" ] || ! cmp -s "$MMDC_SRC/package-lock.json" "$MMDC_DIR/package-lock.json"; then
     mkdir -p "$MMDC_DIR"
-    PUPPETEER_SKIP_DOWNLOAD=1 npm install --prefix "$MMDC_DIR" --no-audit --no-fund \
-      @mermaid-js/mermaid-cli@12.0.0
+    cp "$MMDC_SRC/package.json" "$MMDC_SRC/package-lock.json" "$MMDC_DIR/"
+    PUPPETEER_SKIP_DOWNLOAD=1 npm ci --prefix "$MMDC_DIR" --include=dev --no-audit --no-fund
   fi
   printf '{"executablePath":"%s","args":["--no-sandbox"]}\n' "$CHROME" > "$MMDC_DIR/puppeteer.json"
   mkdir -p "$HOME/.local/bin"
