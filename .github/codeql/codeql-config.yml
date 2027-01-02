@@ -1,0 +1,8 @@
+# Shared CodeQL configuration for Python and GitHub Actions analysis.
+# Exclude the test suite to avoid test-only false positives and cut scan time
+# without using a restrictive `paths` allowlist, so `app/`, `scripts/`, root
+# Python files, and `.github/` remain in scope.
+name: "Sortify CodeQL config"
+
+paths-ignore:
+  - tests

@@ -6252,14 +6252,27 @@ def test_codeql_workflow_contract() -> None:
     assert init_step is not None
     assert analyze_step is not None
     assert (checkout_step.get("with") or {}).get("persist-credentials") is False
-    assert (init_step.get("with") or {}).get("languages") == "${{ matrix.language }}"
-    assert (init_step.get("with") or {}).get("build-mode") == "none"
+    init_with = init_step.get("with") or {}
+    assert init_with.get("languages") == "${{ matrix.language }}"
+    assert init_with.get("build-mode") == "none"
+    assert init_with.get("config-file") == "./.github/codeql/codeql-config.yml"
     assert (analyze_step.get("with") or {}).get(
         "category"
     ) == "/language:${{ matrix.language }}"
     assert (
         steps.index(checkout_step) < steps.index(init_step) < steps.index(analyze_step)
     )
+
+    codeql_config_path = Path(".github/codeql/codeql-config.yml")
+    assert codeql_config_path.is_file(), f"Missing {codeql_config_path}"
+    codeql_config = yaml.safe_load(codeql_config_path.read_text(encoding="utf-8"))
+    assert isinstance(codeql_config, dict)
+    assert "paths" not in codeql_config, (
+        "CodeQL config must not define a restrictive paths allowlist so app/, "
+        "scripts/, root .py files, and .github/ remain scanned"
+    )
+    paths_ignore = codeql_config.get("paths-ignore")
+    assert isinstance(paths_ignore, list) and "tests" in paths_ignore
 
 
 def test_scorecard_workflow_contract() -> None:
