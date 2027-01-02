@@ -820,9 +820,12 @@ def test_claude_hook_mmdc_manifests_pin_exact_versions_and_sha512_hashes() -> No
     pkg = json.loads(pkg_path.read_text(encoding="utf-8"))
     assert pkg.get("private") is True, f"{pkg_path.as_posix()} must set 'private': true"
 
-    deps = pkg.get("dependencies")
-    assert isinstance(deps, dict) and "@mermaid-js/mermaid-cli" in deps, (
-        f"{pkg_path.as_posix()} must declare '@mermaid-js/mermaid-cli' in dependencies"
+    assert not pkg.get("dependencies"), (
+        f"{pkg_path.as_posix()} must keep mermaid-cli in devDependencies (not runtime dependencies)"
+    )
+    dev_deps = pkg.get("devDependencies")
+    assert isinstance(dev_deps, dict) and "@mermaid-js/mermaid-cli" in dev_deps, (
+        f"{pkg_path.as_posix()} must declare '@mermaid-js/mermaid-cli' in devDependencies"
     )
 
     for section in (
@@ -853,17 +856,20 @@ def test_claude_hook_mmdc_manifests_pin_exact_versions_and_sha512_hashes() -> No
     )
     root_entry = packages[""]
     assert isinstance(root_entry, dict)
-    assert root_entry.get("dependencies") == deps, (
-        f"{lock_path.as_posix()} root dependencies must match {pkg_path.as_posix()}"
+    assert not root_entry.get("dependencies"), (
+        f"{lock_path.as_posix()} root entry must not declare runtime dependencies"
+    )
+    assert root_entry.get("devDependencies") == dev_deps, (
+        f"{lock_path.as_posix()} root devDependencies must match {pkg_path.as_posix()}"
     )
 
     mmdc_entry = packages.get("node_modules/@mermaid-js/mermaid-cli")
     assert isinstance(mmdc_entry, dict), (
         f"{lock_path.as_posix()} missing node_modules/@mermaid-js/mermaid-cli entry"
     )
-    assert mmdc_entry.get("version") == deps["@mermaid-js/mermaid-cli"], (
+    assert mmdc_entry.get("version") == dev_deps["@mermaid-js/mermaid-cli"], (
         f"{lock_path.as_posix()} mermaid-cli version {mmdc_entry.get('version')!r} "
-        f"does not match package.json {deps['@mermaid-js/mermaid-cli']!r}"
+        f"does not match package.json {dev_deps['@mermaid-js/mermaid-cli']!r}"
     )
 
     non_root_packages = [
@@ -873,6 +879,13 @@ def test_claude_hook_mmdc_manifests_pin_exact_versions_and_sha512_hashes() -> No
     ]
     assert non_root_packages, (
         f"{lock_path.as_posix()} must contain resolved packages with integrity hashes"
+    )
+    non_dev_packages = [
+        pkg_key for pkg_key, entry in non_root_packages if entry.get("dev") is not True
+    ]
+    assert not non_dev_packages, (
+        f"{lock_path.as_posix()} packages missing 'dev': true (must remain development-scoped): "
+        f"{non_dev_packages}"
     )
     missing_or_invalid_hashes = [
         pkg_key

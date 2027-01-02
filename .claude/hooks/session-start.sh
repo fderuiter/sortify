@@ -27,7 +27,7 @@ if [ -n "$CHROME" ]; then
   if [ ! -x "$MMDC_DIR/node_modules/.bin/mmdc" ] || ! cmp -s "$MMDC_SRC/package-lock.json" "$MMDC_DIR/package-lock.json"; then
     mkdir -p "$MMDC_DIR"
     cp "$MMDC_SRC/package.json" "$MMDC_SRC/package-lock.json" "$MMDC_DIR/"
-    PUPPETEER_SKIP_DOWNLOAD=1 npm ci --prefix "$MMDC_DIR" --no-audit --no-fund
+    PUPPETEER_SKIP_DOWNLOAD=1 npm ci --prefix "$MMDC_DIR" --include=dev --no-audit --no-fund
   fi
   printf '{"executablePath":"%s","args":["--no-sandbox"]}\n' "$CHROME" > "$MMDC_DIR/puppeteer.json"
   mkdir -p "$HOME/.local/bin"
