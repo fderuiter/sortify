@@ -121,7 +121,7 @@ class HeuristicEvaluator:
                 if (
                     not rest
                     or re.match(r"^[\d\s\-_\.,\(\)v]+$", rest)
-                    or re.match(r"^(?:copy|\d+)+$", rest)
+                    or re.match(r"^(?:copy|\d)+$", rest)
                     or any(
                         re.match(gp, rest, re.IGNORECASE)
                         for gp in GENERIC_BASE_PATTERNS

@@ -46,6 +46,37 @@ def test_heuristic_evaluator_flagging():
         assert HeuristicEvaluator.is_poorly_named(name) is False, f"Failed for {name}"
 
 
+def test_heuristic_evaluator_copy_digit_suffixes():
+    """Test heuristic evaluator matches mixed copy and digit suffixes."""
+    copy_digit_names = [
+        "doc_copy.pdf",
+        "doc_copy123.pdf",
+        "doc_123copy456.pdf",
+        "doc_copycopy.pdf",
+        "doc_copy1copy2.pdf",
+    ]
+    for name in copy_digit_names:
+        assert HeuristicEvaluator.is_poorly_named(name) is True, f"Failed for {name}"
+
+
+def test_heuristic_evaluator_redos_linear_time():
+    """Verify long digit runs with non-matching tails reject in linear time without ReDoS."""
+    import time
+
+    adversarial_names = [
+        f"doc_{'0' * 60}x.pdf",
+        f"doc_{'0' * 60}report.pdf",
+    ]
+    for name in adversarial_names:
+        start = time.perf_counter()
+        result = HeuristicEvaluator.is_poorly_named(name)
+        elapsed_ms = (time.perf_counter() - start) * 1000.0
+        assert result is False, f"Expected False for {name}"
+        assert elapsed_ms < 50.0, (
+            f"ReDoS regression: {name} took {elapsed_ms:.2f} ms (limit: 50 ms)"
+        )
+
+
 def test_tfidf_keyword_extraction():
     """Test TF-IDF statistical keyword extraction fallback."""
     sample_text = (
