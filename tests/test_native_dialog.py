@@ -525,3 +525,181 @@ def test_select_native_save_file_platform_dispatch(tmp_path):
     with patch("sys.platform", "freebsd14"):
         with pytest.raises(NativeDialogError, match="not supported on platform"):
             select_native_save_file()
+
+
+def test_select_native_file_macos_initial_dir_and_missing_dir(tmp_path, monkeypatch):
+    """Verify macOS select_native_file passes existing initial_dir via argv and omits missing dirs."""
+    monkeypatch.setenv("_MEIPASS", "/tmp/pyinstaller_bundle")
+    quoted_dir = os.path.abspath(
+        os.path.join(str(tmp_path.resolve()), 'rules "quoted" dir')
+    )
+    real_isdir = os.path.isdir
+    mock_ok = MagicMock(
+        returncode=0, stdout="/Users/alice/Exported.hazelrules\n", stderr=""
+    )
+
+    with patch("sys.platform", "darwin"):
+        with (
+            patch(
+                "app.core.native_dialog.os.path.isdir",
+                side_effect=lambda p: p == quoted_dir or real_isdir(p),
+            ),
+            patch(
+                "app.core.native_dialog.run_background_process", return_value=mock_ok
+            ) as mock_run,
+        ):
+            assert (
+                select_native_file(initial_dir=quoted_dir, title="Import Rules")
+                == "/Users/alice/Exported.hazelrules"
+            )
+            cmd = mock_run.call_args.args[0]
+            assert cmd[0] == "osascript"
+            assert "on run argv" in cmd[2]
+            assert 'choose file with prompt "Import Rules"' in cmd[2]
+            assert "default location (POSIX file (item 1 of argv))" in cmd[2]
+            assert quoted_dir not in cmd[2]
+            assert cmd[-2:] == ["--", quoted_dir]
+            assert "_MEIPASS" not in mock_run.call_args.kwargs["env"]
+
+        with patch(
+            "app.core.native_dialog.run_background_process", return_value=mock_ok
+        ) as mock_run:
+            assert (
+                select_native_file(
+                    initial_dir=str(tmp_path / "missing_dir"), title="Import Rules"
+                )
+                == "/Users/alice/Exported.hazelrules"
+            )
+            cmd = mock_run.call_args.args[0]
+            assert cmd == [
+                "osascript",
+                "-e",
+                'POSIX path of (choose file with prompt "Import Rules")',
+            ]
+            assert "_MEIPASS" not in mock_run.call_args.kwargs["env"]
+
+
+def test_select_native_file_linux_initial_dir_validation_and_missing_dir(
+    tmp_path, monkeypatch
+):
+    """Verify Linux select_native_file validates initial_dir and omits --filename= when missing."""
+    monkeypatch.setenv("_MEIPASS", "/tmp/pyinstaller_bundle")
+    start_dir = tmp_path / "Rules"
+    start_dir.mkdir()
+    mock_ok = MagicMock(returncode=0, stdout="/home/alice/profile.ini\n", stderr="")
+
+    with patch("sys.platform", "linux"):
+        with patch(
+            "app.core.native_dialog.run_background_process", return_value=mock_ok
+        ) as mock_run:
+            assert select_native_file(initial_dir=str(start_dir)) == (
+                "/home/alice/profile.ini"
+            )
+            cmd = mock_run.call_args.args[0]
+            expected_filename = (
+                f"--filename={str(start_dir.resolve()).rstrip(os.sep)}{os.sep}"
+            )
+            assert expected_filename in cmd
+            assert "_MEIPASS" not in mock_run.call_args.kwargs["env"]
+
+        with patch(
+            "app.core.native_dialog.run_background_process", return_value=mock_ok
+        ) as mock_run:
+            assert select_native_file(initial_dir=str(tmp_path / "missing_dir")) == (
+                "/home/alice/profile.ini"
+            )
+            cmd = mock_run.call_args.args[0]
+            assert not any(arg.startswith("--filename=") for arg in cmd)
+
+
+@pytest.mark.parametrize(
+    ("picker_name", "expected_prefix"),
+    [
+        ("select_native_directory", "Linux native folder dialog failed"),
+        ("select_native_file", "Linux native file dialog failed"),
+        ("select_native_save_file", "Linux native save dialog failed"),
+    ],
+)
+def test_linux_unable_to_init_server_raises_across_pickers(
+    picker_name, expected_prefix
+):
+    """Verify Linux GTK 'unable to init server' errors raise NativeDialogError across all pickers."""
+    from app.core import native_dialog
+
+    picker = getattr(native_dialog, picker_name)
+    mock_err = MagicMock(
+        returncode=1,
+        stdout="",
+        stderr="Unable to init server: Could not connect: Connection refused",
+    )
+    with patch("sys.platform", "linux"):
+        with patch(
+            "app.core.native_dialog.run_background_process", return_value=mock_err
+        ):
+            with pytest.raises(NativeDialogError, match=expected_prefix):
+                picker()
+
+
+@pytest.mark.parametrize(
+    ("picker_name", "macos_prefix", "linux_prefix", "ps_picker_name", "ps_prefix"),
+    [
+        (
+            "select_native_directory",
+            "macOS native folder dialog failed: Exit code 2",
+            "Linux native folder dialog failed: Exit code 2",
+            "select_native_directory_powershell",
+            "PowerShell folder dialog failed: Exit code 2",
+        ),
+        (
+            "select_native_file",
+            "macOS native file dialog failed: Exit code 2",
+            "Linux native file dialog failed: Exit code 2",
+            "select_native_file_powershell",
+            "PowerShell file dialog failed: Exit code 2",
+        ),
+        (
+            "select_native_save_file",
+            "macOS native save dialog failed: Exit code 2",
+            "Linux native save dialog failed: Exit code 2",
+            "select_native_save_file_powershell",
+            "PowerShell save dialog failed: Exit code 2",
+        ),
+    ],
+)
+def test_none_stderr_handled_across_all_pickers(
+    picker_name, macos_prefix, linux_prefix, ps_picker_name, ps_prefix
+):
+    """Verify None stderr values never raise AttributeError across macOS, Linux, and PowerShell pickers."""
+    from app.core import native_dialog
+
+    picker = getattr(native_dialog, picker_name)
+    ps_picker = getattr(native_dialog, ps_picker_name)
+
+    mock_err_none = MagicMock(returncode=2, stdout="", stderr=None)
+    mock_cancel_none = MagicMock(returncode=1, stdout="", stderr=None)
+
+    with patch("sys.platform", "darwin"):
+        with patch(
+            "app.core.native_dialog.run_background_process", return_value=mock_err_none
+        ):
+            with pytest.raises(NativeDialogError, match=macos_prefix):
+                picker()
+
+    with patch("sys.platform", "linux"):
+        with patch(
+            "app.core.native_dialog.run_background_process",
+            return_value=mock_cancel_none,
+        ):
+            assert picker() is None
+
+        with patch(
+            "app.core.native_dialog.run_background_process", return_value=mock_err_none
+        ):
+            with pytest.raises(NativeDialogError, match=linux_prefix):
+                picker()
+
+    with patch(
+        "app.core.native_dialog.run_background_process", return_value=mock_err_none
+    ):
+        with pytest.raises(NativeDialogError, match=ps_prefix):
+            ps_picker()
