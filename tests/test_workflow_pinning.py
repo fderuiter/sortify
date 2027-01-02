@@ -1,3 +1,4 @@
+import json
 import re
 from pathlib import Path
 
@@ -7,7 +8,13 @@ import yaml
 WORKFLOWS = sorted(Path(".github/workflows").glob("*.yml"))
 ACTIONS = sorted(Path(".github/actions").glob("**/action.yml"))
 WORKFLOWS_AND_ACTIONS = [*WORKFLOWS, *ACTIONS]
+CLAUDE_HOOKS = sorted(Path(".claude/hooks").glob("*.sh"))
 FULL_SHA = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
+EXACT_SEMVER = re.compile(r"^\d+\.\d+\.\d+$")
+SHA512_INTEGRITY = re.compile(r"^sha512-[A-Za-z0-9+/]+=*$")
+UNPINNED_NPM_HOOK_COMMAND = re.compile(
+    r"(?:^|[;&|\s])(?:npm\s+(?:install|i|add)\b|npx\b)"
+)
 
 
 def _steps(workflow):
@@ -747,4 +754,133 @@ def test_reusable_workflows_enforce_least_privilege_valid_callers_and_safe_input
 
     assert caller_pairs >= 6, (
         f"Expected at least 6 reusable workflow caller jobs across ci.yml and maintenance.yml, found {caller_pairs}"
+    )
+
+
+def _strip_shell_comments(script: str) -> str:
+    """Drop full-line shell comments and join backslash line continuations."""
+    lines = [line for line in script.splitlines() if not line.lstrip().startswith("#")]
+    return re.sub(r"\\\n\s*", " ", "\n".join(lines))
+
+
+def _unpinned_hook_commands(script: str) -> list[str]:
+    """Return unpinned npm or uv package install commands found in a shell script."""
+    active = _strip_shell_comments(script)
+    violations: list[str] = []
+    for match in UNPINNED_NPM_HOOK_COMMAND.finditer(active):
+        violations.append(match.group(0).strip())
+    for match in re.finditer(
+        r"(?:^|[;&|\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*uv\s+sync\b([^\n;|&]*)",
+        active,
+    ):
+        args = match.group(1)
+        if "--frozen" not in args.split():
+            violations.append(match.group(0).strip())
+    return violations
+
+
+@pytest.mark.parametrize("path", CLAUDE_HOOKS, ids=lambda p: p.name)
+def test_claude_hooks_block_unpinned_package_installs(path: Path) -> None:
+    """Claude hook scripts must never run unpinned npm installs, npx, or unfrozen uv sync."""
+    assert CLAUDE_HOOKS, "Expected at least one hook script under .claude/hooks/"
+    violations = _unpinned_hook_commands(path.read_text(encoding="utf-8"))
+    assert not violations, (
+        f"{path.as_posix()} contains unpinned package install commands: {violations}"
+    )
+
+
+def test_claude_hook_pinning_guard_catches_unpinned_commands() -> None:
+    """The Claude hook pinning guard must flag unpinned npm/npx/uv commands and allow pinned equivalents."""
+    for bad in (
+        'PUPPETEER_SKIP_DOWNLOAD=1 npm install --prefix "$MMDC_DIR" @mermaid-js/mermaid-cli@12.0.0',
+        "npm i @mermaid-js/mermaid-cli@12.0.0",
+        "npm add @mermaid-js/mermaid-cli@12.0.0",
+        "npx @mermaid-js/mermaid-cli --version",
+        "uv sync --all-groups",
+    ):
+        assert _unpinned_hook_commands(bad), f"Expected guard to flag: {bad!r}"
+
+    safe_script = "\n".join(
+        [
+            "# npm install is forbidden in hooks",
+            "uv sync --frozen --all-groups",
+            'PUPPETEER_SKIP_DOWNLOAD=1 npm ci --prefix "$MMDC_DIR" --no-audit --no-fund',
+        ]
+    )
+    assert _unpinned_hook_commands(safe_script) == []
+
+
+def test_claude_hook_mmdc_manifests_pin_exact_versions_and_sha512_hashes() -> None:
+    """The committed mermaid-cli manifests must pin exact versions and record SHA-512 integrity hashes."""
+    pkg_path = Path(".claude/hooks/mmdc/package.json")
+    lock_path = Path(".claude/hooks/mmdc/package-lock.json")
+    assert pkg_path.is_file(), "Missing .claude/hooks/mmdc/package.json"
+    assert lock_path.is_file(), "Missing .claude/hooks/mmdc/package-lock.json"
+
+    pkg = json.loads(pkg_path.read_text(encoding="utf-8"))
+    assert pkg.get("private") is True, f"{pkg_path.as_posix()} must set 'private': true"
+
+    deps = pkg.get("dependencies")
+    assert isinstance(deps, dict) and "@mermaid-js/mermaid-cli" in deps, (
+        f"{pkg_path.as_posix()} must declare '@mermaid-js/mermaid-cli' in dependencies"
+    )
+
+    for section in (
+        "dependencies",
+        "devDependencies",
+        "optionalDependencies",
+        "peerDependencies",
+    ):
+        mapping = pkg.get(section)
+        if mapping is None:
+            continue
+        assert isinstance(mapping, dict)
+        for name, spec in mapping.items():
+            assert isinstance(spec, str) and EXACT_SEMVER.fullmatch(spec), (
+                f"{pkg_path.as_posix()}: {section}.{name} must pin an exact semver version "
+                f"without range prefixes, got {spec!r}"
+            )
+
+    lock = json.loads(lock_path.read_text(encoding="utf-8"))
+    lockfile_version = lock.get("lockfileVersion")
+    assert isinstance(lockfile_version, int) and lockfile_version >= 3, (
+        f"{lock_path.as_posix()} must use lockfileVersion >= 3, got {lockfile_version!r}"
+    )
+
+    packages = lock.get("packages")
+    assert isinstance(packages, dict) and "" in packages, (
+        f"{lock_path.as_posix()} must contain a root '' entry in packages"
+    )
+    root_entry = packages[""]
+    assert isinstance(root_entry, dict)
+    assert root_entry.get("dependencies") == deps, (
+        f"{lock_path.as_posix()} root dependencies must match {pkg_path.as_posix()}"
+    )
+
+    mmdc_entry = packages.get("node_modules/@mermaid-js/mermaid-cli")
+    assert isinstance(mmdc_entry, dict), (
+        f"{lock_path.as_posix()} missing node_modules/@mermaid-js/mermaid-cli entry"
+    )
+    assert mmdc_entry.get("version") == deps["@mermaid-js/mermaid-cli"], (
+        f"{lock_path.as_posix()} mermaid-cli version {mmdc_entry.get('version')!r} "
+        f"does not match package.json {deps['@mermaid-js/mermaid-cli']!r}"
+    )
+
+    non_root_packages = [
+        (pkg_key, entry)
+        for pkg_key, entry in packages.items()
+        if pkg_key != "" and isinstance(entry, dict) and entry.get("link") is not True
+    ]
+    assert non_root_packages, (
+        f"{lock_path.as_posix()} must contain resolved packages with integrity hashes"
+    )
+    missing_or_invalid_hashes = [
+        pkg_key
+        for pkg_key, entry in non_root_packages
+        if not isinstance(entry.get("integrity"), str)
+        or not SHA512_INTEGRITY.fullmatch(entry["integrity"])
+    ]
+    assert not missing_or_invalid_hashes, (
+        f"{lock_path.as_posix()} packages missing valid sha512 integrity hashes: "
+        f"{missing_or_invalid_hashes}"
     )
